@@ -124,6 +124,7 @@ docs/
 Conventions:
 
 - C++ is formatted with `clang-format` in LLVM style (`.clang-format` at the root), as MLIR and Triton are.
+- A literal argument (a number, `true`/`false`, `nullptr`) gets its parameter's name, LLVM style; variables and named constants need none, since their names already say what they are: `getMatrixOrder(rank, /* rowMajor= */ true)`, `DotOperandEncodingAttr::get(ctx, /* opIdx= */ 0, mma, /* kWidth= */ 0)`, with a space inside each side of the comment.
 - Includes use the full path, for example `#include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"`.
 - The C++ namespace is `mlir::applegpu`. Library names are `MLIRAppleGPU...`.
 - Dialect libraries use `add_mlir_dialect_library`, passes `add_mlir_conversion_library` and emitters `add_mlir_translation_library`.
