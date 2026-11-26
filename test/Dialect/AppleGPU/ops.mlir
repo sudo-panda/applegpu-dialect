@@ -30,5 +30,14 @@ module attributes {gpu.container_module} {
                        %i64: !applegpu.ptr<i64, threadgroup>) kernel {
       gpu.return
     }
+
+    // CHECK-LABEL: gpu.func @addptr
+    // CHECK: applegpu.addptr %{{.*}}, %{{.*}} : !applegpu.ptr<f32, device>, i32
+    // CHECK: applegpu.addptr %{{.*}}, %{{.*}} : !applegpu.ptr<f32, device>, i64
+    gpu.func @addptr(%p: !applegpu.ptr<f32, device>, %i: i32, %j: i64) kernel {
+      %q = applegpu.addptr %p, %i : !applegpu.ptr<f32, device>, i32
+      %r = applegpu.addptr %q, %j : !applegpu.ptr<f32, device>, i64
+      gpu.return
+    }
   }
 }

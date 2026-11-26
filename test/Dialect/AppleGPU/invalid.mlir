@@ -26,3 +26,27 @@ func.func private @vector_pointee(!applegpu.ptr<vector<4xf32>, device>)
 // expected-error @+2 {{to be one of: device, threadgroup}}
 // expected-error @+1 {{failed to parse AppleGPU_PtrType parameter 'addressSpace'}}
 func.func private @unknown_space(!applegpu.ptr<f32, constant>)
+
+// -----
+
+func.func @addptr_offset_type(%p: !applegpu.ptr<f32, device>, %i: i16) {
+  // expected-error @+1 {{operand #1 must be 32-bit signless integer or 64-bit signless integer, but got 'i16'}}
+  %q = applegpu.addptr %p, %i : !applegpu.ptr<f32, device>, i16
+  return
+}
+
+// -----
+
+func.func @addptr_result_type(%p: !applegpu.ptr<f32, device>, %i: i32) {
+  // expected-error @+1 {{all of {ptr, result} have same type}}
+  %q = "applegpu.addptr"(%p, %i) : (!applegpu.ptr<f32, device>, i32) -> !applegpu.ptr<f16, device>
+  return
+}
+
+// -----
+
+func.func @addptr_not_a_pointer(%p: f32, %i: i32) {
+  // expected-error @+1 {{operand #0 must be a pointer to scalars in an MSL address space, but got 'f32'}}
+  %q = "applegpu.addptr"(%p, %i) : (f32, i32) -> f32
+  return
+}

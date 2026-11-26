@@ -33,7 +33,7 @@ def AppleGPU_AddressSpace : I32EnumAttr<"AddressSpace",
 
 def AppleGPU_PtrType : TypeDef<AppleGPU_Dialect, "Ptr"> {
   let mnemonic = "ptr";
-  let summary = "A pointer to scalars in an MSL address space";
+  let summary = "a pointer to scalars in an MSL address space";
   let description = [{
     A pointer to values of the scalar type `pointee` in the address space
     `addressSpace`: `device` (buffers bound to the kernel) or `threadgroup`

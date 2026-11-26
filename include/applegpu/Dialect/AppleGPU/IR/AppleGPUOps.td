@@ -30,4 +30,24 @@ def AppleGPU_SimdgroupSumOp : AppleGPU_Op<"simdgroup_sum",
   let hasVerifier = 1;
 }
 
+def AppleGPU_AddPtrOp : AppleGPU_Op<"addptr",
+    [Pure, AllTypesMatch<["ptr", "result"]>]> {
+  let summary = "Moves a pointer by a number of elements";
+  let description = [{
+    Returns `ptr` moved by `offset` elements of its pointee type, which may
+    be negative: MSL's `ptr + offset`, and Triton's `tt.addptr` for one
+    thread.
+
+    ```mlir
+    %q = applegpu.addptr %p, %i : !applegpu.ptr<f32, device>, i32
+    ```
+  }];
+
+  let arguments = (ins AppleGPU_PtrType:$ptr, AnyTypeOf<[I32, I64]>:$offset);
+  let results = (outs AppleGPU_PtrType:$result);
+
+  let assemblyFormat =
+      "$ptr `,` $offset attr-dict `:` qualified(type($ptr)) `,` type($offset)";
+}
+
 #endif // APPLEGPU_OPS
