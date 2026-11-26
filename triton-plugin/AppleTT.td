@@ -58,4 +58,15 @@ def AppleAccelerateMatmul
                            "::mlir::triton::gpu::TritonGPUDialect"];
 }
 
+def AppleEmitMSL : Pass<"apple-emit-msl", "mlir::ModuleOp"> {
+  let summary = "Emit the module's gpu kernels as Metal Shading Language";
+  let description = [{
+    Translates the gpu.func kernels in the module, written in the applegpu,
+    gpu and standard dialects, to MSL with the applegpu MSL emitter, and
+    stores the MSL on the module as the string attribute applegpu.msl, for
+    Triton's Python backend to read. Fails, with the emitter's errors, on
+    anything the emitter does not support.
+  }];
+}
+
 #endif // APPLE_TT_TD

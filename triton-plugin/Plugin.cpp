@@ -20,6 +20,12 @@ void addAccelerateMatmul(PassManager *pm, const std::vector<std::string> &) {
 
 void registerAccelerateMatmul() { apple_tt::registerAppleAccelerateMatmul(); }
 
+void addEmitMSL(PassManager *pm, const std::vector<std::string> &) {
+  pm->addPass(apple_tt::createAppleEmitMSL());
+}
+
+void registerEmitMSL() { apple_tt::registerAppleEmitMSL(); }
+
 void registerDialect(DialectRegistry *registry) {
   registry->insert<apple_tt::AppleTTDialect>();
 }
@@ -33,9 +39,10 @@ void registerAppleGPUDialect(DialectRegistry *registry) {
 } // namespace
 
 TRITON_PLUGIN_API plugin::PluginInfo *tritonGetPluginInfo() {
-  static plugin::PassInfo passes[] = {{"apple_accelerate_matmul",
-                                       TRITON_VERSION, addAccelerateMatmul,
-                                       registerAccelerateMatmul}};
+  static plugin::PassInfo passes[] = {
+      {"apple_accelerate_matmul", TRITON_VERSION, addAccelerateMatmul,
+       registerAccelerateMatmul},
+      {"apple_emit_msl", TRITON_VERSION, addEmitMSL, registerEmitMSL}};
   static plugin::DialectInfo dialects[] = {
       {"apple_tt", TRITON_VERSION, registerDialect},
       {"applegpu", TRITON_VERSION, registerAppleGPUDialect}};
@@ -43,7 +50,7 @@ TRITON_PLUGIN_API plugin::PluginInfo *tritonGetPluginInfo() {
                                     "AppleTritonPlugin",
                                     TRITON_VERSION,
                                     passes,
-                                    /* numPasses= */ 1,
+                                    /* numPasses= */ 2,
                                     dialects,
                                     /* numDialects= */ 2,
                                     /* ops= */ nullptr,

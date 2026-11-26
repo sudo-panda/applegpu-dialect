@@ -16,9 +16,12 @@ set(TRITON_BUILD_DIR "" CACHE PATH "Triton's CMake build folder, holding CMakeCa
 set(APPLEGPU_SOURCE_DIR "" CACHE PATH "applegpu-dialect's source folder")
 set(APPLEGPU_BINARY_DIR "" CACHE PATH "applegpu-dialect's build folder")
 set(APPLEGPU_DIALECT_LIB "" CACHE FILEPATH "The applegpu dialect library (libMLIRAppleGPU.a)")
-if(NOT EXISTS "${APPLEGPU_DIALECT_LIB}")
-  message(FATAL_ERROR "APPLEGPU_DIALECT_LIB='${APPLEGPU_DIALECT_LIB}' does not exist")
-endif()
+set(APPLEGPU_MSL_LIB "" CACHE FILEPATH "The MSL emitter library (libMLIRAppleGPUTargetMSL.a)")
+foreach(_lib APPLEGPU_DIALECT_LIB APPLEGPU_MSL_LIB)
+  if(NOT EXISTS "${${_lib}}")
+    message(FATAL_ERROR "${_lib}='${${_lib}}' does not exist")
+  endif()
+endforeach()
 if(NOT EXISTS "${TRITON_BUILD_DIR}/CMakeCache.txt")
   message(FATAL_ERROR "TRITON_BUILD_DIR='${TRITON_BUILD_DIR}' has no CMakeCache.txt")
 endif()
@@ -74,6 +77,7 @@ add_public_tablegen_target(AppleTTIncGen)
 add_library(AppleTritonPlugin SHARED
   AppleTTDialect.cpp
   AppleAccelerateMatmul.cpp
+  AppleEmitMSL.cpp
   Plugin.cpp)
 add_dependencies(AppleTritonPlugin AppleTTIncGen)
 target_compile_options(AppleTritonPlugin PRIVATE -O2 -fno-exceptions -fno-rtti)
@@ -82,7 +86,7 @@ target_compile_definitions(AppleTritonPlugin PRIVATE
   TRITON_VERSION="${TRITON_TRITON_VERSION}")
 # Our libraries are linked in; every Triton, MLIR and LLVM symbol comes from
 # the process that loads the plugin (libtriton or triton-opt).
-target_link_libraries(AppleTritonPlugin PRIVATE "${APPLEGPU_DIALECT_LIB}")
+target_link_libraries(AppleTritonPlugin PRIVATE "${APPLEGPU_MSL_LIB}" "${APPLEGPU_DIALECT_LIB}")
 if(APPLE)
   target_link_options(AppleTritonPlugin PRIVATE -undefined dynamic_lookup)
 endif()
