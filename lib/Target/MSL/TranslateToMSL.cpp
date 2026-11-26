@@ -9,11 +9,8 @@
 #include "applegpu/Target/MSL/MSLEmitter.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
-#include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
-#include "mlir/Tools/mlir-translate/Translation.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/TypeSwitch.h"
 
@@ -139,15 +136,4 @@ private:
 
 LogicalResult mlir::applegpu::translateToMSL(Operation *op, raw_ostream &os) {
   return MSLEmitter(os).emitModule(op);
-}
-
-void mlir::applegpu::registerToMSLTranslation() {
-  TranslateFromMLIRRegistration mslTranslation(
-      "mlir-to-msl", "Translate gpu kernels to Metal Shading Language",
-      [](Operation *op, raw_ostream &os) { return translateToMSL(op, os); },
-      [](DialectRegistry &registry) {
-        registry.insert<applegpu::AppleGPUDialect, arith::ArithDialect,
-                        func::FuncDialect, gpu::GPUDialect,
-                        memref::MemRefDialect>();
-      });
 }

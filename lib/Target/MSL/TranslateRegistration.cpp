@@ -1,0 +1,34 @@
+//===- TranslateRegistration.cpp - Register the MSL translation -*- C++ -*-===//
+//
+// This file is licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Kept apart from the emitter, as upstream's lib/Target/Cpp does: only tools
+// built on mlir-translate need MLIR's translation registry. Code that calls
+// translateToMSL directly (the Triton plugin) links only the emitter.
+//
+//===----------------------------------------------------------------------===//
+
+#include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
+#include "applegpu/Target/MSL/MSLEmitter.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/GPU/IR/GPUDialect.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Tools/mlir-translate/Translation.h"
+
+using namespace mlir;
+
+void mlir::applegpu::registerToMSLTranslation() {
+  TranslateFromMLIRRegistration mslTranslation(
+      "mlir-to-msl", "Translate gpu kernels to Metal Shading Language",
+      [](Operation *op, raw_ostream &os) { return translateToMSL(op, os); },
+      [](DialectRegistry &registry) {
+        registry.insert<applegpu::AppleGPUDialect, arith::ArithDialect,
+                        func::FuncDialect, gpu::GPUDialect,
+                        memref::MemRefDialect>();
+      });
+}
