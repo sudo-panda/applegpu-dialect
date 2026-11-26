@@ -39,5 +39,18 @@ module attributes {gpu.container_module} {
       %r = applegpu.addptr %q, %j : !applegpu.ptr<f32, device>, i64
       gpu.return
     }
+
+    // CHECK-LABEL: gpu.func @load_store
+    // CHECK: %[[V:.*]] = applegpu.load %{{.*}} : !applegpu.ptr<f32, device>
+    // CHECK: applegpu.store %[[V]], %{{.*}} : !applegpu.ptr<f32, device>
+    // CHECK: %[[B:.*]] = applegpu.load %{{.*}} : !applegpu.ptr<i8, threadgroup>
+    // CHECK: applegpu.store %[[B]], %{{.*}} : !applegpu.ptr<i8, threadgroup>
+    gpu.func @load_store(%p: !applegpu.ptr<f32, device>, %q: !applegpu.ptr<i8, threadgroup>) kernel {
+      %v = applegpu.load %p : !applegpu.ptr<f32, device>
+      applegpu.store %v, %p : !applegpu.ptr<f32, device>
+      %b = applegpu.load %q : !applegpu.ptr<i8, threadgroup>
+      applegpu.store %b, %q : !applegpu.ptr<i8, threadgroup>
+      gpu.return
+    }
   }
 }

@@ -50,3 +50,27 @@ func.func @addptr_not_a_pointer(%p: f32, %i: i32) {
   %q = "applegpu.addptr"(%p, %i) : (f32, i32) -> f32
   return
 }
+
+// -----
+
+func.func @load_result_type(%p: !applegpu.ptr<f32, device>) {
+  // expected-error @+1 {{failed to verify that result type is the pointee type}}
+  %v = "applegpu.load"(%p) : (!applegpu.ptr<f32, device>) -> f16
+  return
+}
+
+// -----
+
+func.func @load_not_a_pointer(%p: f32) {
+  // expected-error @+1 {{pointer to scalars in an MSL address space, but got 'f32'}}
+  %v = "applegpu.load"(%p) : (f32) -> f32
+  return
+}
+
+// -----
+
+func.func @store_value_type(%p: !applegpu.ptr<f32, device>, %x: f16) {
+  // expected-error @+1 {{failed to verify that value type is the pointee type}}
+  "applegpu.store"(%x, %p) : (f16, !applegpu.ptr<f32, device>) -> ()
+  return
+}

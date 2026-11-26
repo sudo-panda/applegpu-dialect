@@ -50,4 +50,42 @@ def AppleGPU_AddPtrOp : AppleGPU_Op<"addptr",
       "$ptr `,` $offset attr-dict `:` qualified(type($ptr)) `,` type($offset)";
 }
 
+def AppleGPU_LoadOp : AppleGPU_Op<"load", [
+    TypesMatchWith<"result type is the pointee type", "ptr", "result",
+                   "::llvm::cast<PtrType>($_self).getPointee()">]> {
+  let summary = "Reads one value through a pointer";
+  let description = [{
+    Reads the value `ptr` points to: MSL's `*ptr`. The result type is the
+    pointer's pointee type.
+
+    ```mlir
+    %v = applegpu.load %p : !applegpu.ptr<f32, device>
+    ```
+  }];
+
+  let arguments = (ins Arg<AppleGPU_PtrType, "", [MemRead]>:$ptr);
+  let results = (outs AnyType:$result);
+
+  let assemblyFormat = "$ptr attr-dict `:` qualified(type($ptr))";
+}
+
+def AppleGPU_StoreOp : AppleGPU_Op<"store", [
+    TypesMatchWith<"value type is the pointee type", "ptr", "value",
+                   "::llvm::cast<PtrType>($_self).getPointee()">]> {
+  let summary = "Writes one value through a pointer";
+  let description = [{
+    Writes `value` where `ptr` points: MSL's `*ptr = value`. The value's
+    type is the pointer's pointee type.
+
+    ```mlir
+    applegpu.store %v, %p : !applegpu.ptr<f32, device>
+    ```
+  }];
+
+  let arguments = (ins AnyType:$value,
+                       Arg<AppleGPU_PtrType, "", [MemWrite]>:$ptr);
+
+  let assemblyFormat = "$value `,` $ptr attr-dict `:` qualified(type($ptr))";
+}
+
 #endif // APPLEGPU_OPS
