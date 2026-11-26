@@ -74,6 +74,30 @@ if(APPLEGPU_ENABLE_TRITON)
     message(FATAL_ERROR "APPLEGPU_ENABLE_TRITON is ON, but no Triton build was found in "
                         "deps/triton/build/; set APPLEGPU_TRITON_BUILD_DIR, or build without Triton")
   endif()
+  # The plugin links our libraries into Triton's process, which only works
+  # when both are built with the same LLVM commit.
+  load_cache("${APPLEGPU_TRITON_BUILD_DIR}" READ_WITH_PREFIX _applegpu_triton_ LLVM_DIR)
+  # The commit an LLVM build was made from, read from VCSRevision.h in the
+  # first of `include_dirs` that has it (a build tree lists its source tree
+  # first).
+  function(applegpu_llvm_revision include_dirs out)
+    set(_rev "")
+    foreach(_dir IN LISTS include_dirs)
+      if(EXISTS "${_dir}/llvm/Support/VCSRevision.h")
+        file(STRINGS "${_dir}/llvm/Support/VCSRevision.h" _line REGEX "^#define LLVM_REVISION ")
+        string(REGEX REPLACE "^#define LLVM_REVISION R\"\\((.*)\\)\"$" "\\1" _rev "${_line}")
+        break()
+      endif()
+    endforeach()
+    set(${out} "${_rev}" PARENT_SCOPE)
+  endfunction()
+  applegpu_llvm_revision("${LLVM_INCLUDE_DIRS}" _applegpu_llvm_rev)
+  applegpu_llvm_revision("${_applegpu_triton_LLVM_DIR}/../../../include" _applegpu_triton_llvm_rev)
+  if(NOT _applegpu_llvm_rev STREQUAL _applegpu_triton_llvm_rev)
+    message(FATAL_ERROR "Triton support needs this project built with Triton's LLVM "
+                        "(${_applegpu_triton_llvm_rev}), but MLIR_DIR is LLVM ${_applegpu_llvm_rev}")
+  endif()
+
   include(ExternalProject)
   set(APPLEGPU_TRITON_PLUGIN
       "${APPLEGPU_BINARY_DIR}/triton-plugin/libAppleTritonPlugin${CMAKE_SHARED_LIBRARY_SUFFIX}")
@@ -81,6 +105,10 @@ if(APPLEGPU_ENABLE_TRITON)
     SOURCE_DIR "${APPLEGPU_SOURCE_DIR}/triton-plugin"
     BINARY_DIR "${APPLEGPU_BINARY_DIR}/triton-plugin"
     CMAKE_ARGS "-DTRITON_BUILD_DIR=${APPLEGPU_TRITON_BUILD_DIR}"
+               "-DAPPLEGPU_SOURCE_DIR=${APPLEGPU_SOURCE_DIR}"
+               "-DAPPLEGPU_BINARY_DIR=${APPLEGPU_BINARY_DIR}"
+               "-DAPPLEGPU_DIALECT_LIB=$<TARGET_FILE:MLIRAppleGPU>"
+    DEPENDS MLIRAppleGPU
     BUILD_ALWAYS ON
     INSTALL_COMMAND ""
     BUILD_BYPRODUCTS "${APPLEGPU_TRITON_PLUGIN}")

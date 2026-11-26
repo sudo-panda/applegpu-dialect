@@ -3,6 +3,9 @@
 
 #include "AppleTT.h"
 
+#include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+
 #include "mlir/Pass/PassManager.h"
 #include "triton/Tools/PluginUtils.h"
 
@@ -21,6 +24,12 @@ void registerDialect(DialectRegistry *registry) {
   registry->insert<apple_tt::AppleTTDialect>();
 }
 
+// Our per-thread IR: applegpu with the standard dialects it uses. Triton's
+// process already contains memref's code but does not register it.
+void registerAppleGPUDialect(DialectRegistry *registry) {
+  registry->insert<applegpu::AppleGPUDialect, memref::MemRefDialect>();
+}
+
 } // namespace
 
 TRITON_PLUGIN_API plugin::PluginInfo *tritonGetPluginInfo() {
@@ -28,16 +37,17 @@ TRITON_PLUGIN_API plugin::PluginInfo *tritonGetPluginInfo() {
                                        TRITON_VERSION, addAccelerateMatmul,
                                        registerAccelerateMatmul}};
   static plugin::DialectInfo dialects[] = {
-      {"apple_tt", TRITON_VERSION, registerDialect}};
+      {"apple_tt", TRITON_VERSION, registerDialect},
+      {"applegpu", TRITON_VERSION, registerAppleGPUDialect}};
   static plugin::PluginInfo info = {TRITON_PLUGIN_API_VERSION,
                                     "AppleTritonPlugin",
                                     TRITON_VERSION,
                                     passes,
-                                    1,
+                                    /* numPasses= */ 1,
                                     dialects,
-                                    1,
-                                    nullptr,
-                                    0,
+                                    /* numDialects= */ 2,
+                                    /* ops= */ nullptr,
+                                    /* numOps= */ 0,
                                     TRITON_VERSION};
   return &info;
 }

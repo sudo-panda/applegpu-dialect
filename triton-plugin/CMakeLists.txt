@@ -11,6 +11,14 @@
 cmake_minimum_required(VERSION 3.20)
 
 set(TRITON_BUILD_DIR "" CACHE PATH "Triton's CMake build folder, holding CMakeCache.txt")
+# This project's own build, whose libraries the plugin links. They must be
+# built with Triton's LLVM (the top-level CMakeLists.txt checks it).
+set(APPLEGPU_SOURCE_DIR "" CACHE PATH "applegpu-dialect's source folder")
+set(APPLEGPU_BINARY_DIR "" CACHE PATH "applegpu-dialect's build folder")
+set(APPLEGPU_DIALECT_LIB "" CACHE FILEPATH "The applegpu dialect library (libMLIRAppleGPU.a)")
+if(NOT EXISTS "${APPLEGPU_DIALECT_LIB}")
+  message(FATAL_ERROR "APPLEGPU_DIALECT_LIB='${APPLEGPU_DIALECT_LIB}' does not exist")
+endif()
 if(NOT EXISTS "${TRITON_BUILD_DIR}/CMakeCache.txt")
   message(FATAL_ERROR "TRITON_BUILD_DIR='${TRITON_BUILD_DIR}' has no CMakeCache.txt")
 endif()
@@ -49,7 +57,9 @@ include_directories(
   ${CMAKE_CURRENT_BINARY_DIR}
   ${TRITON_SRC}/include
   ${TRITON_BUILD_DIR}/include
-  ${TRITON_SRC})  # triton/Tools/PluginUtils.h includes python/src/ir.h
+  ${TRITON_SRC}  # triton/Tools/PluginUtils.h includes python/src/ir.h
+  ${APPLEGPU_SOURCE_DIR}/include
+  ${APPLEGPU_BINARY_DIR}/include)
 include_directories(SYSTEM ${MLIR_INCLUDE_DIRS} ${LLVM_INCLUDE_DIRS})
 
 set(LLVM_TARGET_DEFINITIONS AppleTT.td)
@@ -70,8 +80,9 @@ target_compile_options(AppleTritonPlugin PRIVATE -O2 -fno-exceptions -fno-rtti)
 target_compile_definitions(AppleTritonPlugin PRIVATE
   TRITON_EXT_ENABLED=1
   TRITON_VERSION="${TRITON_TRITON_VERSION}")
-# Every Triton, MLIR and LLVM symbol comes from the process that loads the
-# plugin (libtriton or triton-opt).
+# Our libraries are linked in; every Triton, MLIR and LLVM symbol comes from
+# the process that loads the plugin (libtriton or triton-opt).
+target_link_libraries(AppleTritonPlugin PRIVATE "${APPLEGPU_DIALECT_LIB}")
 if(APPLE)
   target_link_options(AppleTritonPlugin PRIVATE -undefined dynamic_lookup)
 endif()
