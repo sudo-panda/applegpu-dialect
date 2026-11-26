@@ -22,6 +22,11 @@ def AppleGPU_Dialect : Dialect {
         This dialect is a dialect to support Metal GPU on Apple devices.
     }];
     let cppNamespace = "::mlir::applegpu";
+    let useDefaultTypePrinterParser = 1;
+    let extraClassDeclaration = [{
+      // Defined in AppleGPUTypes.cpp, where the type classes are complete.
+      void registerTypes();
+    }];
 }
 
 //===----------------------------------------------------------------------===//

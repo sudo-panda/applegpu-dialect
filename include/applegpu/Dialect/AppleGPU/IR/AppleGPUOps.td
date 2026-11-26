@@ -10,6 +10,7 @@
 #define APPLEGPU_OPS
 
 include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.td"
+include "applegpu/Dialect/AppleGPU/IR/AppleGPUTypes.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 

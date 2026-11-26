@@ -37,7 +37,7 @@ An out-of-tree MLIR dialect and backend for Apple GPUs. Frontends are lowered in
 
 ## Current state
 
-- Dialect: one op, `applegpu.simdgroup_sum` (f16/f32/i32, `Pure`, MSL `simd_sum`). Its verifier rejects it outside a `gpu.func` kernel.
+- Dialect: one op, `applegpu.simdgroup_sum` (f16/f32/i32, `Pure`, MSL `simd_sum`). Its verifier rejects it outside a `gpu.func` kernel. One type, `!applegpu.ptr<T, space>`: a pointer to the scalar `T` (`i8`, `i16`, `i32`, `i64`, `f16`, `bf16` or `f32`) in the MSL address space `device` or `threadgroup` (`AppleGPUTypes.td`; the verifier is in `AppleGPUTypes.cpp`).
 - `applegpu-opt` registers no passes yet: it only parses, verifies and prints the applegpu, arith, func, gpu and memref dialects.
 - `applegpu-translate` has one translation, `--mlir-to-msl`, implemented in `lib/Target/MSL/TranslateToMSL.cpp` (`MSLEmitter` class, called through `translateToMSL`) and registered in `TranslateRegistration.cpp`, a separate file so that code calling `translateToMSL` directly (the Triton plugin) does not pull in MLIR's translation registry. It handles 1-D memref kernel arguments, `gpu.thread_id`, 1-D `memref.load`/`memref.store` and `simdgroup_sum`. Anything else fails with `emitError`.
 - Integration tests (for example `test/Integration/simdgroup_sum_run.mlir`): `applegpu-translate` → `xcrun metal` → `metallib` → `%run_grid`, then FileCheck or `diff`. `test/Integration/lit.local.cfg` marks them unsupported when `xcrun -sdk macosx metal --version` fails.
@@ -94,8 +94,8 @@ ninja -C build applegpu-opt applegpu-translate
 
 ```text
 include/applegpu/
-  Dialect/AppleGPU/IR/     AppleGPUDialect.td, AppleGPUOps.td and headers
-                           (AppleGPUTypes.td when types are added)
+  Dialect/AppleGPU/IR/     AppleGPUDialect.td, AppleGPUOps.td, AppleGPUTypes.td
+                           and headers
   Conversion/              Passes.td, one folder per pass
   Target/MSL/              MSLEmitter.h
 lib/                       mirrors include/

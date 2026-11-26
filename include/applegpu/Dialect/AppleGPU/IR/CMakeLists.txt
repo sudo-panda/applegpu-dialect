@@ -1,3 +1,8 @@
 add_mlir_dialect(AppleGPUOps applegpu)
+set(LLVM_TARGET_DEFINITIONS AppleGPUOps.td)
+mlir_tablegen(AppleGPUOpsEnums.h.inc -gen-enum-decls)
+mlir_tablegen(AppleGPUOpsEnums.cpp.inc -gen-enum-defs)
+add_public_tablegen_target(MLIRAppleGPUEnumsIncGen)
+add_dependencies(MLIRAppleGPUOpsIncGen MLIRAppleGPUEnumsIncGen)
 add_mlir_doc(AppleGPUDialect AppleGPUDialect AppleGPU/ -gen-dialect-doc)
 add_mlir_doc(AppleGPUOps AppleGPUOps AppleGPU/ -gen-op-doc)

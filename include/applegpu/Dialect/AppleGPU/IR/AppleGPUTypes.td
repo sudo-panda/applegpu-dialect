@@ -1,0 +1,55 @@
+//===- AppleGPUTypes.td - AppleGPU dialect types -------*- tablegen -*-===//
+//
+// This file is licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef APPLEGPU_TYPES
+#define APPLEGPU_TYPES
+
+include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.td"
+include "mlir/IR/AttrTypeBase.td"
+include "mlir/IR/EnumAttr.td"
+
+//===----------------------------------------------------------------------===//
+// Address spaces
+//===----------------------------------------------------------------------===//
+
+def AppleGPU_AddressSpace : I32EnumAttr<"AddressSpace",
+    "Metal Shading Language address space", [
+      I32EnumAttrCase<"Device", 0, "device">,
+      I32EnumAttrCase<"Threadgroup", 1, "threadgroup">
+    ]> {
+  let cppNamespace = "::mlir::applegpu";
+  // Used as a type parameter only, so no attribute class is generated.
+  let genSpecializedAttr = 0;
+}
+
+//===----------------------------------------------------------------------===//
+// Pointer type
+//===----------------------------------------------------------------------===//
+
+def AppleGPU_PtrType : TypeDef<AppleGPU_Dialect, "Ptr"> {
+  let mnemonic = "ptr";
+  let summary = "A pointer to scalars in an MSL address space";
+  let description = [{
+    A pointer to values of the scalar type `pointee` in the address space
+    `addressSpace`: `device` (buffers bound to the kernel) or `threadgroup`
+    (memory shared by the threads of a threadgroup). The pointee is one of
+    the scalars MSL keeps in memory: `i8`, `i16`, `i32`, `i64`, `f16`,
+    `bf16` or `f32`.
+
+    ```mlir
+    !applegpu.ptr<f32, device>         // MSL: device float *
+    !applegpu.ptr<f16, threadgroup>    // MSL: threadgroup half *
+    ```
+  }];
+  let parameters = (ins "::mlir::Type":$pointee,
+                        EnumParameter<AppleGPU_AddressSpace>:$addressSpace);
+  let assemblyFormat = "`<` $pointee `,` $addressSpace `>`";
+  let genVerifyDecl = 1;
+}
+
+#endif // APPLEGPU_TYPES

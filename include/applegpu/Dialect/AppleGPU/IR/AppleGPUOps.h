@@ -14,6 +14,9 @@
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+
+#include "applegpu/Dialect/AppleGPU/IR/AppleGPUTypes.h"
+
 #define GET_OP_CLASSES
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h.inc"
 

@@ -2,8 +2,8 @@
 # stores on the module (the applegpu.msl attribute), and checks that it is the
 # same as what applegpu-translate prints for the same IR.
 #
-# RUN: %triton_python %s %apple_triton_plugin %S/../Dialect/AppleGPU/ops.mlir > %t.plugin.metal
-# RUN: applegpu-translate --mlir-to-msl %S/../Dialect/AppleGPU/ops.mlir > %t.translate.metal
+# RUN: %triton_python %s %apple_triton_plugin %S/../Target/MSL/msl_emit.mlir > %t.plugin.metal
+# RUN: applegpu-translate --mlir-to-msl %S/../Target/MSL/msl_emit.mlir > %t.translate.metal
 # RUN: diff %t.plugin.metal %t.translate.metal
 import sys
 

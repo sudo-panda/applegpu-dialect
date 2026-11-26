@@ -11,5 +11,24 @@ module attributes {gpu.container_module} {
       memref.store %sum, %out[%tid] : memref<32xf32>
       gpu.return
     }
+
+    // Pointers to each pointee in both address spaces.
+    // CHECK-LABEL: gpu.func @pointers
+    // CHECK-SAME: !applegpu.ptr<f32, device>
+    // CHECK-SAME: !applegpu.ptr<f16, threadgroup>
+    // CHECK-SAME: !applegpu.ptr<bf16, device>
+    // CHECK-SAME: !applegpu.ptr<i8, device>
+    // CHECK-SAME: !applegpu.ptr<i16, threadgroup>
+    // CHECK-SAME: !applegpu.ptr<i32, device>
+    // CHECK-SAME: !applegpu.ptr<i64, threadgroup>
+    gpu.func @pointers(%f32: !applegpu.ptr<f32, device>,
+                       %f16: !applegpu.ptr<f16, threadgroup>,
+                       %bf16: !applegpu.ptr<bf16, device>,
+                       %i8: !applegpu.ptr<i8, device>,
+                       %i16: !applegpu.ptr<i16, threadgroup>,
+                       %i32: !applegpu.ptr<i32, device>,
+                       %i64: !applegpu.ptr<i64, threadgroup>) kernel {
+      gpu.return
+    }
   }
 }
