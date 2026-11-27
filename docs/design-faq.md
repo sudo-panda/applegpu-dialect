@@ -143,6 +143,9 @@ vLLM's kernels compile with 3.9, and the only API difference that matters (`tl.a
 **Why Python 3.13?**
 vllm-metal supports only Python 3.12 and 3.13.
 
+**Why do `applegpu.load` and `applegpu.store` have no mask?**
+At the per-thread level a mask is one condition on one access, which `scf.if` already expresses, and MSL, the target, has nothing but `if` and `?:`. Triton's own backends do the same: NVIDIA turns the mask into a PTX predicate, AMD into a branch. Masks with a padding value belong to tile-level IRs (Triton, CUDA Tile IR, our planned Metal tile IR), where one load covers a whole tile.
+
 **Why does CI cache the LLVM download and the Triton build?**
 Downloading LLVM is about 400 MB and building Triton about half an hour. Keying the cache on `utils/pins.txt` repeats them only when a pin changes.
 
