@@ -41,15 +41,29 @@ module attributes {gpu.container_module} {
     }
 
     // CHECK-LABEL: gpu.func @load_store
-    // CHECK: %[[V:.*]] = applegpu.load %{{.*}} : !applegpu.ptr<f32, device>
-    // CHECK: applegpu.store %[[V]], %{{.*}} : !applegpu.ptr<f32, device>
-    // CHECK: %[[B:.*]] = applegpu.load %{{.*}} : !applegpu.ptr<i8, threadgroup>
-    // CHECK: applegpu.store %[[B]], %{{.*}} : !applegpu.ptr<i8, threadgroup>
+    // CHECK: %[[V:.*]] = applegpu.load %{{.*}} : !applegpu.ptr<f32, device> -> f32
+    // CHECK: applegpu.store %[[V]], %{{.*}} : f32, !applegpu.ptr<f32, device>
+    // CHECK: %[[B:.*]] = applegpu.load %{{.*}} : !applegpu.ptr<i8, threadgroup> -> i8
+    // CHECK: applegpu.store %[[B]], %{{.*}} : i8, !applegpu.ptr<i8, threadgroup>
     gpu.func @load_store(%p: !applegpu.ptr<f32, device>, %q: !applegpu.ptr<i8, threadgroup>) kernel {
-      %v = applegpu.load %p : !applegpu.ptr<f32, device>
-      applegpu.store %v, %p : !applegpu.ptr<f32, device>
-      %b = applegpu.load %q : !applegpu.ptr<i8, threadgroup>
-      applegpu.store %b, %q : !applegpu.ptr<i8, threadgroup>
+      %v = applegpu.load %p : !applegpu.ptr<f32, device> -> f32
+      applegpu.store %v, %p : f32, !applegpu.ptr<f32, device>
+      %b = applegpu.load %q : !applegpu.ptr<i8, threadgroup> -> i8
+      applegpu.store %b, %q : i8, !applegpu.ptr<i8, threadgroup>
+      gpu.return
+    }
+
+    // Vectors of 2 and 4 adjacent elements.
+    // CHECK-LABEL: gpu.func @vector_load_store
+    // CHECK: %[[V4:.*]] = applegpu.load %{{.*}} : !applegpu.ptr<f32, device> -> vector<4xf32>
+    // CHECK: applegpu.store %[[V4]], %{{.*}} : vector<4xf32>, !applegpu.ptr<f32, device>
+    // CHECK: %[[V2:.*]] = applegpu.load %{{.*}} : !applegpu.ptr<f16, threadgroup> -> vector<2xf16>
+    // CHECK: applegpu.store %[[V2]], %{{.*}} : vector<2xf16>, !applegpu.ptr<f16, threadgroup>
+    gpu.func @vector_load_store(%p: !applegpu.ptr<f32, device>, %q: !applegpu.ptr<f16, threadgroup>) kernel {
+      %v = applegpu.load %p : !applegpu.ptr<f32, device> -> vector<4xf32>
+      applegpu.store %v, %p : vector<4xf32>, !applegpu.ptr<f32, device>
+      %h = applegpu.load %q : !applegpu.ptr<f16, threadgroup> -> vector<2xf16>
+      applegpu.store %h, %q : vector<2xf16>, !applegpu.ptr<f16, threadgroup>
       gpu.return
     }
   }

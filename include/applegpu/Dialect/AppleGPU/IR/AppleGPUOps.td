@@ -50,42 +50,50 @@ def AppleGPU_AddPtrOp : AppleGPU_Op<"addptr",
       "$ptr `,` $offset attr-dict `:` qualified(type($ptr)) `,` type($offset)";
 }
 
-def AppleGPU_LoadOp : AppleGPU_Op<"load", [
-    TypesMatchWith<"result type is the pointee type", "ptr", "result",
-                   "::llvm::cast<PtrType>($_self).getPointee()">]> {
-  let summary = "Reads one value through a pointer";
+def AppleGPU_LoadOp : AppleGPU_Op<"load"> {
+  let summary = "Reads a value or a vector through a pointer";
   let description = [{
-    Reads the value `ptr` points to: MSL's `*ptr`. The result type is the
-    pointer's pointee type.
+    Reads the value `ptr` points to, MSL's `*ptr`, or, with a vector result
+    of 2 or 4 elements, that many adjacent values starting there, as MSL's
+    `*(device float4 *)ptr` does. The result is the pointer's pointee type
+    or a vector of 2 or 4 of it. A vector access needs `ptr` aligned to the
+    vector's size, as MSL's vector types do.
 
     ```mlir
-    %v = applegpu.load %p : !applegpu.ptr<f32, device>
+    %v = applegpu.load %p : !applegpu.ptr<f32, device> -> f32
+    %w = applegpu.load %p : !applegpu.ptr<f32, device> -> vector<4xf32>
     ```
   }];
 
   let arguments = (ins Arg<AppleGPU_PtrType, "", [MemRead]>:$ptr);
   let results = (outs AnyType:$result);
 
-  let assemblyFormat = "$ptr attr-dict `:` qualified(type($ptr))";
+  let assemblyFormat =
+      "$ptr attr-dict `:` qualified(type($ptr)) `->` type($result)";
+  let hasVerifier = 1;
 }
 
-def AppleGPU_StoreOp : AppleGPU_Op<"store", [
-    TypesMatchWith<"value type is the pointee type", "ptr", "value",
-                   "::llvm::cast<PtrType>($_self).getPointee()">]> {
-  let summary = "Writes one value through a pointer";
+def AppleGPU_StoreOp : AppleGPU_Op<"store"> {
+  let summary = "Writes a value or a vector through a pointer";
   let description = [{
-    Writes `value` where `ptr` points: MSL's `*ptr = value`. The value's
-    type is the pointer's pointee type.
+    Writes `value` where `ptr` points, MSL's `*ptr = value`, or, for a
+    vector of 2 or 4 elements, writes them to that many adjacent places
+    starting there. The value is the pointer's pointee type or a vector of
+    2 or 4 of it. A vector access needs `ptr` aligned to the vector's size,
+    as MSL's vector types do.
 
     ```mlir
-    applegpu.store %v, %p : !applegpu.ptr<f32, device>
+    applegpu.store %v, %p : f32, !applegpu.ptr<f32, device>
+    applegpu.store %w, %p : vector<4xf32>, !applegpu.ptr<f32, device>
     ```
   }];
 
   let arguments = (ins AnyType:$value,
                        Arg<AppleGPU_PtrType, "", [MemWrite]>:$ptr);
 
-  let assemblyFormat = "$value `,` $ptr attr-dict `:` qualified(type($ptr))";
+  let assemblyFormat = "$value `,` $ptr attr-dict `:` type($value) `,` "
+                       "qualified(type($ptr))";
+  let hasVerifier = 1;
 }
 
 #endif // APPLEGPU_OPS

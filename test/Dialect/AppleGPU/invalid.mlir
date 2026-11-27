@@ -54,7 +54,7 @@ func.func @addptr_not_a_pointer(%p: f32, %i: i32) {
 // -----
 
 func.func @load_result_type(%p: !applegpu.ptr<f32, device>) {
-  // expected-error @+1 {{failed to verify that result type is the pointee type}}
+  // expected-error @+1 {{result must be the pointee type 'f32' or a vector of 2 or 4 of it, got 'f16'}}
   %v = "applegpu.load"(%p) : (!applegpu.ptr<f32, device>) -> f16
   return
 }
@@ -70,7 +70,24 @@ func.func @load_not_a_pointer(%p: f32) {
 // -----
 
 func.func @store_value_type(%p: !applegpu.ptr<f32, device>, %x: f16) {
-  // expected-error @+1 {{failed to verify that value type is the pointee type}}
+  // expected-error @+1 {{value must be the pointee type 'f32' or a vector of 2 or 4 of it, got 'f16'}}
   "applegpu.store"(%x, %p) : (f16, !applegpu.ptr<f32, device>) -> ()
+  return
+}
+
+// -----
+
+// MSL has no vector type of 8 elements.
+func.func @load_vector_size(%p: !applegpu.ptr<f16, device>) {
+  // expected-error @+1 {{result must be the pointee type 'f16' or a vector of 2 or 4 of it, got 'vector<8xf16>'}}
+  %v = applegpu.load %p : !applegpu.ptr<f16, device> -> vector<8xf16>
+  return
+}
+
+// -----
+
+func.func @store_vector_element_type(%p: !applegpu.ptr<f16, device>, %v: vector<4xf32>) {
+  // expected-error @+1 {{value must be the pointee type 'f16' or a vector of 2 or 4 of it, got 'vector<4xf32>'}}
+  applegpu.store %v, %p : vector<4xf32>, !applegpu.ptr<f16, device>
   return
 }

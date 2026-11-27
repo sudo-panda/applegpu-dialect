@@ -10,6 +10,8 @@
 
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "llvm/ADT/STLExtras.h"
 
 #define GET_OP_CLASSES
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.cpp.inc"
@@ -18,4 +20,35 @@ mlir::LogicalResult mlir::applegpu::SimdgroupSumOp::verify() {
   if (!(*this)->getParentOfType<mlir::gpu::GPUFuncOp>())
     return emitOpError("must be inside a gpu.func kernel");
   return mlir::success();
+}
+
+namespace {
+
+// A load or store moves the pointee type, or a vector of 2 or 4 of it (MSL's
+// vector types).
+mlir::LogicalResult verifyAccessType(mlir::Operation *op,
+                                     mlir::applegpu::PtrType ptr,
+                                     mlir::Type type, llvm::StringRef what) {
+  mlir::Type pointee = ptr.getPointee();
+  if (type == pointee)
+    return mlir::success();
+  if (auto vec = llvm::dyn_cast<mlir::VectorType>(type))
+    if (vec.getRank() == 1 && !vec.isScalable() &&
+        llvm::is_contained({2, 4}, vec.getDimSize(0)) &&
+        vec.getElementType() == pointee)
+      return mlir::success();
+  return op->emitOpError() << what << " must be the pointee type " << pointee
+                           << " or a vector of 2 or 4 of it, got " << type;
+}
+
+} // namespace
+
+mlir::LogicalResult mlir::applegpu::LoadOp::verify() {
+  return verifyAccessType(*this, getPtr().getType(), getResult().getType(),
+                          "result");
+}
+
+mlir::LogicalResult mlir::applegpu::StoreOp::verify() {
+  return verifyAccessType(*this, getPtr().getType(), getValue().getType(),
+                          "value");
 }
