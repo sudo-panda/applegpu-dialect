@@ -116,3 +116,36 @@ func.func @int_to_ptr_width(%a: i32) {
   %p = "applegpu.int_to_ptr"(%a) : (i32) -> !applegpu.ptr<f16, device>
   return
 }
+
+// -----
+
+func.func @atomic_float_max(%p: !applegpu.ptr<f32, device>, %x: f32) {
+  // expected-error @+1 {{'max' needs an integer pointee, got 'f32'}}
+  %0 = applegpu.atomic_rmw max %p, %x : !applegpu.ptr<f32, device>
+  return
+}
+
+// -----
+
+// MSL has no atomic half.
+func.func @atomic_half(%p: !applegpu.ptr<f16, device>, %x: f16) {
+  // expected-error @+1 {{pointee must be i32, i64 or f32, got 'f16'}}
+  %0 = applegpu.atomic_rmw add %p, %x : !applegpu.ptr<f16, device>
+  return
+}
+
+// -----
+
+func.func @atomic_unknown_kind(%p: !applegpu.ptr<i32, device>, %i: i32) {
+  // expected-error @+1 {{expected string or keyword containing one of the following enum values for attribute 'kind'}}
+  %0 = applegpu.atomic_rmw sub %p, %i : !applegpu.ptr<i32, device>
+  return
+}
+
+// -----
+
+func.func @atomic_value_type(%p: !applegpu.ptr<i32, device>, %l: i64) {
+  // expected-error @+1 {{failed to verify that value type is the pointee type}}
+  %0 = "applegpu.atomic_rmw"(%p, %l) <{kind = 0 : i32}> : (!applegpu.ptr<i32, device>, i64) -> i32
+  return
+}

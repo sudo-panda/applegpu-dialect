@@ -72,3 +72,16 @@ mlir::LogicalResult mlir::applegpu::IntToPtrOp::verify() {
 mlir::LogicalResult mlir::applegpu::PtrToIntOp::verify() {
   return verifyHasAddress(*this, getPtr().getType());
 }
+
+mlir::LogicalResult mlir::applegpu::AtomicRMWOp::verify() {
+  mlir::Type pointee = getPtr().getType().getPointee();
+  if (pointee.isF32()) {
+    if (getKind() == AtomicRMWKind::Add || getKind() == AtomicRMWKind::Exch)
+      return mlir::success();
+    return emitOpError() << "'" << stringifyAtomicRMWKind(getKind())
+                         << "' needs an integer pointee, got " << pointee;
+  }
+  if (pointee.isInteger(32) || pointee.isInteger(64))
+    return mlir::success();
+  return emitOpError() << "pointee must be i32, i64 or f32, got " << pointee;
+}

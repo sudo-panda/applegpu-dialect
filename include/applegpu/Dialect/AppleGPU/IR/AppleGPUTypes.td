@@ -28,6 +28,25 @@ def AppleGPU_AddressSpace : I32EnumAttr<"AddressSpace",
 }
 
 //===----------------------------------------------------------------------===//
+// Atomic read-modify-write kinds
+//===----------------------------------------------------------------------===//
+
+def AppleGPU_AtomicRMWKind : I32EnumAttr<"AtomicRMWKind",
+    "What an atomic read-modify-write does", [
+      I32EnumAttrCase<"Add", 0, "add">,
+      I32EnumAttrCase<"And", 1, "and">,
+      I32EnumAttrCase<"Or", 2, "or">,
+      I32EnumAttrCase<"Xor", 3, "xor">,
+      I32EnumAttrCase<"Max", 4, "max">,
+      I32EnumAttrCase<"Min", 5, "min">,
+      I32EnumAttrCase<"UMax", 6, "umax">,
+      I32EnumAttrCase<"UMin", 7, "umin">,
+      I32EnumAttrCase<"Exch", 8, "exch">
+    ]> {
+  let cppNamespace = "::mlir::applegpu";
+}
+
+//===----------------------------------------------------------------------===//
 // Pointer type
 //===----------------------------------------------------------------------===//
 

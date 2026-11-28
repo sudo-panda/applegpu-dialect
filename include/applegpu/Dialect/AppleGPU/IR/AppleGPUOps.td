@@ -137,4 +137,36 @@ def AppleGPU_PtrToIntOp : AppleGPU_Op<"ptr_to_int", [Pure]> {
   let hasVerifier = 1;
 }
 
+def AppleGPU_AtomicRMWOp : AppleGPU_Op<"atomic_rmw", [
+    TypesMatchWith<"value type is the pointee type", "ptr", "value",
+                   "::llvm::cast<PtrType>($_self).getPointee()">,
+    TypesMatchWith<"result type is the pointee type", "ptr", "result",
+                   "::llvm::cast<PtrType>($_self).getPointee()">]> {
+  let summary = "Atomically reads, combines and writes one value";
+  let description = [{
+    Atomically combines the value `ptr` points to with `value` as `kind`
+    says, stores the outcome there, and returns the old value: MSL's
+    `atomic_fetch_<kind>_explicit(ptr, value, memory_order_relaxed)`, and
+    Triton's `tt.atomic_rmw` for one thread. The ordering is relaxed, as
+    MSL's atomic functions take it; stronger orderings come from fences.
+
+    The pointee is `i32`, `i64` or `f32`, MSL's atomic types. On `f32` only
+    `add` and `exch` apply. `max` and `min` compare as signed, `umax` and
+    `umin` as unsigned.
+
+    ```mlir
+    %old = applegpu.atomic_rmw <kind> %p, %v : !applegpu.ptr<f32, device>
+    ```
+  }];
+
+  let arguments = (ins AppleGPU_AtomicRMWKind:$kind,
+                       Arg<AppleGPU_PtrType, "", [MemRead, MemWrite]>:$ptr,
+                       AnyType:$value);
+  let results = (outs AnyType:$result);
+
+  let assemblyFormat =
+      "$kind $ptr `,` $value attr-dict `:` qualified(type($ptr))";
+  let hasVerifier = 1;
+}
+
 #endif // APPLEGPU_OPS

@@ -78,5 +78,29 @@ module attributes {gpu.container_module} {
       %b = applegpu.ptr_to_int %p : !applegpu.ptr<f16, device> -> i64
       gpu.return
     }
+
+    // Every kind on i32, and the ones f32 and i64 allow.
+    // CHECK-LABEL: gpu.func @atomics
+    // CHECK-COUNT-9: applegpu.atomic_rmw {{add|and|or|xor|max|min|umax|umin|exch}} %{{.*}}, %{{.*}} : !applegpu.ptr<i32, device>
+    // CHECK: applegpu.atomic_rmw add %{{.*}}, %{{.*}} : !applegpu.ptr<f32, threadgroup>
+    // CHECK: applegpu.atomic_rmw exch %{{.*}}, %{{.*}} : !applegpu.ptr<f32, device>
+    // CHECK: applegpu.atomic_rmw umax %{{.*}}, %{{.*}} : !applegpu.ptr<i64, device>
+    gpu.func @atomics(%p: !applegpu.ptr<i32, device>, %i: i32,
+                      %f: !applegpu.ptr<f32, threadgroup>, %g: !applegpu.ptr<f32, device>, %x: f32,
+                      %l: !applegpu.ptr<i64, device>, %j: i64) kernel {
+      %0 = applegpu.atomic_rmw add %p, %i : !applegpu.ptr<i32, device>
+      %1 = applegpu.atomic_rmw and %p, %i : !applegpu.ptr<i32, device>
+      %2 = applegpu.atomic_rmw or %p, %i : !applegpu.ptr<i32, device>
+      %3 = applegpu.atomic_rmw xor %p, %i : !applegpu.ptr<i32, device>
+      %4 = applegpu.atomic_rmw max %p, %i : !applegpu.ptr<i32, device>
+      %5 = applegpu.atomic_rmw min %p, %i : !applegpu.ptr<i32, device>
+      %6 = applegpu.atomic_rmw umax %p, %i : !applegpu.ptr<i32, device>
+      %7 = applegpu.atomic_rmw umin %p, %i : !applegpu.ptr<i32, device>
+      %8 = applegpu.atomic_rmw exch %p, %i : !applegpu.ptr<i32, device>
+      %9 = applegpu.atomic_rmw add %f, %x : !applegpu.ptr<f32, threadgroup>
+      %10 = applegpu.atomic_rmw exch %g, %x : !applegpu.ptr<f32, device>
+      %11 = applegpu.atomic_rmw umax %l, %j : !applegpu.ptr<i64, device>
+      gpu.return
+    }
   }
 }
