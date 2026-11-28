@@ -52,3 +52,23 @@ mlir::LogicalResult mlir::applegpu::StoreOp::verify() {
   return verifyAccessType(*this, getPtr().getType(), getValue().getType(),
                           "value");
 }
+
+namespace {
+
+// Only device memory has 64-bit GPU addresses.
+mlir::LogicalResult verifyHasAddress(mlir::Operation *op,
+                                     mlir::applegpu::PtrType ptr) {
+  if (ptr.getAddressSpace() == mlir::applegpu::AddressSpace::Device)
+    return mlir::success();
+  return op->emitOpError() << "needs a device pointer, got " << ptr;
+}
+
+} // namespace
+
+mlir::LogicalResult mlir::applegpu::IntToPtrOp::verify() {
+  return verifyHasAddress(*this, getResult().getType());
+}
+
+mlir::LogicalResult mlir::applegpu::PtrToIntOp::verify() {
+  return verifyHasAddress(*this, getPtr().getType());
+}

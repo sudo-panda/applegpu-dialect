@@ -66,5 +66,17 @@ module attributes {gpu.container_module} {
       applegpu.store %h, %q : vector<2xf16>, !applegpu.ptr<f16, threadgroup>
       gpu.return
     }
+
+    // A pointer read from a table of 64-bit addresses, and back.
+    // CHECK-LABEL: gpu.func @pointer_table
+    // CHECK: %[[A:.*]] = applegpu.load %{{.*}} : !applegpu.ptr<i64, device> -> i64
+    // CHECK: %[[P:.*]] = applegpu.int_to_ptr %[[A]] : i64 -> !applegpu.ptr<f16, device>
+    // CHECK: applegpu.ptr_to_int %[[P]] : !applegpu.ptr<f16, device> -> i64
+    gpu.func @pointer_table(%table: !applegpu.ptr<i64, device>) kernel {
+      %a = applegpu.load %table : !applegpu.ptr<i64, device> -> i64
+      %p = applegpu.int_to_ptr %a : i64 -> !applegpu.ptr<f16, device>
+      %b = applegpu.ptr_to_int %p : !applegpu.ptr<f16, device> -> i64
+      gpu.return
+    }
   }
 }

@@ -91,3 +91,28 @@ func.func @store_vector_element_type(%p: !applegpu.ptr<f16, device>, %v: vector<
   applegpu.store %v, %p : vector<4xf32>, !applegpu.ptr<f16, device>
   return
 }
+
+// -----
+
+// Threadgroup memory has no 64-bit GPU address.
+func.func @int_to_threadgroup_ptr(%a: i64) {
+  // expected-error @+1 {{needs a device pointer, got '!applegpu.ptr<f16, threadgroup>'}}
+  %p = applegpu.int_to_ptr %a : i64 -> !applegpu.ptr<f16, threadgroup>
+  return
+}
+
+// -----
+
+func.func @threadgroup_ptr_to_int(%p: !applegpu.ptr<f16, threadgroup>) {
+  // expected-error @+1 {{needs a device pointer, got '!applegpu.ptr<f16, threadgroup>'}}
+  %a = applegpu.ptr_to_int %p : !applegpu.ptr<f16, threadgroup> -> i64
+  return
+}
+
+// -----
+
+func.func @int_to_ptr_width(%a: i32) {
+  // expected-error @+1 {{operand #0 must be 64-bit signless integer, but got 'i32'}}
+  %p = "applegpu.int_to_ptr"(%a) : (i32) -> !applegpu.ptr<f16, device>
+  return
+}

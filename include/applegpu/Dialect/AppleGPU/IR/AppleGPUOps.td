@@ -96,4 +96,45 @@ def AppleGPU_StoreOp : AppleGPU_Op<"store"> {
   let hasVerifier = 1;
 }
 
+def AppleGPU_IntToPtrOp : AppleGPU_Op<"int_to_ptr", [Pure]> {
+  let summary = "Turns a 64-bit address into a device pointer";
+  let description = [{
+    Reinterprets the 64-bit GPU address `address` as a pointer into device
+    memory, as MSL's `reinterpret_cast<device float *>(address)` does, and
+    as Triton's `tt.int_to_ptr` does for pointer tables. Only `device`
+    pointers have such an address.
+
+    ```mlir
+    %p = applegpu.int_to_ptr %a : i64 -> !applegpu.ptr<f32, device>
+    ```
+  }];
+
+  let arguments = (ins I64:$address);
+  let results = (outs AppleGPU_PtrType:$result);
+
+  let assemblyFormat = "$address attr-dict `:` type($address) `->` "
+                       "qualified(type($result))";
+  let hasVerifier = 1;
+}
+
+def AppleGPU_PtrToIntOp : AppleGPU_Op<"ptr_to_int", [Pure]> {
+  let summary = "Turns a device pointer into its 64-bit address";
+  let description = [{
+    The 64-bit GPU address of the device pointer `ptr`, as MSL's
+    `reinterpret_cast<ulong>(ptr)` gives it. Only `device` pointers have
+    such an address.
+
+    ```mlir
+    %a = applegpu.ptr_to_int %p : !applegpu.ptr<f32, device> -> i64
+    ```
+  }];
+
+  let arguments = (ins AppleGPU_PtrType:$ptr);
+  let results = (outs I64:$address);
+
+  let assemblyFormat = "$ptr attr-dict `:` qualified(type($ptr)) `->` "
+                       "type($address)";
+  let hasVerifier = 1;
+}
+
 #endif // APPLEGPU_OPS
