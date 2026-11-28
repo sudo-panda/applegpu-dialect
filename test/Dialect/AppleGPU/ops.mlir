@@ -102,5 +102,14 @@ module attributes {gpu.container_module} {
       %11 = applegpu.atomic_rmw umax %l, %j : !applegpu.ptr<i64, device>
       gpu.return
     }
+
+    // CHECK-LABEL: gpu.func @threadgroup_memory
+    // CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 256 : !applegpu.ptr<f32, threadgroup>
+    // CHECK: applegpu.store %{{.*}}, %[[BUF]] : f32, !applegpu.ptr<f32, threadgroup>
+    gpu.func @threadgroup_memory(%x: f32) kernel {
+      %buf = applegpu.threadgroup_alloc 256 : !applegpu.ptr<f32, threadgroup>
+      applegpu.store %x, %buf : f32, !applegpu.ptr<f32, threadgroup>
+      gpu.return
+    }
   }
 }

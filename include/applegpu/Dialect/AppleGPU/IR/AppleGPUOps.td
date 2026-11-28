@@ -169,4 +169,25 @@ def AppleGPU_AtomicRMWOp : AppleGPU_Op<"atomic_rmw", [
   let hasVerifier = 1;
 }
 
+def AppleGPU_ThreadgroupAllocOp : AppleGPU_Op<"threadgroup_alloc"> {
+  let summary = "Allocates threadgroup memory for the kernel";
+  let description = [{
+    Reserves `count` values of the result's pointee type in threadgroup
+    memory, shared by the threads of a threadgroup, and returns a pointer
+    to the first: MSL's `threadgroup float buf[1024];`. MSL declares such
+    arrays at the kernel's top level, so the op must be directly in a
+    `gpu.func` kernel's body, not in a loop or branch.
+
+    ```mlir
+    %buf = applegpu.threadgroup_alloc 1024 : !applegpu.ptr<f32, threadgroup>
+    ```
+  }];
+
+  let arguments = (ins ConfinedAttr<I64Attr, [IntPositive]>:$count);
+  let results = (outs AppleGPU_PtrType:$result);
+
+  let assemblyFormat = "$count attr-dict `:` qualified(type($result))";
+  let hasVerifier = 1;
+}
+
 #endif // APPLEGPU_OPS

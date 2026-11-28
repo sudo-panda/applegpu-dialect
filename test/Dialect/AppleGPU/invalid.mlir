@@ -149,3 +149,46 @@ func.func @atomic_value_type(%p: !applegpu.ptr<i32, device>, %l: i64) {
   %0 = "applegpu.atomic_rmw"(%p, %l) <{kind = 0 : i32}> : (!applegpu.ptr<i32, device>, i64) -> i32
   return
 }
+
+// -----
+
+gpu.module @kernels {
+  gpu.func @alloc_device() kernel {
+    // expected-error @+1 {{must return a threadgroup pointer, got '!applegpu.ptr<f32, device>'}}
+    %b = applegpu.threadgroup_alloc 256 : !applegpu.ptr<f32, device>
+    gpu.return
+  }
+}
+
+// -----
+
+gpu.module @kernels {
+  gpu.func @alloc_empty() kernel {
+    // expected-error @+1 {{attribute 'count' failed to satisfy constraint: 64-bit signless integer attribute whose value is positive}}
+    %b = applegpu.threadgroup_alloc 0 : !applegpu.ptr<f32, threadgroup>
+    gpu.return
+  }
+}
+
+// -----
+
+// MSL declares threadgroup arrays at the kernel's top level only.
+gpu.module @kernels {
+  gpu.func @alloc_nested() kernel {
+    memref.alloca_scope {
+      // expected-error @+1 {{must be directly in a gpu.func kernel's body}}
+      %b = applegpu.threadgroup_alloc 4 : !applegpu.ptr<f32, threadgroup>
+    }
+    gpu.return
+  }
+}
+
+// -----
+
+gpu.module @kernels {
+  gpu.func @alloc_in_helper() {
+    // expected-error @+1 {{must be directly in a gpu.func kernel's body}}
+    %b = applegpu.threadgroup_alloc 4 : !applegpu.ptr<f32, threadgroup>
+    gpu.return
+  }
+}

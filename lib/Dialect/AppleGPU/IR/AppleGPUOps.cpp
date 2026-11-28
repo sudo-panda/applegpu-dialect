@@ -85,3 +85,13 @@ mlir::LogicalResult mlir::applegpu::AtomicRMWOp::verify() {
     return mlir::success();
   return emitOpError() << "pointee must be i32, i64 or f32, got " << pointee;
 }
+
+mlir::LogicalResult mlir::applegpu::ThreadgroupAllocOp::verify() {
+  if (getResult().getType().getAddressSpace() != AddressSpace::Threadgroup)
+    return emitOpError() << "must return a threadgroup pointer, got "
+                         << getResult().getType();
+  auto func = llvm::dyn_cast<mlir::gpu::GPUFuncOp>((*this)->getParentOp());
+  if (!func || !func.isKernel())
+    return emitOpError("must be directly in a gpu.func kernel's body");
+  return mlir::success();
+}
