@@ -71,4 +71,29 @@ def AppleGPU_PtrType : TypeDef<AppleGPU_Dialect, "Ptr"> {
   let genVerifyDecl = 1;
 }
 
+//===----------------------------------------------------------------------===//
+// simdgroup_matrix fragment type
+//===----------------------------------------------------------------------===//
+
+def AppleGPU_SimdgroupMatrixType
+    : TypeDef<AppleGPU_Dialect, "SimdgroupMatrix"> {
+  let mnemonic = "simdgroup_matrix";
+  let summary = "an 8x8 matrix held by the 32 threads of a SIMD-group";
+  let description = [{
+    One `rows` x `cols` matrix held jointly by the threads of a SIMD-group,
+    MSL's `simdgroup_matrix<float, 8, 8>`: each of the 32 threads holds 2
+    of its 64 elements, at the positions the Triton plugin's
+    `#apple_tt.simdgroup_mma` layout gives. MSL has only the 8x8 shape; the
+    element type is `f16`, `bf16` or `f32`.
+
+    ```mlir
+    !applegpu.simdgroup_matrix<8x8xf32>    // MSL: simdgroup_float8x8
+    ```
+  }];
+  let parameters = (ins "int64_t":$rows, "int64_t":$cols,
+                        "::mlir::Type":$elementType);
+  let hasCustomAssemblyFormat = 1;
+  let genVerifyDecl = 1;
+}
+
 #endif // APPLEGPU_TYPES

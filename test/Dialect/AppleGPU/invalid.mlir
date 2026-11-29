@@ -192,3 +192,24 @@ gpu.module @kernels {
     gpu.return
   }
 }
+
+// -----
+
+// MSL's simdgroup_matrix is 8x8 only.
+// expected-error @+1 {{simdgroup_matrix is 8x8, got 16x8}}
+func.func private @matrix_shape(!applegpu.simdgroup_matrix<16x8xf32>)
+
+// -----
+
+// expected-error @+1 {{element type must be f16, bf16 or f32, got 'i32'}}
+func.func private @matrix_element(!applegpu.simdgroup_matrix<8x8xi32>)
+
+// -----
+
+// expected-error @+1 {{expected rows x cols, got 3 dimensions}}
+func.func private @matrix_rank(!applegpu.simdgroup_matrix<8x8x8xf32>)
+
+// -----
+
+// expected-error @+1 {{expected static shape}}
+func.func private @matrix_dynamic(!applegpu.simdgroup_matrix<?x8xf32>)

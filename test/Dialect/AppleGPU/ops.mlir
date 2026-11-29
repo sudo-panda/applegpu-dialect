@@ -111,5 +111,15 @@ module attributes {gpu.container_module} {
       applegpu.store %x, %buf : f32, !applegpu.ptr<f32, threadgroup>
       gpu.return
     }
+
+    // CHECK-LABEL: gpu.func @simdgroup_matrices
+    // CHECK-SAME: !applegpu.simdgroup_matrix<8x8xf32>
+    // CHECK-SAME: !applegpu.simdgroup_matrix<8x8xf16>
+    // CHECK-SAME: !applegpu.simdgroup_matrix<8x8xbf16>
+    gpu.func @simdgroup_matrices(%a: !applegpu.simdgroup_matrix<8x8xf32>,
+                                 %b: !applegpu.simdgroup_matrix<8x8xf16>,
+                                 %c: !applegpu.simdgroup_matrix<8x8xbf16>) kernel {
+      gpu.return
+    }
   }
 }
