@@ -24,8 +24,8 @@ Arguments are specialized as Triton's launcher does:
 
 Constants are numbers, True, False or None (a pointer argument passed as None).
 
---plugin loads a Triton plugin (dialects and passes); its passes run right
-after optimize_thread_locality.
+--plugin loads a Triton plugin (dialects and passes); its TTGIR pass,
+apple_accelerate_matmul, runs right after optimize_thread_locality.
 
 --vllm is for kernels in vLLM's sources. vLLM's macOS build turns Triton off
 (its kernels become placeholders) unless Triton has a backend named "cpu", so
@@ -175,8 +175,9 @@ def main():
         before = set(dir(passes.plugin))
         ir.extend_dialects_with(args.plugin)
         passes.plugin.extend_with(args.plugin)
-        plugin_passes = [getattr(passes.plugin, name) for name in sorted(set(dir(passes.plugin)) - before)
-                         if name.startswith("add_")]
+        if "add_apple_accelerate_matmul" not in set(dir(passes.plugin)) - before:
+            sys.exit(f"error: {args.plugin} has no apple_accelerate_matmul pass")
+        plugin_passes = [passes.plugin.add_apple_accelerate_matmul]
 
     if args.vllm:
         keep_vllm_triton_on()

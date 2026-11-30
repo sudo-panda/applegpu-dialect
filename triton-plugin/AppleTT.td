@@ -69,4 +69,18 @@ def AppleEmitMSL : Pass<"apple-emit-msl", "mlir::ModuleOp"> {
   }];
 }
 
+def ConvertTritonToAppleGPU
+    : Pass<"convert-triton-to-applegpu", "mlir::ModuleOp"> {
+  let summary = "Lower Triton kernels to per-thread gpu and applegpu IR";
+  let description = [{
+    Turns each public tt.func into a gpu.func kernel in a gpu.module
+    @kernels, with Triton's global pointers as !applegpu.ptr<T, device>
+    and the threadgroup size (ttg.num-warps x ttg.threads-per-warp) as
+    known_block_size. tt.return becomes gpu.return. Any op it does not
+    convert makes the pass fail, naming the op.
+  }];
+  let dependentDialects = ["::mlir::gpu::GPUDialect",
+                           "::mlir::applegpu::AppleGPUDialect"];
+}
+
 #endif // APPLE_TT_TD

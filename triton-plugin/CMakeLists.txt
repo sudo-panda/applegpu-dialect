@@ -78,6 +78,7 @@ add_library(AppleTritonPlugin SHARED
   AppleTTDialect.cpp
   AppleAccelerateMatmul.cpp
   AppleEmitMSL.cpp
+  ConvertTritonToAppleGPU.cpp
   Plugin.cpp)
 add_dependencies(AppleTritonPlugin AppleTTIncGen)
 target_compile_options(AppleTritonPlugin PRIVATE -O2 -fno-exceptions -fno-rtti)
