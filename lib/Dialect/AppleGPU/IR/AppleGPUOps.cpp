@@ -118,3 +118,29 @@ mlir::LogicalResult mlir::applegpu::SimdgroupLoadOp::verify() {
 mlir::LogicalResult mlir::applegpu::SimdgroupStoreOp::verify() {
   return verifyMatrixMemory(*this, getPtr().getType(), getValue().getType());
 }
+
+namespace {
+
+// A thread holds 2 elements of the matrix's element type.
+mlir::LogicalResult
+verifyThreadElements(mlir::Operation *op,
+                     mlir::applegpu::SimdgroupMatrixType matrix,
+                     mlir::VectorType elements) {
+  if (elements.getElementType() == matrix.getElementType())
+    return mlir::success();
+  return op->emitOpError() << "elements " << elements
+                           << " must be of the matrix's element type "
+                           << matrix.getElementType();
+}
+
+} // namespace
+
+mlir::LogicalResult mlir::applegpu::ThreadElementsOp::verify() {
+  return verifyThreadElements(*this, getMatrix().getType(),
+                              getResult().getType());
+}
+
+mlir::LogicalResult mlir::applegpu::FromThreadElementsOp::verify() {
+  return verifyThreadElements(*this, getResult().getType(),
+                              getElements().getType());
+}

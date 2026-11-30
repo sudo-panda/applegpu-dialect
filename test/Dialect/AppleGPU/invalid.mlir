@@ -261,3 +261,28 @@ func.func @mma_not_a_matrix(%a: f32, %c: !applegpu.simdgroup_matrix<8x8xf32>) {
   %d = "applegpu.simdgroup_multiply_accumulate"(%a, %a, %c) : (f32, f32, !applegpu.simdgroup_matrix<8x8xf32>) -> !applegpu.simdgroup_matrix<8x8xf32>
   return
 }
+
+// -----
+
+func.func @thread_elements_type(%m: !applegpu.simdgroup_matrix<8x8xf16>) {
+  // expected-error @+1 {{elements 'vector<2xf32>' must be of the matrix's element type 'f16'}}
+  %v = applegpu.thread_elements %m : !applegpu.simdgroup_matrix<8x8xf16> -> vector<2xf32>
+  return
+}
+
+// -----
+
+// Each thread holds exactly 2 of the 64 elements.
+func.func @thread_elements_count(%m: !applegpu.simdgroup_matrix<8x8xf16>) {
+  // expected-error @+1 {{must be vector of 16-bit float or bfloat16 type or 32-bit float values of length 2, but got 'vector<4xf16>'}}
+  %v = applegpu.thread_elements %m : !applegpu.simdgroup_matrix<8x8xf16> -> vector<4xf16>
+  return
+}
+
+// -----
+
+func.func @from_thread_elements_type(%v: vector<2xf32>) {
+  // expected-error @+1 {{elements 'vector<2xf32>' must be of the matrix's element type 'f16'}}
+  %m = applegpu.from_thread_elements %v : vector<2xf32> -> !applegpu.simdgroup_matrix<8x8xf16>
+  return
+}

@@ -146,5 +146,17 @@ module attributes {gpu.container_module} {
       %e = applegpu.simdgroup_multiply_accumulate %d, %d, %d : !applegpu.simdgroup_matrix<8x8xf32>, !applegpu.simdgroup_matrix<8x8xf32> -> !applegpu.simdgroup_matrix<8x8xf32>
       gpu.return
     }
+
+    // A thread's two elements out of a matrix, and a matrix built from them.
+    // CHECK-LABEL: gpu.func @thread_elements
+    // CHECK: %[[V:.*]] = applegpu.thread_elements %{{.*}} : !applegpu.simdgroup_matrix<8x8xf32> -> vector<2xf32>
+    // CHECK: applegpu.from_thread_elements %[[V]] : vector<2xf32> -> !applegpu.simdgroup_matrix<8x8xf32>
+    // CHECK: applegpu.thread_elements %{{.*}} : !applegpu.simdgroup_matrix<8x8xbf16> -> vector<2xbf16>
+    gpu.func @thread_elements(%m: !applegpu.simdgroup_matrix<8x8xf32>, %b: !applegpu.simdgroup_matrix<8x8xbf16>) kernel {
+      %v = applegpu.thread_elements %m : !applegpu.simdgroup_matrix<8x8xf32> -> vector<2xf32>
+      %n = applegpu.from_thread_elements %v : vector<2xf32> -> !applegpu.simdgroup_matrix<8x8xf32>
+      %w = applegpu.thread_elements %b : !applegpu.simdgroup_matrix<8x8xbf16> -> vector<2xbf16>
+      gpu.return
+    }
   }
 }

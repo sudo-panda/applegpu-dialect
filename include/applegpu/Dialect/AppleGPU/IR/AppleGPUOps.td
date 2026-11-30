@@ -269,4 +269,51 @@ def AppleGPU_SimdgroupMultiplyAccumulateOp
                        "`,` qualified(type($b)) `->` qualified(type($result))";
 }
 
+def AppleGPU_ThreadElementsOp : AppleGPU_Op<"thread_elements", [Pure]> {
+  let summary = "This thread's two elements of an 8x8 matrix";
+  let description = [{
+    The 2 elements of the SIMD-group's matrix `matrix` that this thread
+    holds: MSL's `matrix.thread_elements()`. Which positions they are is
+    the measured fragment layout (the Triton plugin's
+    `#apple_tt.simdgroup_mma`): element 0 and 1 are adjacent in one row.
+
+    ```mlir
+    %v = applegpu.thread_elements %m
+        : !applegpu.simdgroup_matrix<8x8xf32> -> vector<2xf32>
+    ```
+  }];
+
+  let arguments = (ins AppleGPU_SimdgroupMatrixType:$matrix);
+  let results = (outs VectorOfLengthAndType<[2], [F16, BF16, F32]>:$result);
+
+  let assemblyFormat = "$matrix attr-dict `:` qualified(type($matrix)) `->` "
+                       "type($result)";
+  let hasVerifier = 1;
+}
+
+def AppleGPU_FromThreadElementsOp : AppleGPU_Op<"from_thread_elements",
+    [Pure]> {
+  let summary = "Builds an 8x8 matrix from each thread's two elements";
+  let description = [{
+    The SIMD-group's matrix in which this thread holds `elements`, at the
+    positions of the measured fragment layout: MSL's
+    `matrix.thread_elements() = elements` on a new matrix. Values computed
+    in registers reach a `simdgroup_multiply_accumulate` this way, without
+    going through memory.
+
+    ```mlir
+    %m = applegpu.from_thread_elements %v
+        : vector<2xf32> -> !applegpu.simdgroup_matrix<8x8xf32>
+    ```
+  }];
+
+  let arguments =
+      (ins VectorOfLengthAndType<[2], [F16, BF16, F32]>:$elements);
+  let results = (outs AppleGPU_SimdgroupMatrixType:$result);
+
+  let assemblyFormat = "$elements attr-dict `:` type($elements) `->` "
+                       "qualified(type($result))";
+  let hasVerifier = 1;
+}
+
 #endif // APPLEGPU_OPS
