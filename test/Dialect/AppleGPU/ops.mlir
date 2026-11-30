@@ -121,5 +121,18 @@ module attributes {gpu.container_module} {
                                  %c: !applegpu.simdgroup_matrix<8x8xbf16>) kernel {
       gpu.return
     }
+
+    // CHECK-LABEL: gpu.func @simdgroup_load_store
+    // CHECK: %[[M:.*]] = applegpu.simdgroup_load %{{.*}}, %{{.*}} : !applegpu.ptr<f32, threadgroup> -> !applegpu.simdgroup_matrix<8x8xf32>
+    // CHECK: %[[T:.*]] = applegpu.simdgroup_load %{{.*}}, %{{.*}} transpose : !applegpu.ptr<f16, device> -> !applegpu.simdgroup_matrix<8x8xf16>
+    // CHECK: applegpu.simdgroup_store %[[M]], %{{.*}}, %{{.*}} : !applegpu.simdgroup_matrix<8x8xf32>, !applegpu.ptr<f32, threadgroup>
+    // CHECK: applegpu.simdgroup_store %[[T]], %{{.*}}, %{{.*}} transpose : !applegpu.simdgroup_matrix<8x8xf16>, !applegpu.ptr<f16, device>
+    gpu.func @simdgroup_load_store(%t: !applegpu.ptr<f32, threadgroup>, %d: !applegpu.ptr<f16, device>, %stride: i64) kernel {
+      %m = applegpu.simdgroup_load %t, %stride : !applegpu.ptr<f32, threadgroup> -> !applegpu.simdgroup_matrix<8x8xf32>
+      %n = applegpu.simdgroup_load %d, %stride transpose : !applegpu.ptr<f16, device> -> !applegpu.simdgroup_matrix<8x8xf16>
+      applegpu.simdgroup_store %m, %t, %stride : !applegpu.simdgroup_matrix<8x8xf32>, !applegpu.ptr<f32, threadgroup>
+      applegpu.simdgroup_store %n, %d, %stride transpose : !applegpu.simdgroup_matrix<8x8xf16>, !applegpu.ptr<f16, device>
+      gpu.return
+    }
   }
 }

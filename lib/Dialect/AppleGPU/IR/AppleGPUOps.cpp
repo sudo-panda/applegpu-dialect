@@ -95,3 +95,26 @@ mlir::LogicalResult mlir::applegpu::ThreadgroupAllocOp::verify() {
     return emitOpError("must be directly in a gpu.func kernel's body");
   return mlir::success();
 }
+
+namespace {
+
+// simdgroup_load and simdgroup_store move the matrix's element type.
+mlir::LogicalResult
+verifyMatrixMemory(mlir::Operation *op, mlir::applegpu::PtrType ptr,
+                   mlir::applegpu::SimdgroupMatrixType matrix) {
+  if (ptr.getPointee() == matrix.getElementType())
+    return mlir::success();
+  return op->emitOpError() << "pointee " << ptr.getPointee()
+                           << " must be the matrix's element type "
+                           << matrix.getElementType();
+}
+
+} // namespace
+
+mlir::LogicalResult mlir::applegpu::SimdgroupLoadOp::verify() {
+  return verifyMatrixMemory(*this, getPtr().getType(), getResult().getType());
+}
+
+mlir::LogicalResult mlir::applegpu::SimdgroupStoreOp::verify() {
+  return verifyMatrixMemory(*this, getPtr().getType(), getValue().getType());
+}

@@ -213,3 +213,27 @@ func.func private @matrix_rank(!applegpu.simdgroup_matrix<8x8x8xf32>)
 
 // expected-error @+1 {{expected static shape}}
 func.func private @matrix_dynamic(!applegpu.simdgroup_matrix<?x8xf32>)
+
+// -----
+
+func.func @matrix_load_type(%p: !applegpu.ptr<f32, device>, %s: i64) {
+  // expected-error @+1 {{pointee 'f32' must be the matrix's element type 'f16'}}
+  %m = applegpu.simdgroup_load %p, %s : !applegpu.ptr<f32, device> -> !applegpu.simdgroup_matrix<8x8xf16>
+  return
+}
+
+// -----
+
+func.func @matrix_store_type(%m: !applegpu.simdgroup_matrix<8x8xbf16>, %p: !applegpu.ptr<f16, device>, %s: i64) {
+  // expected-error @+1 {{pointee 'f16' must be the matrix's element type 'bf16'}}
+  applegpu.simdgroup_store %m, %p, %s : !applegpu.simdgroup_matrix<8x8xbf16>, !applegpu.ptr<f16, device>
+  return
+}
+
+// -----
+
+func.func @matrix_stride_type(%p: !applegpu.ptr<f32, device>, %s: i32) {
+  // expected-error @+1 {{operand #1 must be 64-bit signless integer, but got 'i32'}}
+  %m = "applegpu.simdgroup_load"(%p, %s) : (!applegpu.ptr<f32, device>, i32) -> !applegpu.simdgroup_matrix<8x8xf32>
+  return
+}

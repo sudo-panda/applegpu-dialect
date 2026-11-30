@@ -190,4 +190,53 @@ def AppleGPU_ThreadgroupAllocOp : AppleGPU_Op<"threadgroup_alloc"> {
   let hasVerifier = 1;
 }
 
+def AppleGPU_SimdgroupLoadOp : AppleGPU_Op<"simdgroup_load"> {
+  let summary = "Loads an 8x8 matrix into a SIMD-group";
+  let description = [{
+    Reads an 8x8 matrix from memory into the SIMD-group's threads: MSL's
+    `simdgroup_load(result, ptr, stride, 0, transpose)`. Row `r` starts
+    `r * stride` elements after `ptr`; with `transpose`, the matrix is read
+    transposed (row `r` of memory becomes column `r`). All threads of the
+    SIMD-group run it together. The pointee is the matrix's element type.
+
+    ```mlir
+    %m = applegpu.simdgroup_load %p, %stride
+        : !applegpu.ptr<f32, threadgroup> -> !applegpu.simdgroup_matrix<8x8xf32>
+    ```
+  }];
+
+  let arguments = (ins Arg<AppleGPU_PtrType, "", [MemRead]>:$ptr,
+                       I64:$stride, UnitAttr:$transpose);
+  let results = (outs AppleGPU_SimdgroupMatrixType:$result);
+
+  let assemblyFormat = "$ptr `,` $stride (`transpose` $transpose^)? attr-dict "
+                       "`:` qualified(type($ptr)) `->` qualified(type($result))";
+  let hasVerifier = 1;
+}
+
+def AppleGPU_SimdgroupStoreOp : AppleGPU_Op<"simdgroup_store"> {
+  let summary = "Stores an 8x8 matrix held by a SIMD-group";
+  let description = [{
+    Writes the SIMD-group's 8x8 matrix `value` to memory: MSL's
+    `simdgroup_store(value, ptr, stride, 0, transpose)`. Row `r` starts
+    `r * stride` elements after `ptr`; with `transpose`, the matrix is
+    written transposed. All threads of the SIMD-group run it together. The
+    pointee is the matrix's element type.
+
+    ```mlir
+    applegpu.simdgroup_store %m, %p, %stride
+        : !applegpu.simdgroup_matrix<8x8xf32>, !applegpu.ptr<f32, threadgroup>
+    ```
+  }];
+
+  let arguments = (ins AppleGPU_SimdgroupMatrixType:$value,
+                       Arg<AppleGPU_PtrType, "", [MemWrite]>:$ptr,
+                       I64:$stride, UnitAttr:$transpose);
+
+  let assemblyFormat =
+      "$value `,` $ptr `,` $stride (`transpose` $transpose^)? attr-dict `:` "
+      "qualified(type($value)) `,` qualified(type($ptr))";
+  let hasVerifier = 1;
+}
+
 #endif // APPLEGPU_OPS
