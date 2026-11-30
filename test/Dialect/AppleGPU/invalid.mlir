@@ -237,3 +237,27 @@ func.func @matrix_stride_type(%p: !applegpu.ptr<f32, device>, %s: i32) {
   %m = "applegpu.simdgroup_load"(%p, %s) : (!applegpu.ptr<f32, device>, i32) -> !applegpu.simdgroup_matrix<8x8xf32>
   return
 }
+
+// -----
+
+func.func @mma_input_types(%a: !applegpu.simdgroup_matrix<8x8xf16>, %b: !applegpu.simdgroup_matrix<8x8xbf16>, %c: !applegpu.simdgroup_matrix<8x8xf32>) {
+  // expected-error @+1 {{failed to verify that all of {a, b} have same type}}
+  %d = applegpu.simdgroup_multiply_accumulate %a, %b, %c : !applegpu.simdgroup_matrix<8x8xf16>, !applegpu.simdgroup_matrix<8x8xbf16> -> !applegpu.simdgroup_matrix<8x8xf32>
+  return
+}
+
+// -----
+
+func.func @mma_accumulator_types(%a: !applegpu.simdgroup_matrix<8x8xf16>, %c: !applegpu.simdgroup_matrix<8x8xf32>) {
+  // expected-error @+1 {{failed to verify that all of {c, result} have same type}}
+  %d = "applegpu.simdgroup_multiply_accumulate"(%a, %a, %c) : (!applegpu.simdgroup_matrix<8x8xf16>, !applegpu.simdgroup_matrix<8x8xf16>, !applegpu.simdgroup_matrix<8x8xf32>) -> !applegpu.simdgroup_matrix<8x8xf16>
+  return
+}
+
+// -----
+
+func.func @mma_not_a_matrix(%a: f32, %c: !applegpu.simdgroup_matrix<8x8xf32>) {
+  // expected-error @+1 {{operand #0 must be an 8x8 matrix held by the 32 threads of a SIMD-group, but got 'f32'}}
+  %d = "applegpu.simdgroup_multiply_accumulate"(%a, %a, %c) : (f32, f32, !applegpu.simdgroup_matrix<8x8xf32>) -> !applegpu.simdgroup_matrix<8x8xf32>
+  return
+}

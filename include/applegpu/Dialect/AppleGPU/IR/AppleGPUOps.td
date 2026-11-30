@@ -239,4 +239,34 @@ def AppleGPU_SimdgroupStoreOp : AppleGPU_Op<"simdgroup_store"> {
   let hasVerifier = 1;
 }
 
+def AppleGPU_SimdgroupMultiplyAccumulateOp
+    : AppleGPU_Op<"simdgroup_multiply_accumulate", [
+        NoMemoryEffect, AllTypesMatch<["a", "b"]>,
+        AllTypesMatch<["c", "result"]>]> {
+  let summary = "Multiplies two 8x8 matrices and adds a third";
+  let description = [{
+    Returns `a * b + c` for the SIMD-group's 8x8 matrices: MSL's
+    `simdgroup_multiply_accumulate(result, a, b, c)`. `a` and `b` share an
+    element type; `c` and the result have the accumulator's, which may
+    differ (`f16` inputs with an `f32` accumulator). All threads of the
+    SIMD-group run it together, so it has no memory effects but is not
+    speculatable: moving it into a branch could leave threads out.
+
+    ```mlir
+    %d = applegpu.simdgroup_multiply_accumulate %a, %b, %c
+        : !applegpu.simdgroup_matrix<8x8xf16>,
+          !applegpu.simdgroup_matrix<8x8xf16>
+          -> !applegpu.simdgroup_matrix<8x8xf32>
+    ```
+  }];
+
+  let arguments = (ins AppleGPU_SimdgroupMatrixType:$a,
+                       AppleGPU_SimdgroupMatrixType:$b,
+                       AppleGPU_SimdgroupMatrixType:$c);
+  let results = (outs AppleGPU_SimdgroupMatrixType:$result);
+
+  let assemblyFormat = "$a `,` $b `,` $c attr-dict `:` qualified(type($a)) "
+                       "`,` qualified(type($b)) `->` qualified(type($result))";
+}
+
 #endif // APPLEGPU_OPS

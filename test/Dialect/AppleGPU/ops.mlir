@@ -134,5 +134,17 @@ module attributes {gpu.container_module} {
       applegpu.simdgroup_store %n, %d, %stride transpose : !applegpu.simdgroup_matrix<8x8xf16>, !applegpu.ptr<f16, device>
       gpu.return
     }
+
+    // f16 inputs with an f32 accumulator, and all-f32.
+    // CHECK-LABEL: gpu.func @simdgroup_multiply_accumulate
+    // CHECK: applegpu.simdgroup_multiply_accumulate %{{.*}}, %{{.*}}, %{{.*}} : !applegpu.simdgroup_matrix<8x8xf16>, !applegpu.simdgroup_matrix<8x8xf16> -> !applegpu.simdgroup_matrix<8x8xf32>
+    // CHECK: applegpu.simdgroup_multiply_accumulate %{{.*}}, %{{.*}}, %{{.*}} : !applegpu.simdgroup_matrix<8x8xf32>, !applegpu.simdgroup_matrix<8x8xf32> -> !applegpu.simdgroup_matrix<8x8xf32>
+    gpu.func @simdgroup_multiply_accumulate(%a: !applegpu.simdgroup_matrix<8x8xf16>,
+                                            %b: !applegpu.simdgroup_matrix<8x8xf16>,
+                                            %c: !applegpu.simdgroup_matrix<8x8xf32>) kernel {
+      %d = applegpu.simdgroup_multiply_accumulate %a, %b, %c : !applegpu.simdgroup_matrix<8x8xf16>, !applegpu.simdgroup_matrix<8x8xf16> -> !applegpu.simdgroup_matrix<8x8xf32>
+      %e = applegpu.simdgroup_multiply_accumulate %d, %d, %d : !applegpu.simdgroup_matrix<8x8xf32>, !applegpu.simdgroup_matrix<8x8xf32> -> !applegpu.simdgroup_matrix<8x8xf32>
+      gpu.return
+    }
   }
 }
