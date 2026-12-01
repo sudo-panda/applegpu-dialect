@@ -290,6 +290,50 @@ struct AddPtrOpConversion : OpConversionPattern<triton::AddPtrOp> {
   }
 };
 
+// A load of each element through its pointer. A cache policy is a hint MSL
+// has no counterpart for, so it is dropped; volatile and masked loads have
+// no conversion.
+struct LoadOpConversion : OpConversionPattern<triton::LoadOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::LoadOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (op.getMask())
+      return rewriter.notifyMatchFailure(op, "masked load");
+    if (op.getIsVolatile())
+      return rewriter.notifyMatchFailure(op, "volatile load");
+    SmallVector<Value> elements;
+    for (Value ptr : adaptor.getPtr()) {
+      Type pointee = cast<applegpu::PtrType>(ptr.getType()).getPointee();
+      elements.push_back(
+          applegpu::LoadOp::create(rewriter, op.getLoc(), pointee, ptr));
+    }
+    rewriter.replaceOpWithMultiple(op, {elements});
+    return success();
+  }
+};
+
+// A store of each element through its pointer. A cache policy is dropped,
+// as for loads; masked stores have no conversion.
+struct StoreOpConversion : OpConversionPattern<triton::StoreOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::StoreOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (op.getMask())
+      return rewriter.notifyMatchFailure(op, "masked store");
+    ValueRange ptrs = adaptor.getPtr(), values = adaptor.getValue();
+    if (ptrs.size() != values.size())
+      return rewriter.notifyMatchFailure(op, "operands differ in layout");
+    for (auto [ptr, value] : llvm::zip(ptrs, values))
+      applegpu::StoreOp::create(rewriter, op.getLoc(), value, ptr);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 // An elementwise arith op on tensors becomes the same op, with the same
 // attributes, on each element this thread holds. A scalar operand, such as
 // arith.select's condition, is used for every element.
@@ -359,6 +403,7 @@ struct ConvertTritonToAppleGPUPass
                                    threadsPerProgram);
     patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
     patterns.add<SplatOpConversion, AddPtrOpConversion>(converter, ctx);
+    patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx);
     patterns.add<ElementwiseOpConversion>(converter, ctx);
     patterns.add<MakeRangeOpConversion>(converter, ctx, threadsPerWarp);
     if (failed(applyFullConversion(module, target, std::move(patterns))))
