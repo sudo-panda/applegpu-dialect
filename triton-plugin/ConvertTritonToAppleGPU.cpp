@@ -1,9 +1,12 @@
 #include "AppleTT.h"
 
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUTypes.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
+#include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
+#include "triton/Tools/LinearLayout.h"
 
 using namespace mlir;
 
@@ -26,8 +29,126 @@ public:
       return applegpu::PtrType::get(ptr.getContext(), ptr.getPointeeType(),
                                     applegpu::AddressSpace::Device);
     });
+    // A tensor with a layout becomes the elements this thread holds: one
+    // value per register of its LinearLayout.
+    addConversion(
+        [this](RankedTensorType tensor,
+               SmallVectorImpl<Type> &types) -> std::optional<LogicalResult> {
+          if (!isa_and_nonnull<triton::gpu::DistributedEncodingTrait>(
+                  tensor.getEncoding()))
+            return failure();
+          Type element = convertType(tensor.getElementType());
+          if (!element)
+            return failure();
+          types.append(numRegisters(tensor), element);
+          return success();
+        });
+  }
+
+  static int numRegisters(RankedTensorType tensor) {
+    LinearLayout layout = triton::gpu::toLinearLayout(tensor);
+    return layout.getInDimSize(
+        StringAttr::get(tensor.getContext(), "register"));
   }
 };
+
+Value constantI32(OpBuilder &b, Location loc, int32_t value) {
+  return arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(value));
+}
+
+// The part of output dimension `outDim` that input `x` (a lane or warp
+// number, with `inDim`'s bits) contributes in `layout`: the XOR of the bases
+// of x's set bits. A run of input bits whose bases are consecutive single
+// bits becomes one shift and mask; other bases are multiplied in bit by bit.
+// Returns null when x contributes nothing.
+Value emitInputPart(OpBuilder &b, Location loc, const LinearLayout &layout,
+                    StringAttr inDim, StringAttr outDim, Value x) {
+  int numBits = layout.getInDimSizeLog2(inDim);
+  Value part;
+  auto add = [&](Value term) {
+    part = part ? arith::XOrIOp::create(b, loc, part, term).getResult() : term;
+  };
+  for (int i = 0; i < numBits;) {
+    int32_t basis = layout.getBasis(inDim, i, outDim);
+    if (basis == 0) {
+      ++i;
+      continue;
+    }
+    if (!llvm::isPowerOf2_32(basis)) {
+      Value bit = arith::AndIOp::create(
+          b, loc, arith::ShRUIOp::create(b, loc, x, constantI32(b, loc, i)),
+          constantI32(b, loc, 1));
+      add(arith::MulIOp::create(b, loc, bit, constantI32(b, loc, basis)));
+      ++i;
+      continue;
+    }
+    int shift = llvm::Log2_32(basis), run = 1;
+    while (i + run < numBits &&
+           layout.getBasis(inDim, i + run, outDim) == (basis << run))
+      ++run;
+    Value term = x;
+    if (i != 0)
+      term = arith::ShRUIOp::create(b, loc, term, constantI32(b, loc, i));
+    if (i + run < numBits)
+      term = arith::AndIOp::create(b, loc, term,
+                                   constantI32(b, loc, (1 << run) - 1));
+    if (shift != 0)
+      term = arith::ShLIOp::create(b, loc, term, constantI32(b, loc, shift));
+    add(term);
+    i += run;
+  }
+  return part;
+}
+
+// The coordinates of every element this thread holds in `tensor`'s layout:
+// coordinates[register][dimension], as i32. A LinearLayout is XOR-linear,
+// so each coordinate is a constant per register XOR the part the thread's
+// lane and warp give, which is computed once from gpu.thread_id.
+SmallVector<SmallVector<Value>> emitCoordinates(OpBuilder &b, Location loc,
+                                                RankedTensorType tensor,
+                                                int threadsPerWarp) {
+  MLIRContext *ctx = b.getContext();
+  LinearLayout layout = triton::gpu::toLinearLayout(tensor);
+  StringAttr kRegister = StringAttr::get(ctx, "register");
+  StringAttr kLane = StringAttr::get(ctx, "lane");
+  StringAttr kWarp = StringAttr::get(ctx, "warp");
+
+  Value thread = arith::IndexCastOp::create(
+      b, loc, b.getI32Type(),
+      gpu::ThreadIdOp::create(b, loc, gpu::Dimension::x));
+  Value lane = arith::AndIOp::create(b, loc, thread,
+                                     constantI32(b, loc, threadsPerWarp - 1));
+  Value warp = arith::ShRUIOp::create(
+      b, loc, thread, constantI32(b, loc, llvm::Log2_32(threadsPerWarp)));
+
+  SmallVector<StringAttr> dims = llvm::to_vector(layout.getOutDimNames());
+  SmallVector<Value> threadParts;
+  for (StringAttr dim : dims) {
+    Value lanePart = emitInputPart(b, loc, layout, kLane, dim, lane);
+    Value warpPart = emitInputPart(b, loc, layout, kWarp, dim, warp);
+    Value part = lanePart && warpPart
+                     ? arith::XOrIOp::create(b, loc, lanePart, warpPart)
+                     : (lanePart ? lanePart : warpPart);
+    threadParts.push_back(part ? part : constantI32(b, loc, 0));
+  }
+
+  int numRegisters = layout.getInDimSize(kRegister);
+  SmallVector<SmallVector<Value>> coordinates(numRegisters);
+  for (int r = 0; r < numRegisters; ++r) {
+    for (auto [d, dim] : llvm::enumerate(dims)) {
+      int32_t constant = 0;
+      for (int bit = 0; (1 << bit) < numRegisters; ++bit)
+        if (r & (1 << bit))
+          constant ^= layout.getBasis(kRegister, bit, dim);
+      coordinates[r].push_back(
+          constant == 0 ? threadParts[d]
+                        : arith::XOrIOp::create(b, loc, threadParts[d],
+                                                constantI32(b, loc, constant))
+                              .getResult());
+    }
+  }
+  return coordinates;
+}
 
 // A public tt.func becomes a gpu.func kernel in the gpu.module.
 struct FuncOpConversion : OpConversionPattern<triton::FuncOp> {
@@ -83,14 +204,62 @@ struct ReturnOpConversion : OpConversionPattern<triton::ReturnOp> {
   }
 };
 
+// The program's index along an axis is the threadgroup's position in the
+// grid.
+struct GetProgramIdOpConversion : OpConversionPattern<triton::GetProgramIdOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::GetProgramIdOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    static constexpr gpu::Dimension dims[] = {
+        gpu::Dimension::x, gpu::Dimension::y, gpu::Dimension::z};
+    Value id =
+        gpu::BlockIdOp::create(rewriter, op.getLoc(), dims[op.getAxisAsInt()]);
+    rewriter.replaceOpWithNewOp<arith::IndexCastOp>(op, op.getType(), id);
+    return success();
+  }
+};
+
+// Each element of the range is its own index plus the start.
+struct MakeRangeOpConversion : OpConversionPattern<triton::MakeRangeOp> {
+  MakeRangeOpConversion(const TypeConverter &converter, MLIRContext *ctx,
+                        int threadsPerWarp)
+      : OpConversionPattern(converter, ctx), threadsPerWarp(threadsPerWarp) {}
+
+  LogicalResult
+  matchAndRewrite(triton::MakeRangeOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto tensor = op.getType();
+    if (!isa_and_nonnull<triton::gpu::DistributedEncodingTrait>(
+            tensor.getEncoding()))
+      return rewriter.notifyMatchFailure(op, "no distributed layout");
+    Location loc = op.getLoc();
+    SmallVector<Value> elements;
+    for (SmallVector<Value> &coordinates :
+         emitCoordinates(rewriter, loc, tensor, threadsPerWarp)) {
+      Value index = coordinates.front();
+      if (op.getStart() != 0)
+        index = arith::AddIOp::create(
+            rewriter, loc, index, constantI32(rewriter, loc, op.getStart()));
+      elements.push_back(index);
+    }
+    rewriter.replaceOpWithMultiple(op, {elements});
+    return success();
+  }
+
+  int threadsPerWarp;
+};
+
 struct ConvertTritonToAppleGPUPass
     : impl::ConvertTritonToAppleGPUBase<ConvertTritonToAppleGPUPass> {
   void runOnOperation() override {
     ModuleOp module = getOperation();
     MLIRContext *ctx = &getContext();
-    int threadsPerProgram =
-        triton::gpu::lookupNumWarps(module) *
+    int threadsPerWarp =
         triton::gpu::TritonGPUDialect::getThreadsPerWarp(module);
+    int threadsPerProgram =
+        triton::gpu::lookupNumWarps(module) * threadsPerWarp;
 
     module->setAttr(gpu::GPUDialect::getContainerModuleAttrName(),
                     UnitAttr::get(ctx));
@@ -103,10 +272,14 @@ struct ConvertTritonToAppleGPUPass
     ConversionTarget target(*ctx);
     target.addLegalOp<ModuleOp>();
     target.addLegalDialect<gpu::GPUDialect, applegpu::AppleGPUDialect>();
+    // arith on scalars stays; arith on tensors must be converted.
+    target.addDynamicallyLegalDialect<arith::ArithDialect>(
+        [&](Operation *op) { return converter.isLegal(op); });
     RewritePatternSet patterns(ctx);
     patterns.add<FuncOpConversion>(converter, ctx, gpuModule,
                                    threadsPerProgram);
-    patterns.add<ReturnOpConversion>(converter, ctx);
+    patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
+    patterns.add<MakeRangeOpConversion>(converter, ctx, threadsPerWarp);
     if (failed(applyFullConversion(module, target, std::move(patterns))))
       return signalPassFailure();
   }

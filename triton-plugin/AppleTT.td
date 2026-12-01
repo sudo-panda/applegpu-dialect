@@ -76,11 +76,17 @@ def ConvertTritonToAppleGPU
     Turns each public tt.func into a gpu.func kernel in a gpu.module
     @kernels, with Triton's global pointers as !applegpu.ptr<T, device>
     and the threadgroup size (ttg.num-warps x ttg.threads-per-warp) as
-    known_block_size. tt.return becomes gpu.return. Any op it does not
-    convert makes the pass fail, naming the op.
+    known_block_size. tt.return becomes gpu.return.
+
+    A tensor with a layout becomes the elements this thread holds, one
+    value per register of its LinearLayout. tt.get_program_id becomes
+    gpu.block_id, and tt.make_range each element's index, computed from
+    gpu.thread_id through the layout. Any op it does not convert makes the
+    pass fail, naming the op.
   }];
   let dependentDialects = ["::mlir::gpu::GPUDialect",
-                           "::mlir::applegpu::AppleGPUDialect"];
+                           "::mlir::applegpu::AppleGPUDialect",
+                           "::mlir::arith::ArithDialect"];
 }
 
 #endif // APPLE_TT_TD
