@@ -16,6 +16,17 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32}
 
 // -----
 
+// MSL pointers move by i32 or i64 offsets only (applegpu.addptr).
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @narrow_offset(%p: !tt.ptr<f32>, %i: i16) {
+    // expected-error @+1 {{failed to legalize operation 'tt.addptr'}}
+    %q = tt.addptr %p, %i : !tt.ptr<f32>, i16
+    tt.return
+  }
+}
+
+// -----
+
 // Only public functions are kernels; helper functions have no conversion.
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
   // expected-error @+1 {{failed to legalize operation 'tt.func'}}

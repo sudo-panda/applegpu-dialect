@@ -83,8 +83,9 @@ def ConvertTritonToAppleGPU
     gpu.block_id, and tt.make_range each element's index, computed from
     gpu.thread_id through the layout. tt.splat gives its scalar for every
     element, and an elementwise arith op on tensors becomes the same op on
-    each element. Any op it does not convert makes the pass fail, naming
-    the op.
+    each element. tt.addptr becomes applegpu.addptr, on a scalar pointer or
+    on each element of a pointer tensor. Any op it does not convert makes
+    the pass fail, naming the op.
   }];
   let dependentDialects = ["::mlir::gpu::GPUDialect",
                            "::mlir::applegpu::AppleGPUDialect",

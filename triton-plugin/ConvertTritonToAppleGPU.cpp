@@ -1,6 +1,6 @@
 #include "AppleTT.h"
 
-#include "applegpu/Dialect/AppleGPU/IR/AppleGPUTypes.h"
+#include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/Transforms/DialectConversion.h"
@@ -267,6 +267,29 @@ struct SplatOpConversion : OpConversionPattern<triton::SplatOp> {
   }
 };
 
+// A pointer moved by an offset: tt.addptr on a scalar pointer, or on each
+// element of a pointer tensor.
+struct AddPtrOpConversion : OpConversionPattern<triton::AddPtrOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::AddPtrOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Type offsetType = getElementTypeOrSelf(op.getOffset().getType());
+    if (!offsetType.isInteger(32) && !offsetType.isInteger(64))
+      return rewriter.notifyMatchFailure(op, "offset is not i32 or i64");
+    ValueRange ptrs = adaptor.getPtr(), offsets = adaptor.getOffset();
+    if (ptrs.size() != offsets.size())
+      return rewriter.notifyMatchFailure(op, "operands differ in layout");
+    SmallVector<Value> results;
+    for (auto [ptr, offset] : llvm::zip(ptrs, offsets))
+      results.push_back(applegpu::AddPtrOp::create(rewriter, op.getLoc(),
+                                                   ptr.getType(), ptr, offset));
+    rewriter.replaceOpWithMultiple(op, {results});
+    return success();
+  }
+};
+
 // An elementwise arith op on tensors becomes the same op, with the same
 // attributes, on each element this thread holds. A scalar operand, such as
 // arith.select's condition, is used for every element.
@@ -334,8 +357,9 @@ struct ConvertTritonToAppleGPUPass
     RewritePatternSet patterns(ctx);
     patterns.add<FuncOpConversion>(converter, ctx, gpuModule,
                                    threadsPerProgram);
-    patterns.add<ReturnOpConversion, GetProgramIdOpConversion,
-                 SplatOpConversion, ElementwiseOpConversion>(converter, ctx);
+    patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
+    patterns.add<SplatOpConversion, AddPtrOpConversion>(converter, ctx);
+    patterns.add<ElementwiseOpConversion>(converter, ctx);
     patterns.add<MakeRangeOpConversion>(converter, ctx, threadsPerWarp);
     if (failed(applyFullConversion(module, target, std::move(patterns))))
       return signalPassFailure();
