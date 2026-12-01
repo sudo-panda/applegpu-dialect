@@ -85,12 +85,15 @@ def ConvertTritonToAppleGPU
     element, and an elementwise arith op on tensors becomes the same op on
     each element. tt.addptr becomes applegpu.addptr, on a scalar pointer or
     on each element of a pointer tensor, and tt.load and tt.store one
-    applegpu.load or applegpu.store per element. Any op it does not convert
-    makes the pass fail, naming the op.
+    applegpu.load or applegpu.store per element, in an scf.if on the
+    element's mask when there is one; a masked-off load gives `other`, or
+    zero without it. Any op it does not convert makes the pass fail, naming
+    the op.
   }];
   let dependentDialects = ["::mlir::gpu::GPUDialect",
                            "::mlir::applegpu::AppleGPUDialect",
-                           "::mlir::arith::ArithDialect"];
+                           "::mlir::arith::ArithDialect",
+                           "::mlir::scf::SCFDialect"];
 }
 
 #endif // APPLE_TT_TD

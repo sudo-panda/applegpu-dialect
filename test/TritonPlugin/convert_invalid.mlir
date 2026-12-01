@@ -27,29 +27,8 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32}
 
 // -----
 
-// Masked loads and stores have no conversion, so the pass fails rather than
-// dropping the mask.
-module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
-  tt.func public @masked_load(%p: !tt.ptr<f32>, %m: i1) {
-    // expected-error @+1 {{failed to legalize operation 'tt.load'}}
-    %v = tt.load %p, %m : !tt.ptr<f32>
-    tt.return
-  }
-}
-
-// -----
-
-module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
-  tt.func public @masked_store(%p: !tt.ptr<f32>, %v: f32, %m: i1) {
-    // expected-error @+1 {{failed to legalize operation 'tt.store'}}
-    tt.store %p, %v, %m : !tt.ptr<f32>
-    tt.return
-  }
-}
-
-// -----
-
-// Nor do volatile loads: MSL's compiler may remove or reorder a plain load.
+// Volatile loads have no conversion: MSL's compiler may remove or reorder a
+// plain load.
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
   tt.func public @volatile_load(%p: !tt.ptr<f32>) {
     // expected-error @+1 {{failed to legalize operation 'tt.load'}}

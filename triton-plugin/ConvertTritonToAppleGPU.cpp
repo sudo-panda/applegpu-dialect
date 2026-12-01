@@ -290,45 +290,82 @@ struct AddPtrOpConversion : OpConversionPattern<triton::AddPtrOp> {
   }
 };
 
-// A load of each element through its pointer. A cache policy is a hint MSL
-// has no counterpart for, so it is dropped; volatile and masked loads have
-// no conversion.
+// A load of each element through its pointer. MSL has no masked access, so
+// a masked element is loaded in an scf.if on its mask; a masked-off element
+// is `other`, or zero without it, as in Triton's NVIDIA and AMD backends. A
+// cache policy is a hint MSL has no counterpart for, so it is dropped;
+// volatile loads have no conversion.
 struct LoadOpConversion : OpConversionPattern<triton::LoadOp> {
   using OpConversionPattern::OpConversionPattern;
 
   LogicalResult
   matchAndRewrite(triton::LoadOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (op.getMask())
-      return rewriter.notifyMatchFailure(op, "masked load");
     if (op.getIsVolatile())
       return rewriter.notifyMatchFailure(op, "volatile load");
+    Location loc = op.getLoc();
+    ValueRange ptrs = adaptor.getPtr(), masks = adaptor.getMask(),
+               others = adaptor.getOther();
+    if ((!masks.empty() && masks.size() != ptrs.size()) ||
+        (!others.empty() && others.size() != ptrs.size()))
+      return rewriter.notifyMatchFailure(op, "operands differ in layout");
+    Type pointee = cast<applegpu::PtrType>(ptrs.front().getType()).getPointee();
+    Value zero;
+    if (!masks.empty() && others.empty())
+      zero = arith::ConstantOp::create(
+          rewriter, loc, cast<TypedAttr>(rewriter.getZeroAttr(pointee)));
+
     SmallVector<Value> elements;
-    for (Value ptr : adaptor.getPtr()) {
-      Type pointee = cast<applegpu::PtrType>(ptr.getType()).getPointee();
-      elements.push_back(
-          applegpu::LoadOp::create(rewriter, op.getLoc(), pointee, ptr));
+    for (size_t i = 0; i < ptrs.size(); ++i) {
+      Value ptr = ptrs[i];
+      if (masks.empty()) {
+        elements.push_back(
+            applegpu::LoadOp::create(rewriter, loc, pointee, ptr));
+        continue;
+      }
+      Value fill = others.empty() ? zero : others[i];
+      auto ifOp = scf::IfOp::create(
+          rewriter, loc, masks[i],
+          [&](OpBuilder &b, Location loc) {
+            Value value = applegpu::LoadOp::create(b, loc, pointee, ptr);
+            scf::YieldOp::create(b, loc, value);
+          },
+          [&](OpBuilder &b, Location loc) {
+            scf::YieldOp::create(b, loc, fill);
+          });
+      elements.push_back(ifOp.getResult(0));
     }
     rewriter.replaceOpWithMultiple(op, {elements});
     return success();
   }
 };
 
-// A store of each element through its pointer. A cache policy is dropped,
-// as for loads; masked stores have no conversion.
+// A store of each element through its pointer, in an scf.if on the
+// element's mask when there is one. A cache policy is dropped, as for loads.
 struct StoreOpConversion : OpConversionPattern<triton::StoreOp> {
   using OpConversionPattern::OpConversionPattern;
 
   LogicalResult
   matchAndRewrite(triton::StoreOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (op.getMask())
-      return rewriter.notifyMatchFailure(op, "masked store");
-    ValueRange ptrs = adaptor.getPtr(), values = adaptor.getValue();
-    if (ptrs.size() != values.size())
+    Location loc = op.getLoc();
+    ValueRange ptrs = adaptor.getPtr(), values = adaptor.getValue(),
+               masks = adaptor.getMask();
+    if (ptrs.size() != values.size() ||
+        (!masks.empty() && masks.size() != ptrs.size()))
       return rewriter.notifyMatchFailure(op, "operands differ in layout");
-    for (auto [ptr, value] : llvm::zip(ptrs, values))
-      applegpu::StoreOp::create(rewriter, op.getLoc(), value, ptr);
+    for (size_t i = 0; i < ptrs.size(); ++i) {
+      Value ptr = ptrs[i], value = values[i];
+      if (masks.empty()) {
+        applegpu::StoreOp::create(rewriter, loc, value, ptr);
+        continue;
+      }
+      scf::IfOp::create(rewriter, loc, masks[i],
+                        [&](OpBuilder &b, Location loc) {
+                          applegpu::StoreOp::create(b, loc, value, ptr);
+                          scf::YieldOp::create(b, loc);
+                        });
+    }
     rewriter.eraseOp(op);
     return success();
   }
@@ -397,6 +434,9 @@ struct ConvertTritonToAppleGPUPass
     target.addLegalDialect<gpu::GPUDialect, applegpu::AppleGPUDialect>();
     // arith on scalars stays; arith on tensors must be converted.
     target.addDynamicallyLegalDialect<arith::ArithDialect>(
+        [&](Operation *op) { return converter.isLegal(op); });
+    // The scf.if of masked accesses.
+    target.addDynamicallyLegalOp<scf::IfOp, scf::YieldOp>(
         [&](Operation *op) { return converter.isLegal(op); });
     RewritePatternSet patterns(ctx);
     patterns.add<FuncOpConversion>(converter, ctx, gpuModule,
