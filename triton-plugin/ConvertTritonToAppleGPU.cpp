@@ -251,6 +251,62 @@ struct MakeRangeOpConversion : OpConversionPattern<triton::MakeRangeOp> {
   int threadsPerWarp;
 };
 
+// Every element of a splat is its scalar.
+struct SplatOpConversion : OpConversionPattern<triton::SplatOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::SplatOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    SmallVector<Type> types;
+    if (failed(getTypeConverter()->convertType(op.getType(), types)))
+      return rewriter.notifyMatchFailure(op, "no distributed layout");
+    SmallVector<Value> elements(types.size(), adaptor.getSrc().front());
+    rewriter.replaceOpWithMultiple(op, {elements});
+    return success();
+  }
+};
+
+// An elementwise arith op on tensors becomes the same op, with the same
+// attributes, on each element this thread holds. A scalar operand, such as
+// arith.select's condition, is used for every element.
+struct ElementwiseOpConversion : ConversionPattern {
+  ElementwiseOpConversion(const TypeConverter &converter, MLIRContext *ctx)
+      : ConversionPattern(converter, MatchAnyOpTypeTag(), /* benefit= */ 1,
+                          ctx) {}
+
+  LogicalResult
+  matchAndRewrite(Operation *op, ArrayRef<ValueRange> operands,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!isa<arith::ArithDialect>(op->getDialect()) ||
+        !op->hasTrait<OpTrait::Elementwise>() || op->getNumResults() == 0)
+      return rewriter.notifyMatchFailure(op, "not an elementwise arith op");
+    SmallVector<SmallVector<Type>> resultTypes(op->getNumResults());
+    for (auto [types, result] : llvm::zip(resultTypes, op->getResults()))
+      if (failed(getTypeConverter()->convertType(result.getType(), types)))
+        return rewriter.notifyMatchFailure(op, "unsupported result type");
+    size_t numElements = resultTypes.front().size();
+    for (ValueRange values : operands)
+      if (values.size() != 1 && values.size() != numElements)
+        return rewriter.notifyMatchFailure(op, "operands differ in layout");
+
+    SmallVector<SmallVector<Value>> results(op->getNumResults());
+    for (size_t i = 0; i < numElements; ++i) {
+      OperationState state(op->getLoc(), op->getName());
+      for (ValueRange values : operands)
+        state.addOperands(values.size() == 1 ? values.front() : values[i]);
+      for (ArrayRef<Type> types : resultTypes)
+        state.addTypes(types[i]);
+      state.addAttributes(op->getAttrs());
+      Operation *element = rewriter.create(state);
+      for (auto [values, result] : llvm::zip(results, element->getResults()))
+        values.push_back(result);
+    }
+    rewriter.replaceOpWithMultiple(op, std::move(results));
+    return success();
+  }
+};
+
 struct ConvertTritonToAppleGPUPass
     : impl::ConvertTritonToAppleGPUBase<ConvertTritonToAppleGPUPass> {
   void runOnOperation() override {
@@ -278,7 +334,8 @@ struct ConvertTritonToAppleGPUPass
     RewritePatternSet patterns(ctx);
     patterns.add<FuncOpConversion>(converter, ctx, gpuModule,
                                    threadsPerProgram);
-    patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
+    patterns.add<ReturnOpConversion, GetProgramIdOpConversion,
+                 SplatOpConversion, ElementwiseOpConversion>(converter, ctx);
     patterns.add<MakeRangeOpConversion>(converter, ctx, threadsPerWarp);
     if (failed(applyFullConversion(module, target, std::move(patterns))))
       return signalPassFailure();

@@ -1,0 +1,73 @@
+// convert-triton-to-applegpu: tt.splat and elementwise arith on tensors.
+// RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
+// RUN:   -split-input-file --convert-triton-to-applegpu > %t.mlir
+// RUN: FileCheck %s < %t.mlir
+// RUN: applegpu-opt %t.mlir -split-input-file > /dev/null
+
+// Vector add's offsets and mask: each of the 4 elements a thread holds is
+// the program's start plus the element's index, compared with n. A splat
+// is its scalar, so the start and n are used directly.
+// CHECK-LABEL: gpu.func @offsets_and_mask
+// CHECK-SAME: (%[[N:.*]]: i32)
+// CHECK: %[[START:.*]] = arith.muli
+// CHECK: %[[E0:.*]] = arith.xori %{{.*}}, %{{.*}} : i32
+// CHECK: %[[E1:.*]] = arith.xori %[[E0]], %{{.*}} : i32
+// CHECK: %[[E2:.*]] = arith.xori %[[E0]], %{{.*}} : i32
+// CHECK: %[[E3:.*]] = arith.xori %[[E0]], %{{.*}} : i32
+// CHECK: %[[O0:.*]] = arith.addi %[[START]], %[[E0]] : i32
+// CHECK: %[[O1:.*]] = arith.addi %[[START]], %[[E1]] : i32
+// CHECK: %[[O2:.*]] = arith.addi %[[START]], %[[E2]] : i32
+// CHECK: %[[O3:.*]] = arith.addi %[[START]], %[[E3]] : i32
+// CHECK: arith.cmpi slt, %[[O0]], %[[N]] : i32
+// CHECK: arith.cmpi slt, %[[O1]], %[[N]] : i32
+// CHECK: arith.cmpi slt, %[[O2]], %[[N]] : i32
+// CHECK: arith.cmpi slt, %[[O3]], %[[N]] : i32
+// CHECK-NEXT: gpu.return
+#blocked = #ttg.blocked<{sizePerThread = [4], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @offsets_and_mask(%n: i32) {
+    %c512 = arith.constant 512 : i32
+    %pid = tt.get_program_id x : i32
+    %start = arith.muli %pid, %c512 : i32
+    %range = tt.make_range {end = 512 : i32, start = 0 : i32} : tensor<512xi32, #blocked>
+    %starts = tt.splat %start : i32 -> tensor<512xi32, #blocked>
+    %offsets = arith.addi %starts, %range : tensor<512xi32, #blocked>
+    %ns = tt.splat %n : i32 -> tensor<512xi32, #blocked>
+    %mask = arith.cmpi slt, %offsets, %ns : tensor<512xi32, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// Two elements per thread. Each element's op keeps the attributes (the
+// predicate, fastmath) and gets the element type (i32 -> f32 for the cast).
+// The scalar condition of the last select is used for both elements.
+// CHECK-LABEL: gpu.func @attributes_and_scalars
+// CHECK-SAME: (%[[A:.*]]: f32, %[[C:.*]]: i1)
+// CHECK: %[[R0:.*]] = arith.xori
+// CHECK: %[[R1:.*]] = arith.xori %[[R0]], %{{.*}} : i32
+// CHECK: %[[F0:.*]] = arith.sitofp %[[R0]] : i32 to f32
+// CHECK: %[[F1:.*]] = arith.sitofp %[[R1]] : i32 to f32
+// CHECK: %[[S0:.*]] = arith.addf %[[F0]], %[[A]] fastmath<fast> : f32
+// CHECK: %[[S1:.*]] = arith.addf %[[F1]], %[[A]] fastmath<fast> : f32
+// CHECK: %[[LT0:.*]] = arith.cmpf olt, %[[S0]], %[[A]] : f32
+// CHECK: %[[LT1:.*]] = arith.cmpf olt, %[[S1]], %[[A]] : f32
+// CHECK: %[[M0:.*]] = arith.select %[[LT0]], %[[S0]], %[[A]] : f32
+// CHECK: %[[M1:.*]] = arith.select %[[LT1]], %[[S1]], %[[A]] : f32
+// CHECK: arith.select %[[C]], %[[M0]], %[[F0]] : f32
+// CHECK: arith.select %[[C]], %[[M1]], %[[F1]] : f32
+// CHECK-NEXT: gpu.return
+#blocked = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @attributes_and_scalars(%a: f32, %c: i1) {
+    %range = tt.make_range {end = 256 : i32, start = 0 : i32} : tensor<256xi32, #blocked>
+    %f = arith.sitofp %range : tensor<256xi32, #blocked> to tensor<256xf32, #blocked>
+    %as = tt.splat %a : f32 -> tensor<256xf32, #blocked>
+    %sum = arith.addf %f, %as fastmath<fast> : tensor<256xf32, #blocked>
+    %lt = arith.cmpf olt, %sum, %as : tensor<256xf32, #blocked>
+    %min = arith.select %lt, %sum, %as : tensor<256xi1, #blocked>, tensor<256xf32, #blocked>
+    %sel = arith.select %c, %min, %f : tensor<256xf32, #blocked>
+    tt.return
+  }
+}
