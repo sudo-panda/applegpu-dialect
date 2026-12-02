@@ -18,7 +18,8 @@
 // CHECK-NEXT: constant float& arg9 {{\[\[}}buffer(9)]],
 // CHECK-NEXT: constant half& arg10 {{\[\[}}buffer(10)]],
 // CHECK-NEXT: constant bool& arg11 {{\[\[}}buffer(11)]],
-// CHECK-NEXT: uint3 tid {{\[\[}}thread_position_in_threadgroup]]) {
+// CHECK-NEXT: uint3 tid {{\[\[}}thread_position_in_threadgroup]],
+// CHECK-NEXT: uint3 bid {{\[\[}}threadgroup_position_in_grid]]) {
 // CHECK-NEXT: return;
 // CHECK-NEXT: }
 module attributes {gpu.container_module} {

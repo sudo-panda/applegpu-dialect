@@ -111,7 +111,10 @@ private:
     for (BlockArgument arg : func.getArguments())
       if (failed(emitArgument(arg)))
         return failure();
-    os << "    uint3 tid [[thread_position_in_threadgroup]]) {\n";
+    // The thread's position in its threadgroup, for gpu.thread_id, and the
+    // threadgroup's in the grid, for gpu.block_id.
+    os << "    uint3 tid [[thread_position_in_threadgroup]],\n"
+       << "    uint3 bid [[threadgroup_position_in_grid]]) {\n";
 
     // Body: one MSL line per operation.
     for (Operation &op : func.getBody().front())
@@ -122,13 +125,20 @@ private:
     return success();
   }
 
+  // Reads one dimension of the kernel's built-in position `builtin`.
+  LogicalResult emitId(Value result, StringRef builtin, gpu::Dimension dim) {
+    os << "  uint " << newName(result) << " = " << builtin << "."
+       << gpu::stringifyDimension(dim) << ";\n";
+    return success();
+  }
+
   LogicalResult emitOp(Operation &op) {
     return llvm::TypeSwitch<Operation *, LogicalResult>(&op)
-        .Case<gpu::ThreadIdOp>([&](gpu::ThreadIdOp tidOp) -> LogicalResult {
-          std::string n = newName(tidOp.getResult());
-          os << "  uint " << n << " = tid."
-             << gpu::stringifyDimension(tidOp.getDimension()) << ";\n";
-          return success();
+        .Case<gpu::ThreadIdOp>([&](gpu::ThreadIdOp id) {
+          return emitId(id.getResult(), "tid", id.getDimension());
+        })
+        .Case<gpu::BlockIdOp>([&](gpu::BlockIdOp id) {
+          return emitId(id.getResult(), "bid", id.getDimension());
         })
         .Case<memref::LoadOp>([&](memref::LoadOp load) -> LogicalResult {
           if (load.getIndices().size() != 1)
