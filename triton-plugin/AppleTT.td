@@ -58,4 +58,44 @@ def AppleAccelerateMatmul
                            "::mlir::triton::gpu::TritonGPUDialect"];
 }
 
+def AppleEmitMSL : Pass<"apple-emit-msl", "mlir::ModuleOp"> {
+  let summary = "Emit the module's gpu kernels as Metal Shading Language";
+  let description = [{
+    Translates the gpu.func kernels in the module, written in the applegpu,
+    gpu and standard dialects, to MSL with the applegpu MSL emitter, and
+    stores the MSL on the module as the string attribute applegpu.msl, for
+    Triton's Python backend to read. Fails, with the emitter's errors, on
+    anything the emitter does not support.
+  }];
+}
+
+def ConvertTritonToAppleGPU
+    : Pass<"convert-triton-to-applegpu", "mlir::ModuleOp"> {
+  let summary = "Lower Triton kernels to per-thread gpu and applegpu IR";
+  let description = [{
+    Turns each public tt.func into a gpu.func kernel in a gpu.module
+    @kernels, with Triton's global pointers as !applegpu.ptr<T, device>
+    and the threadgroup size (ttg.num-warps x ttg.threads-per-warp) as
+    known_block_size. tt.return becomes gpu.return.
+
+    A tensor with a layout becomes the elements this thread holds, one
+    value per register of its LinearLayout. tt.get_program_id becomes
+    gpu.block_id, and tt.make_range each element's index, computed from
+    gpu.thread_id through the layout. tt.splat gives its scalar for every
+    element, and an elementwise arith op on tensors becomes the same op on
+    each element. tt.addptr becomes applegpu.addptr, on a scalar pointer or
+    on each element of a pointer tensor. tt.load and tt.store move a
+    thread's elements in groups of 1, 2 or 4 adjacent ones, as wide as
+    Triton's AxisInfo allows: one applegpu.load or applegpu.store of an
+    element or a vector per group, in an scf.if on the group's mask when
+    there is one; a masked-off load gives `other`, or zero without it. Any
+    op it does not convert makes the pass fail, naming the op.
+  }];
+  let dependentDialects = ["::mlir::gpu::GPUDialect",
+                           "::mlir::applegpu::AppleGPUDialect",
+                           "::mlir::arith::ArithDialect",
+                           "::mlir::scf::SCFDialect",
+                           "::mlir::vector::VectorDialect"];
+}
+
 #endif // APPLE_TT_TD

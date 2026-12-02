@@ -6,15 +6,18 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "applegpu/Target/MSL/MSLEmitter.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
+#include "applegpu/Target/MSL/MSLEmitter.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
-#include "mlir/Tools/mlir-translate/Translation.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/Support/IndentedOstream.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
@@ -24,7 +27,7 @@ namespace {
 // Walks gpu.func kernels and prints them as Metal Shading Language.
 class MSLEmitter {
 public:
-  explicit MSLEmitter(raw_ostream &os) : os(os) {}
+  explicit MSLEmitter(raw_ostream &out) : os(out) {}
 
   LogicalResult emitModule(Operation *top) {
     os << "#include <metal_stdlib>\nusing namespace metal;\n\n";
@@ -37,7 +40,8 @@ public:
   }
 
 private:
-  raw_ostream &os;
+  // Indents each line by the nesting of the statement it prints.
+  raw_indented_ostream os;
   llvm::DenseMap<Value, std::string> names; // MLIR value -> MSL variable name
   unsigned counter = 0;
 
@@ -48,54 +52,514 @@ private:
     return name;
   }
 
-  // Maps an MLIR type to the matching MSL type.
+  // Maps an MLIR type to the matching MSL type. Signless integers are MSL's
+  // unsigned types, whose arithmetic wraps as arith's does; MSL leaves signed
+  // overflow undefined. A pointer is a pointer in its address space, and a
+  // 1-D vector of 2 to 4 scalars MSL's vector type, such as float4.
   FailureOr<std::string> mslType(Type t) {
-    if (t.isF32())       return std::string("float");
-    if (t.isF16())       return std::string("half");
-    if (t.isInteger(32)) return std::string("int");
-    if (t.isIndex())     return std::string("uint");
+    if (auto vec = dyn_cast<VectorType>(t)) {
+      int64_t size = vec.getRank() == 1 ? vec.getDimSize(0) : 0;
+      if (vec.isScalable() || size < 2 || size > 4)
+        return failure();
+      FailureOr<std::string> element = mslType(vec.getElementType());
+      if (failed(element))
+        return failure();
+      return *element + std::to_string(size);
+    }
+    if (auto ptr = dyn_cast<applegpu::PtrType>(t)) {
+      FailureOr<std::string> pointee = mslType(ptr.getPointee());
+      if (failed(pointee))
+        return failure();
+      return applegpu::stringifyAddressSpace(ptr.getAddressSpace()).str() +
+             " " + *pointee + "*";
+    }
+    if (t.isF32())
+      return std::string("float");
+    if (t.isF16())
+      return std::string("half");
+    if (t.isBF16())
+      return std::string("bfloat");
+    if (t.isSignlessInteger(1))
+      return std::string("bool");
+    if (t.isSignlessInteger(8))
+      return std::string("uchar");
+    if (t.isSignlessInteger(16))
+      return std::string("ushort");
+    if (t.isSignlessInteger(32) || t.isIndex())
+      return std::string("uint");
+    if (t.isSignlessInteger(64))
+      return std::string("ulong");
     return failure();
+  }
+
+  // The element type of a kernel argument passed as a device buffer: a
+  // device pointer's pointee or a 1-D memref's element type; null otherwise.
+  static Type bufferElementType(Type type) {
+    if (auto ptr = dyn_cast<applegpu::PtrType>(type))
+      if (ptr.getAddressSpace() == applegpu::AddressSpace::Device)
+        return ptr.getPointee();
+    if (auto memref = dyn_cast<MemRefType>(type))
+      if (memref.getRank() == 1)
+        return memref.getElementType();
+    return Type();
+  }
+
+  // Declares the kernel argument `arg` in the [[buffer(i)]] slot of its
+  // position i: a buffer as a device pointer, and a scalar as a constant
+  // reference, since MSL takes no scalar by value from a buffer slot.
+  LogicalResult emitArgument(BlockArgument arg) {
+    unsigned i = arg.getArgNumber();
+    Type buffer = bufferElementType(arg.getType());
+    FailureOr<std::string> type = failure();
+    if (buffer)
+      type = mslType(buffer);
+    else if (arg.getType().isIntOrIndexOrFloat())
+      type = mslType(arg.getType());
+    if (failed(type))
+      return emitError(arg.getLoc())
+             << "unsupported kernel argument type " << arg.getType();
+    std::string name;
+    if (buffer) {
+      name = "buf" + std::to_string(i);
+      os << "    device " << *type << "* " << name;
+    } else {
+      name = "arg" + std::to_string(i);
+      os << "    constant " << *type << "& " << name;
+    }
+    os << " [[buffer(" << i << ")]],\n";
+    names[arg] = name;
+    return success();
   }
 
   LogicalResult emitKernel(gpu::GPUFuncOp func) {
     names.clear();
     counter = 0;
 
-    // Signature: one device buffer per memref argument.
     os << "kernel void " << func.getName() << "(\n";
-    unsigned i = 0;
-    for (BlockArgument arg : func.getArguments()) {
-      auto memref = dyn_cast<MemRefType>(arg.getType());
-      if (!memref || memref.getRank() != 1)
-        return func.emitError("only 1-D memref arguments are supported");
-      FailureOr<std::string> elem = mslType(memref.getElementType());
-      if (failed(elem))
-        return func.emitError("unsupported memref element type");
-      std::string name = "buf" + std::to_string(i);
-      names[arg] = name;
-      os << "    device " << *elem << "* " << name
-         << " [[buffer(" << i << ")]],\n";
-      ++i;
-    }
-    os << "    uint3 tid [[thread_position_in_threadgroup]]) {\n";
+    for (BlockArgument arg : func.getArguments())
+      if (failed(emitArgument(arg)))
+        return failure();
+    // The thread's position in its threadgroup, for gpu.thread_id, and the
+    // threadgroup's in the grid, for gpu.block_id.
+    os << "    uint3 tid [[thread_position_in_threadgroup]],\n"
+       << "    uint3 bid [[threadgroup_position_in_grid]]) {\n";
 
     // Body: one MSL line per operation.
+    os.indent();
     for (Operation &op : func.getBody().front())
       if (failed(emitOp(op)))
         return failure();
+    os.unindent();
 
     os << "}\n\n";
     return success();
   }
 
+  // Reads one dimension of the kernel's built-in position `builtin`.
+  LogicalResult emitId(Value result, StringRef builtin, gpu::Dimension dim) {
+    os << "uint " << newName(result) << " = " << builtin << "."
+       << gpu::stringifyDimension(dim) << ";\n";
+    return success();
+  }
+
+  // Starts the declaration of `op`'s result: "<type> <name> = ".
+  LogicalResult emitDeclaration(Operation *op) {
+    Value result = op->getResult(0);
+    FailureOr<std::string> type = mslType(result.getType());
+    if (failed(type))
+      return op->emitError() << "unsupported result type " << result.getType();
+    os << *type << " " << newName(result) << " = ";
+    return success();
+  }
+
+  // Whether integer arithmetic on `t` is MSL's on the same type: i32 and
+  // index (uint) and i64 (ulong). MSL promotes narrower integers to int,
+  // whose overflow is undefined.
+  static bool isArithmeticInteger(Type t) {
+    return t.isSignlessInteger(32) || t.isSignlessInteger(64) || t.isIndex();
+  }
+
+  // MSL's signed type with the bits of `t`, an isArithmeticInteger type, for
+  // operations that read an integer as signed.
+  static StringRef signedType(Type t) {
+    return t.isSignlessInteger(64) ? "long" : "int";
+  }
+
+  // The bits of an integer type in MSL, where index is 32 bits wide.
+  static unsigned bitWidth(Type t) {
+    return t.isIndex() ? 32 : t.getIntOrFloatBitWidth();
+  }
+
+  // An integer constant: true or false for i1, an unsigned literal
+  // otherwise. index is 32 bits in MSL, so an index constant must fit.
+  LogicalResult emitIntegerConstant(arith::ConstantOp op, IntegerAttr attr) {
+    Type type = op.getType();
+    APInt value = attr.getValue();
+    std::string literal;
+    if (type.isSignlessInteger(1)) {
+      literal = value.isZero() ? "false" : "true";
+    } else {
+      unsigned width = bitWidth(type);
+      if (!value.isSignedIntN(width) && !value.isIntN(width))
+        return op.emitError("index constant does not fit in 32 bits");
+      literal = std::to_string(value.zextOrTrunc(width).getZExtValue()) +
+                (width == 64 ? "ul" : "u");
+    }
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << literal << ";\n";
+    return success();
+  }
+
+  // An integer op as the MSL operator `symbol`, on isArithmeticInteger types
+  // or, for the bitwise ops, also on i1. arith.shrsi reads its left operand
+  // as signed, and the result is converted back to unsigned.
+  LogicalResult emitIntegerOp(Operation *op, StringRef symbol) {
+    Type type = op->getResult(0).getType();
+    bool isBitwise = isa<arith::AndIOp, arith::OrIOp, arith::XOrIOp>(op);
+    if (!isArithmeticInteger(type) && !(isBitwise && type.isSignlessInteger(1)))
+      return op->emitError() << "unsupported integer type " << type;
+    if (failed(emitDeclaration(op)))
+      return failure();
+    std::string lhs = names[op->getOperand(0)];
+    if (isa<arith::ShRSIOp>(op))
+      lhs = "as_type<" + signedType(type).str() + ">(" + lhs + ")";
+    os << lhs << " " << symbol << " " << names[op->getOperand(1)] << ";\n";
+    return success();
+  }
+
+  // The shortest decimal that reads back as `value` in its own type, with a
+  // decimal point or exponent so that it is a floating-point literal.
+  static std::string shortestDecimal(const APFloat &value) {
+    SmallString<32> digits;
+    for (unsigned precision = 1;; ++precision) {
+      digits.clear();
+      value.toString(digits, precision);
+      if (APFloat(value.getSemantics(), digits).bitwiseIsEqual(value))
+        break;
+    }
+    if (StringRef(digits).find_first_of(".eE") == StringRef::npos)
+      digits += ".0";
+    return std::string(digits);
+  }
+
+  // A float constant. A finite f32 is a decimal with suffix f and an f16 one
+  // with suffix h, each read by the compiler in its own type. bf16 has no
+  // literal, so it converts its exact value as a float. Infinities and NaNs
+  // have no decimal, and keep their bits through as_type.
+  LogicalResult emitFloatConstant(arith::ConstantOp op, FloatAttr attr) {
+    Type type = op.getType();
+    APFloat value = attr.getValue();
+    FailureOr<std::string> mslName = mslType(type);
+    if (failed(mslName))
+      return op.emitError() << "unsupported constant type " << type;
+    std::string literal;
+    if (!value.isFinite()) {
+      APInt bits = value.bitcastToAPInt();
+      std::string hex = "0x" + llvm::utohexstr(bits.getZExtValue(),
+                                               /* LowerCase= */ false);
+      literal = "as_type<" + *mslName + ">(" +
+                (bits.getBitWidth() == 32 ? hex + "u" : "ushort(" + hex + ")") +
+                ")";
+    } else if (type.isF32()) {
+      literal = shortestDecimal(value) + "f";
+    } else if (type.isF16()) {
+      literal = shortestDecimal(value) + "h";
+    } else {
+      bool losesInfo;
+      value.convert(APFloat::IEEEsingle(), APFloat::rmNearestTiesToEven,
+                    &losesInfo);
+      literal = *mslName + "(" + shortestDecimal(value) + "f)";
+    }
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << literal << ";\n";
+    return success();
+  }
+
+  // A float op as the MSL operator `symbol`, on f32, f16 or bf16: binary
+  // with two operands, negation with one. Fast-math flags are left to the
+  // MSL compiler's options.
+  LogicalResult emitFloatOp(Operation *op, StringRef symbol) {
+    Type type = op->getResult(0).getType();
+    if (!isa<FloatType>(type))
+      return op->emitError() << "unsupported float type " << type;
+    if (failed(emitDeclaration(op)))
+      return failure();
+    if (op->getNumOperands() == 1)
+      os << symbol << names[op->getOperand(0)] << ";\n";
+    else
+      os << names[op->getOperand(0)] << " " << symbol << " "
+         << names[op->getOperand(1)] << ";\n";
+    return success();
+  }
+
+  // arith.cmpi as an MSL comparison, on isArithmeticInteger types or, for eq
+  // and ne, on i1. The signed predicates read both operands as signed.
+  LogicalResult emitCmpI(arith::CmpIOp op) {
+    using P = arith::CmpIPredicate;
+    P predicate = op.getPredicate();
+    Type type = op.getLhs().getType();
+    bool isEquality = predicate == P::eq || predicate == P::ne;
+    if (!isArithmeticInteger(type) &&
+        !(isEquality && type.isSignlessInteger(1)))
+      return op.emitError() << "unsupported integer type " << type;
+    StringRef symbol;
+    switch (predicate) {
+    case P::eq:
+      symbol = "==";
+      break;
+    case P::ne:
+      symbol = "!=";
+      break;
+    case P::slt:
+    case P::ult:
+      symbol = "<";
+      break;
+    case P::sle:
+    case P::ule:
+      symbol = "<=";
+      break;
+    case P::sgt:
+    case P::ugt:
+      symbol = ">";
+      break;
+    case P::sge:
+    case P::uge:
+      symbol = ">=";
+      break;
+    }
+    bool isSigned = predicate == P::slt || predicate == P::sle ||
+                    predicate == P::sgt || predicate == P::sge;
+    auto operand = [&](Value v) {
+      if (!isSigned)
+        return names[v];
+      return "as_type<" + signedType(type).str() + ">(" + names[v] + ")";
+    };
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << operand(op.getLhs()) << " " << symbol << " " << operand(op.getRhs())
+       << ";\n";
+    return success();
+  }
+
+  // arith.cmpf as an MSL comparison. MSL's comparisons are false when an
+  // operand is NaN, as arith's ordered predicates are; each unordered one is
+  // the negation of the opposite ordered one, and one, ord, uno and ueq use
+  // MSL's isordered and isunordered.
+  LogicalResult emitCmpF(arith::CmpFOp op) {
+    using P = arith::CmpFPredicate;
+    Type type = op.getLhs().getType();
+    if (!isa<FloatType>(type))
+      return op.emitError() << "unsupported float type " << type;
+    std::string a = names[op.getLhs()];
+    std::string b = names[op.getRhs()];
+    std::string expression;
+    switch (op.getPredicate()) {
+    case P::AlwaysFalse:
+      expression = "false";
+      break;
+    case P::OEQ:
+      expression = a + " == " + b;
+      break;
+    case P::OGT:
+      expression = a + " > " + b;
+      break;
+    case P::OGE:
+      expression = a + " >= " + b;
+      break;
+    case P::OLT:
+      expression = a + " < " + b;
+      break;
+    case P::OLE:
+      expression = a + " <= " + b;
+      break;
+    case P::ONE:
+      expression = "isordered(" + a + ", " + b + ") && " + a + " != " + b;
+      break;
+    case P::ORD:
+      expression = "isordered(" + a + ", " + b + ")";
+      break;
+    case P::UEQ:
+      expression = "isunordered(" + a + ", " + b + ") || " + a + " == " + b;
+      break;
+    case P::UGT:
+      expression = "!(" + a + " <= " + b + ")";
+      break;
+    case P::UGE:
+      expression = "!(" + a + " < " + b + ")";
+      break;
+    case P::ULT:
+      expression = "!(" + a + " >= " + b + ")";
+      break;
+    case P::ULE:
+      expression = "!(" + a + " > " + b + ")";
+      break;
+    case P::UNE:
+      expression = a + " != " + b;
+      break;
+    case P::UNO:
+      expression = "isunordered(" + a + ", " + b + ")";
+      break;
+    case P::AlwaysTrue:
+      expression = "true";
+      break;
+    }
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << expression << ";\n";
+    return success();
+  }
+
+  // scf.if as an MSL if. Its results are declared before it, and the
+  // scf.yield at the end of each branch assigns them.
+  LogicalResult emitIf(scf::IfOp op) {
+    for (Value result : op.getResults()) {
+      FailureOr<std::string> type = mslType(result.getType());
+      if (failed(type))
+        return op.emitError() << "unsupported result type " << result.getType();
+      os << *type << " " << newName(result) << ";\n";
+    }
+    os << "if (" << names[op.getCondition()] << ") {\n";
+    if (failed(emitBranch(op.getThenRegion(), op.getResults())))
+      return failure();
+    if (!op.getElseRegion().empty()) {
+      os << "} else {\n";
+      if (failed(emitBranch(op.getElseRegion(), op.getResults())))
+        return failure();
+    }
+    os << "}\n";
+    return success();
+  }
+
+  // The body of one branch of an scf.if, one level deeper, ending with
+  // the assignment of its scf.yield's values to the if's `results`.
+  LogicalResult emitBranch(Region &region, ValueRange results) {
+    os.indent();
+    Block &block = region.front();
+    for (Operation &op : block.without_terminator())
+      if (failed(emitOp(op)))
+        return failure();
+    auto yield = cast<scf::YieldOp>(block.getTerminator());
+    for (auto [result, value] : llvm::zip(results, yield.getResults()))
+      os << names[result] << " = " << names[value] << ";\n";
+    os.unindent();
+    return success();
+  }
+
+  // What a load or store of `type` through `ptr` accesses: *ptr, or for a
+  // vector, ptr cast to a pointer to the vector type, as in
+  // *(device float4*)ptr. The op's verifier has checked the type.
+  std::string access(Value ptr, Type type) {
+    if (!isa<VectorType>(type))
+      return "*" + names[ptr];
+    auto space = cast<applegpu::PtrType>(ptr.getType()).getAddressSpace();
+    return "*(" + applegpu::stringifyAddressSpace(space).str() + " " +
+           *mslType(type) + "*)" + names[ptr];
+  }
+
+  // A cast between index, i32 and i64. MSL's conversion to a wider unsigned
+  // type extends a signed value's sign (arith.index_cast) and an unsigned
+  // value's zeros (arith.index_castui), and conversion to a narrower or equal
+  // one keeps the low bits.
+  LogicalResult emitIndexCast(Operation *op) {
+    Type from = op->getOperand(0).getType();
+    Type to = op->getResult(0).getType();
+    if (!isArithmeticInteger(from) || !isArithmeticInteger(to))
+      return op->emitError()
+             << "unsupported cast from " << from << " to " << to;
+    if (failed(emitDeclaration(op)))
+      return failure();
+    std::string value = names[op->getOperand(0)];
+    if (isa<arith::IndexCastOp>(op) && bitWidth(to) > bitWidth(from))
+      value = "as_type<" + signedType(from).str() + ">(" + value + ")";
+    os << value << ";\n";
+    return success();
+  }
+
   LogicalResult emitOp(Operation &op) {
     return llvm::TypeSwitch<Operation *, LogicalResult>(&op)
-        .Case<gpu::ThreadIdOp>([&](gpu::ThreadIdOp tidOp) -> LogicalResult {
-          std::string n = newName(tidOp.getResult());
-          os << "  uint " << n << " = tid."
-             << gpu::stringifyDimension(tidOp.getDimension()) << ";\n";
+        .Case<gpu::ThreadIdOp>([&](gpu::ThreadIdOp id) {
+          return emitId(id.getResult(), "tid", id.getDimension());
+        })
+        .Case<gpu::BlockIdOp>([&](gpu::BlockIdOp id) {
+          return emitId(id.getResult(), "bid", id.getDimension());
+        })
+        .Case([&](arith::ConstantOp op) -> LogicalResult {
+          if (auto attr = dyn_cast<IntegerAttr>(op.getValue()))
+            return emitIntegerConstant(op, attr);
+          if (auto attr = dyn_cast<FloatAttr>(op.getValue()))
+            return emitFloatConstant(op, attr);
+          return op.emitError() << "unsupported constant " << op.getValue();
+        })
+        .Case([&](arith::AddFOp op) { return emitFloatOp(op, "+"); })
+        .Case([&](arith::SubFOp op) { return emitFloatOp(op, "-"); })
+        .Case([&](arith::MulFOp op) { return emitFloatOp(op, "*"); })
+        .Case([&](arith::DivFOp op) { return emitFloatOp(op, "/"); })
+        .Case([&](arith::NegFOp op) { return emitFloatOp(op, "-"); })
+        .Case([&](arith::AddIOp op) { return emitIntegerOp(op, "+"); })
+        .Case([&](arith::SubIOp op) { return emitIntegerOp(op, "-"); })
+        .Case([&](arith::MulIOp op) { return emitIntegerOp(op, "*"); })
+        .Case([&](arith::AndIOp op) { return emitIntegerOp(op, "&"); })
+        .Case([&](arith::OrIOp op) { return emitIntegerOp(op, "|"); })
+        .Case([&](arith::XOrIOp op) { return emitIntegerOp(op, "^"); })
+        .Case([&](arith::ShLIOp op) { return emitIntegerOp(op, "<<"); })
+        .Case([&](arith::ShRUIOp op) { return emitIntegerOp(op, ">>"); })
+        .Case([&](arith::ShRSIOp op) { return emitIntegerOp(op, ">>"); })
+        .Case([&](arith::CmpIOp op) { return emitCmpI(op); })
+        .Case([&](arith::CmpFOp op) { return emitCmpF(op); })
+        .Case([&](arith::SelectOp op) -> LogicalResult {
+          if (!op.getCondition().getType().isSignlessInteger(1))
+            return op.emitError() << "unsupported condition type "
+                                  << op.getCondition().getType();
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << names[op.getCondition()] << " ? " << names[op.getTrueValue()]
+             << " : " << names[op.getFalseValue()] << ";\n";
           return success();
         })
+        .Case([&](applegpu::AddPtrOp op) -> LogicalResult {
+          // The offset is a signed number of elements.
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << names[op.getPtr()] << " + as_type<"
+             << signedType(op.getOffset().getType()) << ">("
+             << names[op.getOffset()] << ");\n";
+          return success();
+        })
+        .Case([&](applegpu::LoadOp op) -> LogicalResult {
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << access(op.getPtr(), op.getResult().getType()) << ";\n";
+          return success();
+        })
+        .Case([&](applegpu::StoreOp op) {
+          os << access(op.getPtr(), op.getValue().getType()) << " = "
+             << names[op.getValue()] << ";\n";
+          return success();
+        })
+        .Case([&](vector::ExtractOp op) -> LogicalResult {
+          if (op.getSourceVectorType().getRank() != 1 ||
+              op.hasDynamicPosition())
+            return op.emitError("only constant positions in 1-D vectors are "
+                                "supported");
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << names[op.getSource()] << "[" << op.getStaticPosition()[0]
+             << "];\n";
+          return success();
+        })
+        .Case([&](vector::FromElementsOp op) -> LogicalResult {
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << *mslType(op.getType()) << "(";
+          llvm::interleaveComma(op.getElements(), os,
+                                [&](Value v) { os << names[v]; });
+          os << ");\n";
+          return success();
+        })
+        .Case<arith::IndexCastOp, arith::IndexCastUIOp>(
+            [&](Operation *op) { return emitIndexCast(op); })
         .Case<memref::LoadOp>([&](memref::LoadOp load) -> LogicalResult {
           if (load.getIndices().size() != 1)
             return load.emitError("only 1-D loads are supported");
@@ -103,8 +567,8 @@ private:
           if (failed(t))
             return load.emitError("unsupported load type");
           std::string n = newName(load.getResult());
-          os << "  " << *t << " " << n << " = " << names[load.getMemRef()]
-             << "[" << names[load.getIndices()[0]] << "];\n";
+          os << *t << " " << n << " = " << names[load.getMemRef()] << "["
+             << names[load.getIndices()[0]] << "];\n";
           return success();
         })
         .Case<applegpu::SimdgroupSumOp>(
@@ -113,24 +577,25 @@ private:
               if (failed(t))
                 return sum.emitError("unsupported simdgroup_sum type");
               std::string n = newName(sum.getResult());
-              os << "  " << *t << " " << n << " = simd_sum("
-                 << names[sum.getValue()] << ");\n";
+              os << *t << " " << n << " = simd_sum(" << names[sum.getValue()]
+                 << ");\n";
               return success();
             })
         .Case<memref::StoreOp>([&](memref::StoreOp store) -> LogicalResult {
           if (store.getIndices().size() != 1)
             return store.emitError("only 1-D stores are supported");
-          os << "  " << names[store.getMemRef()] << "["
-             << names[store.getIndices()[0]] << "] = "
-             << names[store.getValueToStore()] << ";\n";
+          os << names[store.getMemRef()] << "[" << names[store.getIndices()[0]]
+             << "] = " << names[store.getValueToStore()] << ";\n";
           return success();
         })
+        .Case([&](scf::IfOp op) { return emitIf(op); })
         .Case<gpu::ReturnOp>([&](gpu::ReturnOp) -> LogicalResult {
-          os << "  return;\n";
+          os << "return;\n";
           return success();
         })
         .Default([&](Operation *other) -> LogicalResult {
-          return other->emitError("MSL emitter does not support this operation yet");
+          return other->emitError(
+              "MSL emitter does not support this operation yet");
         });
   }
 };
@@ -139,15 +604,4 @@ private:
 
 LogicalResult mlir::applegpu::translateToMSL(Operation *op, raw_ostream &os) {
   return MSLEmitter(os).emitModule(op);
-}
-
-void mlir::applegpu::registerToMSLTranslation() {
-  TranslateFromMLIRRegistration mslTranslation(
-      "mlir-to-msl", "Translate gpu kernels to Metal Shading Language",
-      [](Operation *op, raw_ostream &os) { return translateToMSL(op, os); },
-      [](DialectRegistry &registry) {
-        registry.insert<applegpu::AppleGPUDialect, arith::ArithDialect,
-                        func::FuncDialect, gpu::GPUDialect,
-                        memref::MemRefDialect>();
-      });
 }

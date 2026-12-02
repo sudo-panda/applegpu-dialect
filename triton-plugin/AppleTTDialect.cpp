@@ -191,25 +191,25 @@ CGAEncodingAttr SimdgroupMmaEncodingAttr::getCGALayout() const {
 }
 
 SmallVector<unsigned> SimdgroupMmaEncodingAttr::getRepOrder() const {
-  return getMatrixOrder(getWarpsPerCTA().size(), /*rowMajor=*/true);
+  return getMatrixOrder(getWarpsPerCTA().size(), /* rowMajor= */ true);
 }
 
 SmallVector<unsigned>
 SimdgroupMmaEncodingAttr::getRepOrderForOperand(int opIdx) const {
   return getOrderForDotOperand(opIdx, getWarpsPerCTA().size(),
-                               /*kContig=*/true);
+                               /* kContig= */ true);
 }
 
 LinearLayout
 SimdgroupMmaEncodingAttr::toLinearLayout(ArrayRef<int64_t> shape) const {
   MLIRContext *ctx = getContext();
-  auto dims = standardOutDimNames(ctx, 2);
+  auto dims = standardOutDimNames(ctx, /* rank= */ 2);
   auto repDims = repOrderedDims(ctx, getRepOrder());
   StringAttr kWarp = StringAttr::get(ctx, "warp");
   LinearLayout tile = fragment(ctx, dims[0], dims[1]).transposeOuts(repDims);
   // Row-major SIMD-groups: the low warp bits walk along N.
   LinearLayout warps =
-      identityStandardND(kWarp, getWarpsPerCTA(), /*order=*/{1, 0})
+      identityStandardND(kWarp, getWarpsPerCTA(), /* order= */ {1, 0})
           .transposeOuts(repDims);
   return combineCtaCgaWithShape(tile * warps, getCGALayout(), shape);
 }
@@ -218,7 +218,7 @@ LinearLayout SimdgroupMmaEncodingAttr::dotOperandToLinearLayout(
     Attribute dotOp, ArrayRef<int64_t> shape) const {
   auto dotEnc = cast<DotOperandEncodingAttr>(dotOp);
   MLIRContext *ctx = getContext();
-  auto dims = standardOutDimNames(ctx, 2);
+  auto dims = standardOutDimNames(ctx, /* rank= */ 2);
   // K first for both operands, as getRepOrderForOperand says.
   auto repDims = repOrderedDims(ctx, getRepOrderForOperand(dotEnc.getOpIdx()));
   StringAttr kWarp = StringAttr::get(ctx, "warp");

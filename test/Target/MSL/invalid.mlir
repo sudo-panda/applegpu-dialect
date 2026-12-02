@@ -1,0 +1,193 @@
+// What the MSL emitter cannot print fails with an error, never a guess.
+// RUN: applegpu-translate %s --mlir-to-msl -split-input-file -verify-diagnostics > /dev/null
+
+// A kernel gets threadgroup memory from applegpu.threadgroup_alloc, not as
+// an argument.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    // expected-error @+1 {{unsupported kernel argument type '!applegpu.ptr<f32, threadgroup>'}}
+    gpu.func @threadgroup_pointer(%p: !applegpu.ptr<f32, threadgroup>) kernel {
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL has no double.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    // expected-error @+1 {{unsupported kernel argument type 'f64'}}
+    gpu.func @double(%x: f64) kernel {
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    // expected-error @+1 {{unsupported kernel argument type 'memref<4x4xf32>'}}
+    gpu.func @memref_2d(%m: memref<4x4xf32>) kernel {
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// An operation the emitter has no case for.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @barrier() kernel {
+      // expected-error @+1 {{MSL emitter does not support this operation yet}}
+      gpu.barrier
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// i1 has no wrapping addition in MSL: bool + bool is an int.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bool_add(%p: i1, %q: i1) kernel {
+      // expected-error @+1 {{unsupported integer type 'i1'}}
+      %r = arith.addi %p, %q : i1
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL promotes i16 to int, whose overflow is undefined.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @short_mul(%a: i16) kernel {
+      // expected-error @+1 {{unsupported integer type 'i16'}}
+      %r = arith.muli %a, %a : i16
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @wide_index() kernel {
+      // expected-error @+1 {{index constant does not fit in 32 bits}}
+      %c = arith.constant 5000000000 : index
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @short_cast(%a: i16) kernel {
+      // expected-error @+1 {{unsupported cast from 'i16' to 'index'}}
+      %i = arith.index_cast %a : i16 to index
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @vector_constant() kernel {
+      // expected-error @+1 {{unsupported constant dense<1> : vector<4xi32>}}
+      %c = arith.constant dense<1> : vector<4xi32>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @double_constant() kernel {
+      // expected-error @+1 {{unsupported constant type 'f64'}}
+      %c = arith.constant 1.0 : f64
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// i1 has no order in MSL that matches arith's signed one, where true is -1.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bool_less(%p: i1, %q: i1) kernel {
+      // expected-error @+1 {{unsupported integer type 'i1'}}
+      %r = arith.cmpi slt, %p, %q : i1
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @dynamic_extract(%x: !applegpu.ptr<f32, device>, %i: index) kernel {
+      %v = applegpu.load %x : !applegpu.ptr<f32, device> -> vector<4xf32>
+      // expected-error @+1 {{only constant positions in 1-D vectors are supported}}
+      %e = vector.extract %v[%i] : f32 from vector<4xf32>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL's vectors hold at most 4 elements.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @wide_vector(%a: f32) kernel {
+      // expected-error @+1 {{unsupported result type 'vector<8xf32>'}}
+      %v = vector.from_elements %a, %a, %a, %a, %a, %a, %a, %a : vector<8xf32>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @vector_add(%x: !applegpu.ptr<f32, device>) kernel {
+      %v = applegpu.load %x : !applegpu.ptr<f32, device> -> vector<4xf32>
+      // expected-error @+1 {{unsupported float type 'vector<4xf32>'}}
+      %w = arith.addf %v, %v : vector<4xf32>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @wide_if(%p: i1, %a: f32) kernel {
+      // expected-error @+1 {{unsupported result type 'vector<8xf32>'}}
+      %r = scf.if %p -> (vector<8xf32>) {
+        %v = vector.from_elements %a, %a, %a, %a, %a, %a, %a, %a : vector<8xf32>
+        scf.yield %v : vector<8xf32>
+      } else {
+        %w = vector.from_elements %a, %a, %a, %a, %a, %a, %a, %a : vector<8xf32>
+        scf.yield %w : vector<8xf32>
+      }
+      gpu.return
+    }
+  }
+}

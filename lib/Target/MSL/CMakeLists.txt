@@ -1,4 +1,5 @@
 add_mlir_translation_library(MLIRAppleGPUTargetMSL
+  TranslateRegistration.cpp
   TranslateToMSL.cpp
 
   ADDITIONAL_HEADER_DIRS
@@ -11,6 +12,8 @@ add_mlir_translation_library(MLIRAppleGPUTargetMSL
   MLIRGPUDialect
   MLIRIR
   MLIRMemRefDialect
+  MLIRSCFDialect
   MLIRSupport
   MLIRTranslateLib
+  MLIRVectorDialect
   )

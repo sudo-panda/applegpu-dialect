@@ -98,10 +98,12 @@ struct AppleAccelerateMatmulPass
       auto warps = warpsPerTile(dot, retType.getShape(), lookupNumWarps(dot));
       auto mma = SimdgroupMmaEncodingAttr::get(ctx, warps);
       OpBuilder b(dot);
-      Value a =
-          convertTo(b, dot.getA(), DotOperandEncodingAttr::get(ctx, 0, mma, 0));
-      Value bv =
-          convertTo(b, dot.getB(), DotOperandEncodingAttr::get(ctx, 1, mma, 0));
+      Value a = convertTo(b, dot.getA(),
+                          DotOperandEncodingAttr::get(ctx, /* opIdx= */ 0, mma,
+                                                      /* kWidth= */ 0));
+      Value bv = convertTo(b, dot.getB(),
+                           DotOperandEncodingAttr::get(ctx, /* opIdx= */ 1, mma,
+                                                       /* kWidth= */ 0));
       Value c = convertTo(b, dot.getC(), mma);
       auto newDot = DotOp::create(
           b, dot.getLoc(), retType.cloneWithEncoding(mma), a, bv, c,

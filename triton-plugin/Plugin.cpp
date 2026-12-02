@@ -3,6 +3,9 @@
 
 #include "AppleTT.h"
 
+#include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+
 #include "mlir/Pass/PassManager.h"
 #include "triton/Tools/PluginUtils.h"
 
@@ -17,27 +20,52 @@ void addAccelerateMatmul(PassManager *pm, const std::vector<std::string> &) {
 
 void registerAccelerateMatmul() { apple_tt::registerAppleAccelerateMatmul(); }
 
+void addEmitMSL(PassManager *pm, const std::vector<std::string> &) {
+  pm->addPass(apple_tt::createAppleEmitMSL());
+}
+
+void registerEmitMSL() { apple_tt::registerAppleEmitMSL(); }
+
+void addConvertTritonToAppleGPU(PassManager *pm,
+                                const std::vector<std::string> &) {
+  pm->addPass(apple_tt::createConvertTritonToAppleGPU());
+}
+
+void registerConvertTritonToAppleGPU() {
+  apple_tt::registerConvertTritonToAppleGPU();
+}
+
 void registerDialect(DialectRegistry *registry) {
   registry->insert<apple_tt::AppleTTDialect>();
+}
+
+// Our per-thread IR: applegpu with the standard dialects it uses. Triton's
+// process already contains memref's code but does not register it.
+void registerAppleGPUDialect(DialectRegistry *registry) {
+  registry->insert<applegpu::AppleGPUDialect, memref::MemRefDialect>();
 }
 
 } // namespace
 
 TRITON_PLUGIN_API plugin::PluginInfo *tritonGetPluginInfo() {
-  static plugin::PassInfo passes[] = {{"apple_accelerate_matmul",
-                                       TRITON_VERSION, addAccelerateMatmul,
-                                       registerAccelerateMatmul}};
+  static plugin::PassInfo passes[] = {
+      {"apple_accelerate_matmul", TRITON_VERSION, addAccelerateMatmul,
+       registerAccelerateMatmul},
+      {"apple_emit_msl", TRITON_VERSION, addEmitMSL, registerEmitMSL},
+      {"convert_triton_to_applegpu", TRITON_VERSION, addConvertTritonToAppleGPU,
+       registerConvertTritonToAppleGPU}};
   static plugin::DialectInfo dialects[] = {
-      {"apple_tt", TRITON_VERSION, registerDialect}};
+      {"apple_tt", TRITON_VERSION, registerDialect},
+      {"applegpu", TRITON_VERSION, registerAppleGPUDialect}};
   static plugin::PluginInfo info = {TRITON_PLUGIN_API_VERSION,
                                     "AppleTritonPlugin",
                                     TRITON_VERSION,
                                     passes,
-                                    1,
+                                    /* numPasses= */ 3,
                                     dialects,
-                                    1,
-                                    nullptr,
-                                    0,
+                                    /* numDialects= */ 2,
+                                    /* ops= */ nullptr,
+                                    /* numOps= */ 0,
                                     TRITON_VERSION};
   return &info;
 }

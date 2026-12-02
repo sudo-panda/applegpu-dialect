@@ -1,16 +1,13 @@
-# End to end: Triton kernel -> TTGIR -> applegpu-opt -> MSL -> metallib -> GPU.
+# End to end: Triton kernel -> MSL in Triton's process -> metallib -> GPU.
 #
-# XFAIL: *
-#
-# Python -> TTGIR (generic form). 4 SIMD-groups of 32 threads per program;
-# with BLOCK = 512, coalesce gives each thread 4 adjacent elements.
+# Python -> MSL: Triton's passes, then the plugin's convert_triton_to_applegpu
+# and apple_emit_msl, all in Triton's process. 4 SIMD-groups of 32 threads per
+# program; with BLOCK = 512, coalesce gives each thread 4 adjacent elements.
+# REQUIRES: apple-triton-plugin
 # RUN: %triton_to_ttgir %s add_kernel \
 # RUN:   --signature 'x_ptr=*fp32,y_ptr=*fp32,out_ptr=*fp32,n=i32' \
-# RUN:   --constexpr BLOCK=512 --num-warps 4 > %t.ttgir
-#
-# TTGIR -> MSL:
-# RUN: applegpu-opt --allow-unregistered-dialect --convert-ttgir-to-applegpu \
-# RUN:   --applegpu-distribute %t.ttgir | applegpu-translate --mlir-to-msl > %t.metal
+# RUN:   --constexpr BLOCK=512 --num-warps 4 --plugin %apple_triton_plugin \
+# RUN:   --emit msl > %t.metal
 #
 # MSL -> metallib:
 # RUN: xcrun -sdk macosx metal -c %t.metal -o %t.air
@@ -24,8 +21,24 @@
 # RUN:   f32:1024:iota 'f32:1024:iota*2' f32:1024:fill=-1 i32:1000 > %t.out
 #
 # Compare every element with the reference printed by this file:
-# RUN: %triton_python %s > %t.expected
+# RUN: %triton_python %s 1000 > %t.expected
 # RUN: diff %t.expected %t.out
+#
+# The same with n declared a multiple of 16, as Triton's launcher declares it
+# when it is: a thread's 4 elements then share one mask, so each access is a
+# float4. n = 992 masks out the last 32 elements.
+# RUN: %triton_to_ttgir %s add_kernel \
+# RUN:   --signature 'x_ptr=*fp32,y_ptr=*fp32,out_ptr=*fp32,n=i32' \
+# RUN:   --constexpr BLOCK=512 --num-warps 4 --plugin %apple_triton_plugin \
+# RUN:   --divisible n --emit msl > %t.vec.metal
+# RUN: xcrun -sdk macosx metal -c %t.vec.metal -o %t.vec.air
+# RUN: xcrun -sdk macosx metallib %t.vec.air -o %t.vec.metallib
+# RUN: %run_grid %t.vec.metallib add_kernel 2 128 \
+# RUN:   f32:1024:iota 'f32:1024:iota*2' f32:1024:fill=-1 i32:992 > %t.vec.out
+# RUN: %triton_python %s 992 > %t.vec.expected
+# RUN: diff %t.vec.expected %t.vec.out
+
+import sys
 
 import triton
 import triton.language as tl
@@ -41,7 +54,7 @@ def add_kernel(x_ptr, y_ptr, out_ptr, n, BLOCK: tl.constexpr):
     tl.store(out_ptr + offs, x + y, mask=mask)
 
 
-def reference(size=1024, n=1000):
+def reference(n, size=1024):
     """Buffers after the run, printed in the runner's format."""
     x = [float(i) for i in range(size)]
     y = [2.0 * i for i in range(size)]
@@ -52,4 +65,4 @@ def reference(size=1024, n=1000):
 
 
 if __name__ == "__main__":
-    reference()
+    reference(int(sys.argv[1]))

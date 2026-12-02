@@ -23,4 +23,5 @@ void AppleGPUDialect::initialize() {
 #define GET_OP_LIST
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.cpp.inc"
       >();
+  registerTypes();
 }

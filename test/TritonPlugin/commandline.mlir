@@ -4,5 +4,6 @@
 // RUN: %triton_opt --show-dialects | FileCheck %s --check-prefix=NO-PLUGIN
 // CHECK: Available Dialects:
 // CHECK-SAME: apple_tt
+// CHECK-SAME: applegpu
 // NO-PLUGIN: Available Dialects:
 // NO-PLUGIN-NOT: apple_tt

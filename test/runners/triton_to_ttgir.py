@@ -5,7 +5,7 @@ Usage:
       --signature x_ptr=*fp32,n=i32 [--constexpr BLOCK=128,stride=1]
       [--divisible n]
       [--num-warps 4] [--target apple:m1] [--plugin PATH]
-      [--triton-opt PATH]
+      [--emit ttgir|applegpu|msl] [--triton-opt PATH]
 
 It runs Triton's TTIR passes and its target-independent TTGIR passes (the list
 in AGENTS.md, "Design rules"), with 32 threads per warp. The output is the
@@ -24,8 +24,15 @@ Arguments are specialized as Triton's launcher does:
 
 Constants are numbers, True, False or None (a pointer argument passed as None).
 
---plugin loads a Triton plugin (dialects and passes); its passes run right
-after optimize_thread_locality.
+--plugin loads a Triton plugin (dialects and passes); its TTGIR pass,
+apple_accelerate_matmul, runs right after optimize_thread_locality.
+
+--emit picks the stage printed, all compiled in this process: ttgir (the
+default), applegpu (the per-thread gpu + applegpu + standard IR from the
+plugin's convert_triton_to_applegpu, which applegpu-opt and
+applegpu-translate read), or msl (that IR through the plugin's
+apple_emit_msl, which stores the MSL on the module). applegpu and msl need
+--plugin.
 
 --vllm is for kernels in vLLM's sources. vLLM's macOS build turns Triton off
 (its kernels become placeholders) unless Triton has a backend named "cpu", so
@@ -162,6 +169,8 @@ def main():
     parser.add_argument("--target", default="apple:m1",
                         help="ttg.target of the module (default apple:m1)")
     parser.add_argument("--plugin", help="Triton plugin library to load")
+    parser.add_argument("--emit", choices=["ttgir", "applegpu", "msl"], default="ttgir",
+                        help="stage to print (default ttgir); applegpu and msl need --plugin")
     parser.add_argument("--vllm", action="store_true",
                         help="the kernel is in vLLM's sources (keeps vLLM's Triton on)")
     parser.add_argument("--triton-opt", default=shutil.which("triton-opt"),
@@ -169,14 +178,17 @@ def main():
     args = parser.parse_args()
     if not args.triton_opt:
         sys.exit("error: triton-opt not found; pass --triton-opt")
+    if args.emit != "ttgir" and not args.plugin:
+        sys.exit(f"error: --emit {args.emit} needs --plugin")
 
     plugin_passes = []
     if args.plugin:
         before = set(dir(passes.plugin))
         ir.extend_dialects_with(args.plugin)
         passes.plugin.extend_with(args.plugin)
-        plugin_passes = [getattr(passes.plugin, name) for name in sorted(set(dir(passes.plugin)) - before)
-                         if name.startswith("add_")]
+        if "add_apple_accelerate_matmul" not in set(dir(passes.plugin)) - before:
+            sys.exit(f"error: {args.plugin} has no apple_accelerate_matmul pass")
+        plugin_passes = [passes.plugin.add_apple_accelerate_matmul]
 
     if args.vllm:
         keep_vllm_triton_on()
@@ -222,6 +234,19 @@ def main():
     make_ttir(pm)
     make_ttgir(pm, args.target, args.num_warps, plugin_passes)
     pm.run(module, "ttgir")
+
+    if args.emit != "ttgir":
+        pm = ir.pass_manager(context)
+        pm.enable_debug()
+        passes.plugin.add_convert_triton_to_applegpu(pm)
+        if args.emit == "msl":
+            passes.plugin.add_apple_emit_msl(pm)
+        pm.run(module, args.emit)
+        if args.emit == "msl":
+            sys.stdout.write(module.get_operation().get_str_attr("applegpu.msl"))
+        else:
+            sys.stdout.write(module.str())
+        return
 
     env = dict(os.environ)
     if args.plugin:  # so that triton-opt can parse the plugin's attributes
