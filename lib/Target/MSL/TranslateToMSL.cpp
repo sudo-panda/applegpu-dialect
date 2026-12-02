@@ -13,6 +13,7 @@
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/Support/IndentedOstream.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
@@ -25,7 +26,7 @@ namespace {
 // Walks gpu.func kernels and prints them as Metal Shading Language.
 class MSLEmitter {
 public:
-  explicit MSLEmitter(raw_ostream &os) : os(os) {}
+  explicit MSLEmitter(raw_ostream &out) : os(out) {}
 
   LogicalResult emitModule(Operation *top) {
     os << "#include <metal_stdlib>\nusing namespace metal;\n\n";
@@ -38,7 +39,8 @@ public:
   }
 
 private:
-  raw_ostream &os;
+  // Indents each line by the nesting of the statement it prints.
+  raw_indented_ostream os;
   llvm::DenseMap<Value, std::string> names; // MLIR value -> MSL variable name
   unsigned counter = 0;
 
@@ -142,9 +144,11 @@ private:
        << "    uint3 bid [[threadgroup_position_in_grid]]) {\n";
 
     // Body: one MSL line per operation.
+    os.indent();
     for (Operation &op : func.getBody().front())
       if (failed(emitOp(op)))
         return failure();
+    os.unindent();
 
     os << "}\n\n";
     return success();
@@ -152,18 +156,18 @@ private:
 
   // Reads one dimension of the kernel's built-in position `builtin`.
   LogicalResult emitId(Value result, StringRef builtin, gpu::Dimension dim) {
-    os << "  uint " << newName(result) << " = " << builtin << "."
+    os << "uint " << newName(result) << " = " << builtin << "."
        << gpu::stringifyDimension(dim) << ";\n";
     return success();
   }
 
-  // Starts the declaration of `op`'s result: "  <type> <name> = ".
+  // Starts the declaration of `op`'s result: "<type> <name> = ".
   LogicalResult emitDeclaration(Operation *op) {
     Value result = op->getResult(0);
     FailureOr<std::string> type = mslType(result.getType());
     if (failed(type))
       return op->emitError() << "unsupported result type " << result.getType();
-    os << "  " << *type << " " << newName(result) << " = ";
+    os << *type << " " << newName(result) << " = ";
     return success();
   }
 
@@ -493,7 +497,7 @@ private:
           return success();
         })
         .Case([&](applegpu::StoreOp op) {
-          os << "  " << access(op.getPtr(), op.getValue().getType()) << " = "
+          os << access(op.getPtr(), op.getValue().getType()) << " = "
              << names[op.getValue()] << ";\n";
           return success();
         })
@@ -526,8 +530,8 @@ private:
           if (failed(t))
             return load.emitError("unsupported load type");
           std::string n = newName(load.getResult());
-          os << "  " << *t << " " << n << " = " << names[load.getMemRef()]
-             << "[" << names[load.getIndices()[0]] << "];\n";
+          os << *t << " " << n << " = " << names[load.getMemRef()] << "["
+             << names[load.getIndices()[0]] << "];\n";
           return success();
         })
         .Case<applegpu::SimdgroupSumOp>(
@@ -536,20 +540,19 @@ private:
               if (failed(t))
                 return sum.emitError("unsupported simdgroup_sum type");
               std::string n = newName(sum.getResult());
-              os << "  " << *t << " " << n << " = simd_sum("
-                 << names[sum.getValue()] << ");\n";
+              os << *t << " " << n << " = simd_sum(" << names[sum.getValue()]
+                 << ");\n";
               return success();
             })
         .Case<memref::StoreOp>([&](memref::StoreOp store) -> LogicalResult {
           if (store.getIndices().size() != 1)
             return store.emitError("only 1-D stores are supported");
-          os << "  " << names[store.getMemRef()] << "["
-             << names[store.getIndices()[0]]
+          os << names[store.getMemRef()] << "[" << names[store.getIndices()[0]]
              << "] = " << names[store.getValueToStore()] << ";\n";
           return success();
         })
         .Case<gpu::ReturnOp>([&](gpu::ReturnOp) -> LogicalResult {
-          os << "  return;\n";
+          os << "return;\n";
           return success();
         })
         .Default([&](Operation *other) -> LogicalResult {
