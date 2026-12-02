@@ -6,9 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "applegpu/Target/MSL/MSLEmitter.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
+#include "applegpu/Target/MSL/MSLEmitter.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -47,10 +47,14 @@ private:
 
   // Maps an MLIR type to the matching MSL type.
   FailureOr<std::string> mslType(Type t) {
-    if (t.isF32())       return std::string("float");
-    if (t.isF16())       return std::string("half");
-    if (t.isInteger(32)) return std::string("int");
-    if (t.isIndex())     return std::string("uint");
+    if (t.isF32())
+      return std::string("float");
+    if (t.isF16())
+      return std::string("half");
+    if (t.isInteger(32))
+      return std::string("int");
+    if (t.isIndex())
+      return std::string("uint");
     return failure();
   }
 
@@ -70,8 +74,8 @@ private:
         return func.emitError("unsupported memref element type");
       std::string name = "buf" + std::to_string(i);
       names[arg] = name;
-      os << "    device " << *elem << "* " << name
-         << " [[buffer(" << i << ")]],\n";
+      os << "    device " << *elem << "* " << name << " [[buffer(" << i
+         << ")]],\n";
       ++i;
     }
     os << "    uint3 tid [[thread_position_in_threadgroup]]) {\n";
@@ -118,8 +122,8 @@ private:
           if (store.getIndices().size() != 1)
             return store.emitError("only 1-D stores are supported");
           os << "  " << names[store.getMemRef()] << "["
-             << names[store.getIndices()[0]] << "] = "
-             << names[store.getValueToStore()] << ";\n";
+             << names[store.getIndices()[0]]
+             << "] = " << names[store.getValueToStore()] << ";\n";
           return success();
         })
         .Case<gpu::ReturnOp>([&](gpu::ReturnOp) -> LogicalResult {
@@ -127,7 +131,8 @@ private:
           return success();
         })
         .Default([&](Operation *other) -> LogicalResult {
-          return other->emitError("MSL emitter does not support this operation yet");
+          return other->emitError(
+              "MSL emitter does not support this operation yet");
         });
   }
 };
