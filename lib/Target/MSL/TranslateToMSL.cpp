@@ -9,6 +9,7 @@
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
 #include "applegpu/Target/MSL/MSLEmitter.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -132,6 +133,91 @@ private:
     return success();
   }
 
+  // Starts the declaration of `op`'s result: "  <type> <name> = ".
+  LogicalResult emitDeclaration(Operation *op) {
+    Value result = op->getResult(0);
+    FailureOr<std::string> type = mslType(result.getType());
+    if (failed(type))
+      return op->emitError() << "unsupported result type " << result.getType();
+    os << "  " << *type << " " << newName(result) << " = ";
+    return success();
+  }
+
+  // Whether integer arithmetic on `t` is MSL's on the same type: i32 and
+  // index (uint) and i64 (ulong). MSL promotes narrower integers to int,
+  // whose overflow is undefined.
+  static bool isArithmeticInteger(Type t) {
+    return t.isSignlessInteger(32) || t.isSignlessInteger(64) || t.isIndex();
+  }
+
+  // MSL's signed type with the bits of `t`, an isArithmeticInteger type, for
+  // operations that read an integer as signed.
+  static StringRef signedType(Type t) {
+    return t.isSignlessInteger(64) ? "long" : "int";
+  }
+
+  // The bits of an integer type in MSL, where index is 32 bits wide.
+  static unsigned bitWidth(Type t) {
+    return t.isIndex() ? 32 : t.getIntOrFloatBitWidth();
+  }
+
+  // An integer constant: true or false for i1, an unsigned literal
+  // otherwise. index is 32 bits in MSL, so an index constant must fit.
+  LogicalResult emitIntegerConstant(arith::ConstantOp op, IntegerAttr attr) {
+    Type type = op.getType();
+    APInt value = attr.getValue();
+    std::string literal;
+    if (type.isSignlessInteger(1)) {
+      literal = value.isZero() ? "false" : "true";
+    } else {
+      unsigned width = bitWidth(type);
+      if (!value.isSignedIntN(width) && !value.isIntN(width))
+        return op.emitError("index constant does not fit in 32 bits");
+      literal = std::to_string(value.zextOrTrunc(width).getZExtValue()) +
+                (width == 64 ? "ul" : "u");
+    }
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << literal << ";\n";
+    return success();
+  }
+
+  // An integer op as the MSL operator `symbol`, on isArithmeticInteger types
+  // or, for the bitwise ops, also on i1. arith.shrsi reads its left operand
+  // as signed, and the result is converted back to unsigned.
+  LogicalResult emitIntegerOp(Operation *op, StringRef symbol) {
+    Type type = op->getResult(0).getType();
+    bool isBitwise = isa<arith::AndIOp, arith::OrIOp, arith::XOrIOp>(op);
+    if (!isArithmeticInteger(type) && !(isBitwise && type.isSignlessInteger(1)))
+      return op->emitError() << "unsupported integer type " << type;
+    if (failed(emitDeclaration(op)))
+      return failure();
+    std::string lhs = names[op->getOperand(0)];
+    if (isa<arith::ShRSIOp>(op))
+      lhs = "as_type<" + signedType(type).str() + ">(" + lhs + ")";
+    os << lhs << " " << symbol << " " << names[op->getOperand(1)] << ";\n";
+    return success();
+  }
+
+  // A cast between index, i32 and i64. MSL's conversion to a wider unsigned
+  // type extends a signed value's sign (arith.index_cast) and an unsigned
+  // value's zeros (arith.index_castui), and conversion to a narrower or equal
+  // one keeps the low bits.
+  LogicalResult emitIndexCast(Operation *op) {
+    Type from = op->getOperand(0).getType();
+    Type to = op->getResult(0).getType();
+    if (!isArithmeticInteger(from) || !isArithmeticInteger(to))
+      return op->emitError()
+             << "unsupported cast from " << from << " to " << to;
+    if (failed(emitDeclaration(op)))
+      return failure();
+    std::string value = names[op->getOperand(0)];
+    if (isa<arith::IndexCastOp>(op) && bitWidth(to) > bitWidth(from))
+      value = "as_type<" + signedType(from).str() + ">(" + value + ")";
+    os << value << ";\n";
+    return success();
+  }
+
   LogicalResult emitOp(Operation &op) {
     return llvm::TypeSwitch<Operation *, LogicalResult>(&op)
         .Case<gpu::ThreadIdOp>([&](gpu::ThreadIdOp id) {
@@ -140,6 +226,22 @@ private:
         .Case<gpu::BlockIdOp>([&](gpu::BlockIdOp id) {
           return emitId(id.getResult(), "bid", id.getDimension());
         })
+        .Case([&](arith::ConstantOp op) -> LogicalResult {
+          if (auto attr = dyn_cast<IntegerAttr>(op.getValue()))
+            return emitIntegerConstant(op, attr);
+          return op.emitError() << "unsupported constant " << op.getValue();
+        })
+        .Case([&](arith::AddIOp op) { return emitIntegerOp(op, "+"); })
+        .Case([&](arith::SubIOp op) { return emitIntegerOp(op, "-"); })
+        .Case([&](arith::MulIOp op) { return emitIntegerOp(op, "*"); })
+        .Case([&](arith::AndIOp op) { return emitIntegerOp(op, "&"); })
+        .Case([&](arith::OrIOp op) { return emitIntegerOp(op, "|"); })
+        .Case([&](arith::XOrIOp op) { return emitIntegerOp(op, "^"); })
+        .Case([&](arith::ShLIOp op) { return emitIntegerOp(op, "<<"); })
+        .Case([&](arith::ShRUIOp op) { return emitIntegerOp(op, ">>"); })
+        .Case([&](arith::ShRSIOp op) { return emitIntegerOp(op, ">>"); })
+        .Case<arith::IndexCastOp, arith::IndexCastUIOp>(
+            [&](Operation *op) { return emitIndexCast(op); })
         .Case<memref::LoadOp>([&](memref::LoadOp load) -> LogicalResult {
           if (load.getIndices().size() != 1)
             return load.emitError("only 1-D loads are supported");

@@ -47,3 +47,65 @@ module attributes {gpu.container_module} {
     }
   }
 }
+
+// -----
+
+// i1 has no wrapping addition in MSL: bool + bool is an int.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bool_add(%p: i1, %q: i1) kernel {
+      // expected-error @+1 {{unsupported integer type 'i1'}}
+      %r = arith.addi %p, %q : i1
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL promotes i16 to int, whose overflow is undefined.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @short_mul(%a: i16) kernel {
+      // expected-error @+1 {{unsupported integer type 'i16'}}
+      %r = arith.muli %a, %a : i16
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @wide_index() kernel {
+      // expected-error @+1 {{index constant does not fit in 32 bits}}
+      %c = arith.constant 5000000000 : index
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @short_cast(%a: i16) kernel {
+      // expected-error @+1 {{unsupported cast from 'i16' to 'index'}}
+      %i = arith.index_cast %a : i16 to index
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @vector_constant() kernel {
+      // expected-error @+1 {{unsupported constant dense<1> : vector<4xi32>}}
+      %c = arith.constant dense<1> : vector<4xi32>
+      gpu.return
+    }
+  }
+}

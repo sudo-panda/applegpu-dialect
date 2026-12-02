@@ -1,0 +1,67 @@
+// Integer arith on MSL's unsigned types: i32 and index as uint, i64 as
+// ulong, i1 as bool. arith.shrsi and widening arith.index_cast read their
+// operand as signed with as_type.
+// RUN: applegpu-translate %s --mlir-to-msl > %t.metal
+// RUN: FileCheck %s < %t.metal
+// RUN: %if metal %{ xcrun -sdk macosx metal -c %t.metal -o %t.air %}
+
+// CHECK-LABEL: kernel void integers(
+// CHECK: uint3 bid
+// CHECK-NEXT: uint v0 = 7u;
+// CHECK-NEXT: uint v1 = 4294967295u;
+// CHECK-NEXT: ulong v2 = 5000000000ul;
+// CHECK-NEXT: bool v3 = true;
+// CHECK-NEXT: uint v4 = 4294967294u;
+// CHECK-NEXT: uint v5 = arg0 + arg1;
+// CHECK-NEXT: uint v6 = arg0 - arg1;
+// CHECK-NEXT: uint v7 = arg0 * v0;
+// CHECK-NEXT: uint v8 = arg0 & arg1;
+// CHECK-NEXT: uint v9 = arg0 | arg1;
+// CHECK-NEXT: uint v10 = arg0 ^ v1;
+// CHECK-NEXT: uint v11 = arg0 << arg1;
+// CHECK-NEXT: uint v12 = arg0 >> arg1;
+// CHECK-NEXT: uint v13 = as_type<int>(arg0) >> arg1;
+// CHECK-NEXT: ulong v14 = arg2 + v2;
+// CHECK-NEXT: ulong v15 = as_type<long>(arg2) >> v2;
+// CHECK-NEXT: bool v16 = arg3 ^ v3;
+// CHECK-NEXT: bool v17 = arg3 & arg4;
+// CHECK-NEXT: uint v18 = tid.x;
+// CHECK-NEXT: uint v19 = v18 + v4;
+// CHECK-NEXT: uint v20 = v18;
+// CHECK-NEXT: uint v21 = arg0;
+// CHECK-NEXT: ulong v22 = as_type<int>(v18);
+// CHECK-NEXT: ulong v23 = v18;
+// CHECK-NEXT: uint v24 = arg2;
+// CHECK-NEXT: return;
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @integers(%a: i32, %b: i32, %c: i64, %p: i1, %q: i1) kernel {
+      %c7 = arith.constant 7 : i32
+      %m1 = arith.constant -1 : i32
+      %big = arith.constant 5000000000 : i64
+      %true = arith.constant true
+      %m2 = arith.constant -2 : index
+      %add = arith.addi %a, %b : i32
+      %sub = arith.subi %a, %b : i32
+      %mul = arith.muli %a, %c7 : i32
+      %and = arith.andi %a, %b : i32
+      %or = arith.ori %a, %b : i32
+      %xor = arith.xori %a, %m1 : i32
+      %shl = arith.shli %a, %b : i32
+      %shru = arith.shrui %a, %b : i32
+      %shrs = arith.shrsi %a, %b : i32
+      %add64 = arith.addi %c, %big : i64
+      %shrs64 = arith.shrsi %c, %big : i64
+      %not = arith.xori %p, %true : i1
+      %both = arith.andi %p, %q : i1
+      %tid = gpu.thread_id x
+      %index = arith.addi %tid, %m2 : index
+      %i32 = arith.index_cast %tid : index to i32
+      %idx = arith.index_cast %a : i32 to index
+      %wide = arith.index_cast %tid : index to i64
+      %wideu = arith.index_castui %tid : index to i64
+      %narrow = arith.index_cast %c : i64 to index
+      gpu.return
+    }
+  }
+}
