@@ -18,6 +18,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Tools/mlir-translate/Translation.h"
 
@@ -29,7 +30,8 @@ void mlir::applegpu::registerToMSLTranslation() {
       [](Operation *op, raw_ostream &os) { return translateToMSL(op, os); },
       [](DialectRegistry &registry) {
         registry.insert<applegpu::AppleGPUDialect, arith::ArithDialect,
-                        func::FuncDialect, gpu::GPUDialect,
-                        memref::MemRefDialect, vector::VectorDialect>();
+                        func::FuncDialect, gpu::GPUDialect>();
+        registry.insert<memref::MemRefDialect, scf::SCFDialect,
+                        vector::VectorDialect>();
       });
 }

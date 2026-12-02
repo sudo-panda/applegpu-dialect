@@ -173,3 +173,21 @@ module attributes {gpu.container_module} {
     }
   }
 }
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @wide_if(%p: i1, %a: f32) kernel {
+      // expected-error @+1 {{unsupported result type 'vector<8xf32>'}}
+      %r = scf.if %p -> (vector<8xf32>) {
+        %v = vector.from_elements %a, %a, %a, %a, %a, %a, %a, %a : vector<8xf32>
+        scf.yield %v : vector<8xf32>
+      } else {
+        %w = vector.from_elements %a, %a, %a, %a, %a, %a, %a, %a : vector<8xf32>
+        scf.yield %w : vector<8xf32>
+      }
+      gpu.return
+    }
+  }
+}

@@ -12,6 +12,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Support/IndentedOstream.h"
 #include "llvm/ADT/DenseMap.h"
@@ -410,6 +411,42 @@ private:
     return success();
   }
 
+  // scf.if as an MSL if. Its results are declared before it, and the
+  // scf.yield at the end of each branch assigns them.
+  LogicalResult emitIf(scf::IfOp op) {
+    for (Value result : op.getResults()) {
+      FailureOr<std::string> type = mslType(result.getType());
+      if (failed(type))
+        return op.emitError() << "unsupported result type " << result.getType();
+      os << *type << " " << newName(result) << ";\n";
+    }
+    os << "if (" << names[op.getCondition()] << ") {\n";
+    if (failed(emitBranch(op.getThenRegion(), op.getResults())))
+      return failure();
+    if (!op.getElseRegion().empty()) {
+      os << "} else {\n";
+      if (failed(emitBranch(op.getElseRegion(), op.getResults())))
+        return failure();
+    }
+    os << "}\n";
+    return success();
+  }
+
+  // The body of one branch of an scf.if, one level deeper, ending with
+  // the assignment of its scf.yield's values to the if's `results`.
+  LogicalResult emitBranch(Region &region, ValueRange results) {
+    os.indent();
+    Block &block = region.front();
+    for (Operation &op : block.without_terminator())
+      if (failed(emitOp(op)))
+        return failure();
+    auto yield = cast<scf::YieldOp>(block.getTerminator());
+    for (auto [result, value] : llvm::zip(results, yield.getResults()))
+      os << names[result] << " = " << names[value] << ";\n";
+    os.unindent();
+    return success();
+  }
+
   // What a load or store of `type` through `ptr` accesses: *ptr, or for a
   // vector, ptr cast to a pointer to the vector type, as in
   // *(device float4*)ptr. The op's verifier has checked the type.
@@ -551,6 +588,7 @@ private:
              << "] = " << names[store.getValueToStore()] << ";\n";
           return success();
         })
+        .Case([&](scf::IfOp op) { return emitIf(op); })
         .Case<gpu::ReturnOp>([&](gpu::ReturnOp) -> LogicalResult {
           os << "return;\n";
           return success();
