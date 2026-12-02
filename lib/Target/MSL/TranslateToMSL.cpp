@@ -50,8 +50,15 @@ private:
 
   // Maps an MLIR type to the matching MSL type. Signless integers are MSL's
   // unsigned types, whose arithmetic wraps as arith's does; MSL leaves signed
-  // overflow undefined.
+  // overflow undefined. A pointer is a pointer in its address space.
   FailureOr<std::string> mslType(Type t) {
+    if (auto ptr = dyn_cast<applegpu::PtrType>(t)) {
+      FailureOr<std::string> pointee = mslType(ptr.getPointee());
+      if (failed(pointee))
+        return failure();
+      return applegpu::stringifyAddressSpace(ptr.getAddressSpace()).str() +
+             " " + *pointee + "*";
+    }
     if (t.isF32())
       return std::string("float");
     if (t.isF16())
@@ -89,7 +96,11 @@ private:
   LogicalResult emitArgument(BlockArgument arg) {
     unsigned i = arg.getArgNumber();
     Type buffer = bufferElementType(arg.getType());
-    FailureOr<std::string> type = mslType(buffer ? buffer : arg.getType());
+    FailureOr<std::string> type = failure();
+    if (buffer)
+      type = mslType(buffer);
+    else if (arg.getType().isIntOrIndexOrFloat())
+      type = mslType(arg.getType());
     if (failed(type))
       return emitError(arg.getLoc())
              << "unsupported kernel argument type " << arg.getType();
@@ -436,6 +447,32 @@ private:
             return failure();
           os << names[op.getCondition()] << " ? " << names[op.getTrueValue()]
              << " : " << names[op.getFalseValue()] << ";\n";
+          return success();
+        })
+        .Case([&](applegpu::AddPtrOp op) -> LogicalResult {
+          // The offset is a signed number of elements.
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << names[op.getPtr()] << " + as_type<"
+             << signedType(op.getOffset().getType()) << ">("
+             << names[op.getOffset()] << ");\n";
+          return success();
+        })
+        .Case([&](applegpu::LoadOp op) -> LogicalResult {
+          if (op.getResult().getType() != op.getPtr().getType().getPointee())
+            return op.emitError()
+                   << "unsupported load type " << op.getResult().getType();
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << "*" << names[op.getPtr()] << ";\n";
+          return success();
+        })
+        .Case([&](applegpu::StoreOp op) -> LogicalResult {
+          if (op.getValue().getType() != op.getPtr().getType().getPointee())
+            return op.emitError()
+                   << "unsupported store type " << op.getValue().getType();
+          os << "  *" << names[op.getPtr()] << " = " << names[op.getValue()]
+             << ";\n";
           return success();
         })
         .Case<arith::IndexCastOp, arith::IndexCastUIOp>(
