@@ -5,6 +5,7 @@ set(LIBS
     MLIRMemRefDialect
     MLIROptLib
     MLIRSCFDialect
+    MLIRVectorDialect
     MLIRAppleGPU
   )
 add_llvm_executable(applegpu-opt applegpu-opt.cpp)

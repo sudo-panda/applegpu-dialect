@@ -11,6 +11,7 @@
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Tools/mlir-opt/MlirOptMain.h"
 
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
@@ -25,7 +26,8 @@ int main(int argc, char **argv) {
                   mlir::func::FuncDialect,
                   mlir::gpu::GPUDialect,
                   mlir::memref::MemRefDialect,
-                  mlir::scf::SCFDialect>();
+                  mlir::scf::SCFDialect,
+                  mlir::vector::VectorDialect>();
 
   return mlir::asMainReturnCode(
       mlir::MlirOptMain(argc, argv, "AppleGPU optimizer driver\n", registry));

@@ -84,16 +84,18 @@ def ConvertTritonToAppleGPU
     gpu.thread_id through the layout. tt.splat gives its scalar for every
     element, and an elementwise arith op on tensors becomes the same op on
     each element. tt.addptr becomes applegpu.addptr, on a scalar pointer or
-    on each element of a pointer tensor, and tt.load and tt.store one
-    applegpu.load or applegpu.store per element, in an scf.if on the
-    element's mask when there is one; a masked-off load gives `other`, or
-    zero without it. Any op it does not convert makes the pass fail, naming
-    the op.
+    on each element of a pointer tensor. tt.load and tt.store move a
+    thread's elements in groups of 1, 2 or 4 adjacent ones, as wide as
+    Triton's AxisInfo allows: one applegpu.load or applegpu.store of an
+    element or a vector per group, in an scf.if on the group's mask when
+    there is one; a masked-off load gives `other`, or zero without it. Any
+    op it does not convert makes the pass fail, naming the op.
   }];
   let dependentDialects = ["::mlir::gpu::GPUDialect",
                            "::mlir::applegpu::AppleGPUDialect",
                            "::mlir::arith::ArithDialect",
-                           "::mlir::scf::SCFDialect"];
+                           "::mlir::scf::SCFDialect",
+                           "::mlir::vector::VectorDialect"];
 }
 
 #endif // APPLE_TT_TD

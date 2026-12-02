@@ -11,7 +11,6 @@
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
 #include "mlir/IR/BuiltinTypes.h"
-#include "llvm/ADT/STLExtras.h"
 
 #define GET_OP_CLASSES
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.cpp.inc"
@@ -22,21 +21,31 @@ mlir::LogicalResult mlir::applegpu::SimdgroupSumOp::verify() {
   return mlir::success();
 }
 
+unsigned mlir::applegpu::getAccessWidth(uint64_t limit) {
+  if (limit >= 4)
+    return 4;
+  if (limit >= 2)
+    return 2;
+  return 1;
+}
+
 namespace {
 
-// A load or store moves the pointee type, or a vector of 2 or 4 of it (MSL's
-// vector types).
+// A load or store moves the pointee type, or a vector of it as wide as
+// getAccessWidth allows.
 mlir::LogicalResult verifyAccessType(mlir::Operation *op,
                                      mlir::applegpu::PtrType ptr,
                                      mlir::Type type, llvm::StringRef what) {
   mlir::Type pointee = ptr.getPointee();
   if (type == pointee)
     return mlir::success();
-  if (auto vec = llvm::dyn_cast<mlir::VectorType>(type))
-    if (vec.getRank() == 1 && !vec.isScalable() &&
-        llvm::is_contained({2, 4}, vec.getDimSize(0)) &&
-        vec.getElementType() == pointee)
+  auto vec = llvm::dyn_cast<mlir::VectorType>(type);
+  if (vec && vec.getRank() == 1 && !vec.isScalable() &&
+      vec.getElementType() == pointee) {
+    int64_t size = vec.getDimSize(0);
+    if (size > 1 && mlir::applegpu::getAccessWidth(size) == size)
       return mlir::success();
+  }
   return op->emitOpError() << what << " must be the pointee type " << pointee
                            << " or a vector of 2 or 4 of it, got " << type;
 }

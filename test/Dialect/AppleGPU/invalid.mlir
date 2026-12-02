@@ -86,6 +86,15 @@ func.func @load_vector_size(%p: !applegpu.ptr<f16, device>) {
 
 // -----
 
+// MSL's 3-element vectors are not an access width.
+func.func @load_vector_of_three(%p: !applegpu.ptr<f32, device>) {
+  // expected-error @+1 {{result must be the pointee type 'f32' or a vector of 2 or 4 of it, got 'vector<3xf32>'}}
+  %v = applegpu.load %p : !applegpu.ptr<f32, device> -> vector<3xf32>
+  return
+}
+
+// -----
+
 func.func @store_vector_element_type(%p: !applegpu.ptr<f16, device>, %v: vector<4xf32>) {
   // expected-error @+1 {{value must be the pointee type 'f16' or a vector of 2 or 4 of it, got 'vector<4xf32>'}}
   applegpu.store %v, %p : vector<4xf32>, !applegpu.ptr<f16, device>

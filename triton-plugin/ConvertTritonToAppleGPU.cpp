@@ -4,6 +4,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "triton/Analysis/AxisInfo.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Tools/LinearLayout.h"
@@ -290,13 +291,56 @@ struct AddPtrOpConversion : OpConversionPattern<triton::AddPtrOp> {
   }
 };
 
-// A load of each element through its pointer. MSL has no masked access, so
-// a masked element is loaded in an scf.if on its mask; a masked-off element
-// is `other`, or zero without it, as in Triton's NVIDIA and AMD backends. A
-// cache policy is a hint MSL has no counterpart for, so it is dropped;
-// volatile loads have no conversion.
+// How many adjacent elements one access through `ptr` moves, as Triton's
+// NVIDIA backend decides it: the elements a thread holds that are adjacent
+// and aligned in memory (AxisInfo's contiguity), as far as `mask` is the same
+// for all of them, and as many of those as one applegpu.load or
+// applegpu.store moves.
+unsigned vectorWidth(triton::ModuleAxisInfoAnalysis &axisInfo, Value ptr,
+                     Value mask) {
+  unsigned width = axisInfo.getContiguity(ptr);
+  if (mask)
+    width = std::min(width, axisInfo.getMaskAlignment(mask));
+  return applegpu::getAccessWidth(width);
+}
+
+// Loads `width` adjacent elements starting at `ptr`: one value, or a vector
+// split into its elements.
+SmallVector<Value> emitLoad(OpBuilder &b, Location loc, Value ptr,
+                            unsigned width) {
+  Type pointee = cast<applegpu::PtrType>(ptr.getType()).getPointee();
+  if (width == 1)
+    return {applegpu::LoadOp::create(b, loc, pointee, ptr)};
+  Value vector =
+      applegpu::LoadOp::create(b, loc, VectorType::get({width}, pointee), ptr);
+  SmallVector<Value> elements;
+  for (unsigned i = 0; i < width; ++i)
+    elements.push_back(vector::ExtractOp::create(b, loc, vector, i));
+  return elements;
+}
+
+// Stores `values`, adjacent elements, starting at `ptr`: one value, or a
+// vector built from them.
+void emitStore(OpBuilder &b, Location loc, Value ptr, ValueRange values) {
+  Value value = values.front();
+  if (values.size() > 1)
+    value = vector::FromElementsOp::create(
+        b, loc, VectorType::get({int64_t(values.size())}, value.getType()),
+        values);
+  applegpu::StoreOp::create(b, loc, value, ptr);
+}
+
+// The elements a thread holds are loaded in groups of the op's vector width,
+// each through the pointer of its first element. MSL has no masked access,
+// so a masked group is loaded in an scf.if on its first element's mask, the
+// same for the whole group; a masked-off element is `other`, or zero without
+// it, as in Triton's NVIDIA and AMD backends. A cache policy is a hint MSL
+// has no counterpart for, so it is dropped; volatile loads have no
+// conversion.
 struct LoadOpConversion : OpConversionPattern<triton::LoadOp> {
-  using OpConversionPattern::OpConversionPattern;
+  LoadOpConversion(const TypeConverter &converter, MLIRContext *ctx,
+                   const DenseMap<Operation *, unsigned> &widths)
+      : OpConversionPattern(converter, ctx), widths(widths) {}
 
   LogicalResult
   matchAndRewrite(triton::LoadOp op, OneToNOpAdaptor adaptor,
@@ -309,41 +353,51 @@ struct LoadOpConversion : OpConversionPattern<triton::LoadOp> {
     if ((!masks.empty() && masks.size() != ptrs.size()) ||
         (!others.empty() && others.size() != ptrs.size()))
       return rewriter.notifyMatchFailure(op, "operands differ in layout");
-    Type pointee = cast<applegpu::PtrType>(ptrs.front().getType()).getPointee();
-    Value zero;
-    if (!masks.empty() && others.empty())
-      zero = arith::ConstantOp::create(
-          rewriter, loc, cast<TypedAttr>(rewriter.getZeroAttr(pointee)));
+    unsigned width = std::max(widths.lookup(op), 1u);
+    if (ptrs.size() % width != 0)
+      return rewriter.notifyMatchFailure(op, "elements not in whole vectors");
+    SmallVector<Value> zeros;
+    if (!masks.empty() && others.empty()) {
+      Type pointee =
+          cast<applegpu::PtrType>(ptrs.front().getType()).getPointee();
+      zeros.assign(width, arith::ConstantOp::create(
+                              rewriter, loc,
+                              cast<TypedAttr>(rewriter.getZeroAttr(pointee))));
+    }
 
     SmallVector<Value> elements;
-    for (size_t i = 0; i < ptrs.size(); ++i) {
+    for (size_t i = 0; i < ptrs.size(); i += width) {
       Value ptr = ptrs[i];
       if (masks.empty()) {
-        elements.push_back(
-            applegpu::LoadOp::create(rewriter, loc, pointee, ptr));
+        llvm::append_range(elements, emitLoad(rewriter, loc, ptr, width));
         continue;
       }
-      Value fill = others.empty() ? zero : others[i];
+      ValueRange fill =
+          others.empty() ? ValueRange(zeros) : others.slice(i, width);
       auto ifOp = scf::IfOp::create(
           rewriter, loc, masks[i],
           [&](OpBuilder &b, Location loc) {
-            Value value = applegpu::LoadOp::create(b, loc, pointee, ptr);
-            scf::YieldOp::create(b, loc, value);
+            scf::YieldOp::create(b, loc, emitLoad(b, loc, ptr, width));
           },
           [&](OpBuilder &b, Location loc) {
             scf::YieldOp::create(b, loc, fill);
           });
-      elements.push_back(ifOp.getResult(0));
+      llvm::append_range(elements, ifOp.getResults());
     }
     rewriter.replaceOpWithMultiple(op, {elements});
     return success();
   }
+
+  const DenseMap<Operation *, unsigned> &widths;
 };
 
-// A store of each element through its pointer, in an scf.if on the
-// element's mask when there is one. A cache policy is dropped, as for loads.
+// The elements are stored in groups of the op's vector width, as loads are,
+// in an scf.if on the group's mask when there is one. A cache policy is
+// dropped, as for loads.
 struct StoreOpConversion : OpConversionPattern<triton::StoreOp> {
-  using OpConversionPattern::OpConversionPattern;
+  StoreOpConversion(const TypeConverter &converter, MLIRContext *ctx,
+                    const DenseMap<Operation *, unsigned> &widths)
+      : OpConversionPattern(converter, ctx), widths(widths) {}
 
   LogicalResult
   matchAndRewrite(triton::StoreOp op, OneToNOpAdaptor adaptor,
@@ -354,21 +408,27 @@ struct StoreOpConversion : OpConversionPattern<triton::StoreOp> {
     if (ptrs.size() != values.size() ||
         (!masks.empty() && masks.size() != ptrs.size()))
       return rewriter.notifyMatchFailure(op, "operands differ in layout");
-    for (size_t i = 0; i < ptrs.size(); ++i) {
-      Value ptr = ptrs[i], value = values[i];
+    unsigned width = std::max(widths.lookup(op), 1u);
+    if (ptrs.size() % width != 0)
+      return rewriter.notifyMatchFailure(op, "elements not in whole vectors");
+    for (size_t i = 0; i < ptrs.size(); i += width) {
+      Value ptr = ptrs[i];
+      ValueRange group = values.slice(i, width);
       if (masks.empty()) {
-        applegpu::StoreOp::create(rewriter, loc, value, ptr);
+        emitStore(rewriter, loc, ptr, group);
         continue;
       }
       scf::IfOp::create(rewriter, loc, masks[i],
                         [&](OpBuilder &b, Location loc) {
-                          applegpu::StoreOp::create(b, loc, value, ptr);
+                          emitStore(b, loc, ptr, group);
                           scf::YieldOp::create(b, loc);
                         });
     }
     rewriter.eraseOp(op);
     return success();
   }
+
+  const DenseMap<Operation *, unsigned> &widths;
 };
 
 // An elementwise arith op on tensors becomes the same op, with the same
@@ -421,6 +481,18 @@ struct ConvertTritonToAppleGPUPass
     int threadsPerProgram =
         triton::gpu::lookupNumWarps(module) * threadsPerWarp;
 
+    // Triton's AxisInfo finds a value's results through its tt.func, so the
+    // vector width of each load and store is computed before the conversion
+    // moves the body into a gpu.func.
+    triton::ModuleAxisInfoAnalysis axisInfo(module);
+    DenseMap<Operation *, unsigned> widths;
+    module.walk([&](Operation *op) {
+      if (auto load = dyn_cast<triton::LoadOp>(op))
+        widths[op] = vectorWidth(axisInfo, load.getPtr(), load.getMask());
+      else if (auto store = dyn_cast<triton::StoreOp>(op))
+        widths[op] = vectorWidth(axisInfo, store.getPtr(), store.getMask());
+    });
+
     module->setAttr(gpu::GPUDialect::getContainerModuleAttrName(),
                     UnitAttr::get(ctx));
     OpBuilder builder(ctx);
@@ -438,12 +510,14 @@ struct ConvertTritonToAppleGPUPass
     // The scf.if of masked accesses.
     target.addDynamicallyLegalOp<scf::IfOp, scf::YieldOp>(
         [&](Operation *op) { return converter.isLegal(op); });
+    // The vectors of wide accesses.
+    target.addLegalOp<vector::ExtractOp, vector::FromElementsOp>();
     RewritePatternSet patterns(ctx);
     patterns.add<FuncOpConversion>(converter, ctx, gpuModule,
                                    threadsPerProgram);
     patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
     patterns.add<SplatOpConversion, AddPtrOpConversion>(converter, ctx);
-    patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx);
+    patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx, widths);
     patterns.add<ElementwiseOpConversion>(converter, ctx);
     patterns.add<MakeRangeOpConversion>(converter, ctx, threadsPerWarp);
     if (failed(applyFullConversion(module, target, std::move(patterns))))
