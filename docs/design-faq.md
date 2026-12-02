@@ -36,6 +36,9 @@ Decisions made in passes can be tested with FileCheck and are shared by every ou
 **Why does an emitter fail with `emitError` instead of printing its best guess?**
 A guess produces kernels that compile and give wrong answers, which is the hardest kind of bug to find on a GPU.
 
+**Why does the MSL emitter print integers as unsigned types?**
+MLIR's integers have no sign, and `arith` arithmetic wraps around on overflow. In MSL, as in C++, overflow of a signed type is undefined, and the compiler may assume it never happens; unsigned arithmetic wraps. Operations that read an integer as signed, such as a signed comparison, reinterpret its bits with `as_type<int>`. Upstream's `arith-to-emitc` computes in unsigned types for the same reason.
+
 ## Triton boundary
 
 **Is Triton required?**

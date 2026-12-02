@@ -45,39 +45,72 @@ private:
     return name;
   }
 
-  // Maps an MLIR type to the matching MSL type.
+  // Maps an MLIR type to the matching MSL type. Signless integers are MSL's
+  // unsigned types, whose arithmetic wraps as arith's does; MSL leaves signed
+  // overflow undefined.
   FailureOr<std::string> mslType(Type t) {
     if (t.isF32())
       return std::string("float");
     if (t.isF16())
       return std::string("half");
-    if (t.isInteger(32))
-      return std::string("int");
-    if (t.isIndex())
+    if (t.isBF16())
+      return std::string("bfloat");
+    if (t.isSignlessInteger(1))
+      return std::string("bool");
+    if (t.isSignlessInteger(8))
+      return std::string("uchar");
+    if (t.isSignlessInteger(16))
+      return std::string("ushort");
+    if (t.isSignlessInteger(32) || t.isIndex())
       return std::string("uint");
+    if (t.isSignlessInteger(64))
+      return std::string("ulong");
     return failure();
+  }
+
+  // The element type of a kernel argument passed as a device buffer: a
+  // device pointer's pointee or a 1-D memref's element type; null otherwise.
+  static Type bufferElementType(Type type) {
+    if (auto ptr = dyn_cast<applegpu::PtrType>(type))
+      if (ptr.getAddressSpace() == applegpu::AddressSpace::Device)
+        return ptr.getPointee();
+    if (auto memref = dyn_cast<MemRefType>(type))
+      if (memref.getRank() == 1)
+        return memref.getElementType();
+    return Type();
+  }
+
+  // Declares the kernel argument `arg` in the [[buffer(i)]] slot of its
+  // position i: a buffer as a device pointer, and a scalar as a constant
+  // reference, since MSL takes no scalar by value from a buffer slot.
+  LogicalResult emitArgument(BlockArgument arg) {
+    unsigned i = arg.getArgNumber();
+    Type buffer = bufferElementType(arg.getType());
+    FailureOr<std::string> type = mslType(buffer ? buffer : arg.getType());
+    if (failed(type))
+      return emitError(arg.getLoc())
+             << "unsupported kernel argument type " << arg.getType();
+    std::string name;
+    if (buffer) {
+      name = "buf" + std::to_string(i);
+      os << "    device " << *type << "* " << name;
+    } else {
+      name = "arg" + std::to_string(i);
+      os << "    constant " << *type << "& " << name;
+    }
+    os << " [[buffer(" << i << ")]],\n";
+    names[arg] = name;
+    return success();
   }
 
   LogicalResult emitKernel(gpu::GPUFuncOp func) {
     names.clear();
     counter = 0;
 
-    // Signature: one device buffer per memref argument.
     os << "kernel void " << func.getName() << "(\n";
-    unsigned i = 0;
-    for (BlockArgument arg : func.getArguments()) {
-      auto memref = dyn_cast<MemRefType>(arg.getType());
-      if (!memref || memref.getRank() != 1)
-        return func.emitError("only 1-D memref arguments are supported");
-      FailureOr<std::string> elem = mslType(memref.getElementType());
-      if (failed(elem))
-        return func.emitError("unsupported memref element type");
-      std::string name = "buf" + std::to_string(i);
-      names[arg] = name;
-      os << "    device " << *elem << "* " << name << " [[buffer(" << i
-         << ")]],\n";
-      ++i;
-    }
+    for (BlockArgument arg : func.getArguments())
+      if (failed(emitArgument(arg)))
+        return failure();
     os << "    uint3 tid [[thread_position_in_threadgroup]]) {\n";
 
     // Body: one MSL line per operation.
