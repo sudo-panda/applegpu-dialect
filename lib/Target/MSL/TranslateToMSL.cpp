@@ -264,6 +264,120 @@ private:
     return success();
   }
 
+  // arith.cmpi as an MSL comparison, on isArithmeticInteger types or, for eq
+  // and ne, on i1. The signed predicates read both operands as signed.
+  LogicalResult emitCmpI(arith::CmpIOp op) {
+    using P = arith::CmpIPredicate;
+    P predicate = op.getPredicate();
+    Type type = op.getLhs().getType();
+    bool isEquality = predicate == P::eq || predicate == P::ne;
+    if (!isArithmeticInteger(type) &&
+        !(isEquality && type.isSignlessInteger(1)))
+      return op.emitError() << "unsupported integer type " << type;
+    StringRef symbol;
+    switch (predicate) {
+    case P::eq:
+      symbol = "==";
+      break;
+    case P::ne:
+      symbol = "!=";
+      break;
+    case P::slt:
+    case P::ult:
+      symbol = "<";
+      break;
+    case P::sle:
+    case P::ule:
+      symbol = "<=";
+      break;
+    case P::sgt:
+    case P::ugt:
+      symbol = ">";
+      break;
+    case P::sge:
+    case P::uge:
+      symbol = ">=";
+      break;
+    }
+    bool isSigned = predicate == P::slt || predicate == P::sle ||
+                    predicate == P::sgt || predicate == P::sge;
+    auto operand = [&](Value v) {
+      if (!isSigned)
+        return names[v];
+      return "as_type<" + signedType(type).str() + ">(" + names[v] + ")";
+    };
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << operand(op.getLhs()) << " " << symbol << " " << operand(op.getRhs())
+       << ";\n";
+    return success();
+  }
+
+  // arith.cmpf as an MSL comparison. MSL's comparisons are false when an
+  // operand is NaN, as arith's ordered predicates are; each unordered one is
+  // the negation of the opposite ordered one, and one, ord, uno and ueq use
+  // MSL's isordered and isunordered.
+  LogicalResult emitCmpF(arith::CmpFOp op) {
+    using P = arith::CmpFPredicate;
+    std::string a = names[op.getLhs()];
+    std::string b = names[op.getRhs()];
+    std::string expression;
+    switch (op.getPredicate()) {
+    case P::AlwaysFalse:
+      expression = "false";
+      break;
+    case P::OEQ:
+      expression = a + " == " + b;
+      break;
+    case P::OGT:
+      expression = a + " > " + b;
+      break;
+    case P::OGE:
+      expression = a + " >= " + b;
+      break;
+    case P::OLT:
+      expression = a + " < " + b;
+      break;
+    case P::OLE:
+      expression = a + " <= " + b;
+      break;
+    case P::ONE:
+      expression = "isordered(" + a + ", " + b + ") && " + a + " != " + b;
+      break;
+    case P::ORD:
+      expression = "isordered(" + a + ", " + b + ")";
+      break;
+    case P::UEQ:
+      expression = "isunordered(" + a + ", " + b + ") || " + a + " == " + b;
+      break;
+    case P::UGT:
+      expression = "!(" + a + " <= " + b + ")";
+      break;
+    case P::UGE:
+      expression = "!(" + a + " < " + b + ")";
+      break;
+    case P::ULT:
+      expression = "!(" + a + " >= " + b + ")";
+      break;
+    case P::ULE:
+      expression = "!(" + a + " > " + b + ")";
+      break;
+    case P::UNE:
+      expression = a + " != " + b;
+      break;
+    case P::UNO:
+      expression = "isunordered(" + a + ", " + b + ")";
+      break;
+    case P::AlwaysTrue:
+      expression = "true";
+      break;
+    }
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << expression << ";\n";
+    return success();
+  }
+
   // A cast between index, i32 and i64. MSL's conversion to a wider unsigned
   // type extends a signed value's sign (arith.index_cast) and an unsigned
   // value's zeros (arith.index_castui), and conversion to a narrower or equal
@@ -312,6 +426,18 @@ private:
         .Case([&](arith::ShLIOp op) { return emitIntegerOp(op, "<<"); })
         .Case([&](arith::ShRUIOp op) { return emitIntegerOp(op, ">>"); })
         .Case([&](arith::ShRSIOp op) { return emitIntegerOp(op, ">>"); })
+        .Case([&](arith::CmpIOp op) { return emitCmpI(op); })
+        .Case([&](arith::CmpFOp op) { return emitCmpF(op); })
+        .Case([&](arith::SelectOp op) -> LogicalResult {
+          if (!op.getCondition().getType().isSignlessInteger(1))
+            return op.emitError() << "unsupported condition type "
+                                  << op.getCondition().getType();
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << names[op.getCondition()] << " ? " << names[op.getTrueValue()]
+             << " : " << names[op.getFalseValue()] << ";\n";
+          return success();
+        })
         .Case<arith::IndexCastOp, arith::IndexCastUIOp>(
             [&](Operation *op) { return emitIndexCast(op); })
         .Case<memref::LoadOp>([&](memref::LoadOp load) -> LogicalResult {

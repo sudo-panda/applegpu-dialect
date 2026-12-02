@@ -121,3 +121,16 @@ module attributes {gpu.container_module} {
     }
   }
 }
+
+// -----
+
+// i1 has no order in MSL that matches arith's signed one, where true is -1.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bool_less(%p: i1, %q: i1) kernel {
+      // expected-error @+1 {{unsupported integer type 'i1'}}
+      %r = arith.cmpi slt, %p, %q : i1
+      gpu.return
+    }
+  }
+}
