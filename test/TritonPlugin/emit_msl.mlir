@@ -27,7 +27,7 @@ module attributes {gpu.container_module} {
       %tid = gpu.thread_id x
       %v = memref.load %buf[%tid] : memref<32xf32>
       // expected-error @+1 {{MSL emitter does not support this operation yet}}
-      %w = arith.addf %v, %v : f32
+      %w = arith.remf %v, %v : f32
       memref.store %w, %buf[%tid] : memref<32xf32>
       gpu.return
     }

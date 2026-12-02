@@ -109,3 +109,15 @@ module attributes {gpu.container_module} {
     }
   }
 }
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @double_constant() kernel {
+      // expected-error @+1 {{unsupported constant type 'f64'}}
+      %c = arith.constant 1.0 : f64
+      gpu.return
+    }
+  }
+}

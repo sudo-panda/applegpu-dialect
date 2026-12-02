@@ -13,6 +13,8 @@
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
@@ -199,6 +201,69 @@ private:
     return success();
   }
 
+  // The shortest decimal that reads back as `value` in its own type, with a
+  // decimal point or exponent so that it is a floating-point literal.
+  static std::string shortestDecimal(const APFloat &value) {
+    SmallString<32> digits;
+    for (unsigned precision = 1;; ++precision) {
+      digits.clear();
+      value.toString(digits, precision);
+      if (APFloat(value.getSemantics(), digits).bitwiseIsEqual(value))
+        break;
+    }
+    if (StringRef(digits).find_first_of(".eE") == StringRef::npos)
+      digits += ".0";
+    return std::string(digits);
+  }
+
+  // A float constant. A finite f32 is a decimal with suffix f and an f16 one
+  // with suffix h, each read by the compiler in its own type. bf16 has no
+  // literal, so it converts its exact value as a float. Infinities and NaNs
+  // have no decimal, and keep their bits through as_type.
+  LogicalResult emitFloatConstant(arith::ConstantOp op, FloatAttr attr) {
+    Type type = op.getType();
+    APFloat value = attr.getValue();
+    FailureOr<std::string> mslName = mslType(type);
+    if (failed(mslName))
+      return op.emitError() << "unsupported constant type " << type;
+    std::string literal;
+    if (!value.isFinite()) {
+      APInt bits = value.bitcastToAPInt();
+      std::string hex = "0x" + llvm::utohexstr(bits.getZExtValue(),
+                                               /* LowerCase= */ false);
+      literal = "as_type<" + *mslName + ">(" +
+                (bits.getBitWidth() == 32 ? hex + "u" : "ushort(" + hex + ")") +
+                ")";
+    } else if (type.isF32()) {
+      literal = shortestDecimal(value) + "f";
+    } else if (type.isF16()) {
+      literal = shortestDecimal(value) + "h";
+    } else {
+      bool losesInfo;
+      value.convert(APFloat::IEEEsingle(), APFloat::rmNearestTiesToEven,
+                    &losesInfo);
+      literal = *mslName + "(" + shortestDecimal(value) + "f)";
+    }
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << literal << ";\n";
+    return success();
+  }
+
+  // A float op as the MSL operator `symbol`, on f32, f16 or bf16: binary
+  // with two operands, negation with one. Fast-math flags are left to the
+  // MSL compiler's options.
+  LogicalResult emitFloatOp(Operation *op, StringRef symbol) {
+    if (failed(emitDeclaration(op)))
+      return failure();
+    if (op->getNumOperands() == 1)
+      os << symbol << names[op->getOperand(0)] << ";\n";
+    else
+      os << names[op->getOperand(0)] << " " << symbol << " "
+         << names[op->getOperand(1)] << ";\n";
+    return success();
+  }
+
   // A cast between index, i32 and i64. MSL's conversion to a wider unsigned
   // type extends a signed value's sign (arith.index_cast) and an unsigned
   // value's zeros (arith.index_castui), and conversion to a narrower or equal
@@ -229,8 +294,15 @@ private:
         .Case([&](arith::ConstantOp op) -> LogicalResult {
           if (auto attr = dyn_cast<IntegerAttr>(op.getValue()))
             return emitIntegerConstant(op, attr);
+          if (auto attr = dyn_cast<FloatAttr>(op.getValue()))
+            return emitFloatConstant(op, attr);
           return op.emitError() << "unsupported constant " << op.getValue();
         })
+        .Case([&](arith::AddFOp op) { return emitFloatOp(op, "+"); })
+        .Case([&](arith::SubFOp op) { return emitFloatOp(op, "-"); })
+        .Case([&](arith::MulFOp op) { return emitFloatOp(op, "*"); })
+        .Case([&](arith::DivFOp op) { return emitFloatOp(op, "/"); })
+        .Case([&](arith::NegFOp op) { return emitFloatOp(op, "-"); })
         .Case([&](arith::AddIOp op) { return emitIntegerOp(op, "+"); })
         .Case([&](arith::SubIOp op) { return emitIntegerOp(op, "-"); })
         .Case([&](arith::MulIOp op) { return emitIntegerOp(op, "*"); })
