@@ -12,6 +12,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
@@ -50,8 +51,18 @@ private:
 
   // Maps an MLIR type to the matching MSL type. Signless integers are MSL's
   // unsigned types, whose arithmetic wraps as arith's does; MSL leaves signed
-  // overflow undefined. A pointer is a pointer in its address space.
+  // overflow undefined. A pointer is a pointer in its address space, and a
+  // 1-D vector of 2 to 4 scalars MSL's vector type, such as float4.
   FailureOr<std::string> mslType(Type t) {
+    if (auto vec = dyn_cast<VectorType>(t)) {
+      int64_t size = vec.getRank() == 1 ? vec.getDimSize(0) : 0;
+      if (vec.isScalable() || size < 2 || size > 4)
+        return failure();
+      FailureOr<std::string> element = mslType(vec.getElementType());
+      if (failed(element))
+        return failure();
+      return *element + std::to_string(size);
+    }
     if (auto ptr = dyn_cast<applegpu::PtrType>(t)) {
       FailureOr<std::string> pointee = mslType(ptr.getPointee());
       if (failed(pointee))
@@ -265,6 +276,9 @@ private:
   // with two operands, negation with one. Fast-math flags are left to the
   // MSL compiler's options.
   LogicalResult emitFloatOp(Operation *op, StringRef symbol) {
+    Type type = op->getResult(0).getType();
+    if (!isa<FloatType>(type))
+      return op->emitError() << "unsupported float type " << type;
     if (failed(emitDeclaration(op)))
       return failure();
     if (op->getNumOperands() == 1)
@@ -330,6 +344,9 @@ private:
   // MSL's isordered and isunordered.
   LogicalResult emitCmpF(arith::CmpFOp op) {
     using P = arith::CmpFPredicate;
+    Type type = op.getLhs().getType();
+    if (!isa<FloatType>(type))
+      return op.emitError() << "unsupported float type " << type;
     std::string a = names[op.getLhs()];
     std::string b = names[op.getRhs()];
     std::string expression;
@@ -387,6 +404,17 @@ private:
       return failure();
     os << expression << ";\n";
     return success();
+  }
+
+  // What a load or store of `type` through `ptr` accesses: *ptr, or for a
+  // vector, ptr cast to a pointer to the vector type, as in
+  // *(device float4*)ptr. The op's verifier has checked the type.
+  std::string access(Value ptr, Type type) {
+    if (!isa<VectorType>(type))
+      return "*" + names[ptr];
+    auto space = cast<applegpu::PtrType>(ptr.getType()).getAddressSpace();
+    return "*(" + applegpu::stringifyAddressSpace(space).str() + " " +
+           *mslType(type) + "*)" + names[ptr];
   }
 
   // A cast between index, i32 and i64. MSL's conversion to a wider unsigned
@@ -459,20 +487,34 @@ private:
           return success();
         })
         .Case([&](applegpu::LoadOp op) -> LogicalResult {
-          if (op.getResult().getType() != op.getPtr().getType().getPointee())
-            return op.emitError()
-                   << "unsupported load type " << op.getResult().getType();
           if (failed(emitDeclaration(op)))
             return failure();
-          os << "*" << names[op.getPtr()] << ";\n";
+          os << access(op.getPtr(), op.getResult().getType()) << ";\n";
           return success();
         })
-        .Case([&](applegpu::StoreOp op) -> LogicalResult {
-          if (op.getValue().getType() != op.getPtr().getType().getPointee())
-            return op.emitError()
-                   << "unsupported store type " << op.getValue().getType();
-          os << "  *" << names[op.getPtr()] << " = " << names[op.getValue()]
-             << ";\n";
+        .Case([&](applegpu::StoreOp op) {
+          os << "  " << access(op.getPtr(), op.getValue().getType()) << " = "
+             << names[op.getValue()] << ";\n";
+          return success();
+        })
+        .Case([&](vector::ExtractOp op) -> LogicalResult {
+          if (op.getSourceVectorType().getRank() != 1 ||
+              op.hasDynamicPosition())
+            return op.emitError("only constant positions in 1-D vectors are "
+                                "supported");
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << names[op.getSource()] << "[" << op.getStaticPosition()[0]
+             << "];\n";
+          return success();
+        })
+        .Case([&](vector::FromElementsOp op) -> LogicalResult {
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << *mslType(op.getType()) << "(";
+          llvm::interleaveComma(op.getElements(), os,
+                                [&](Value v) { os << names[v]; });
+          os << ");\n";
           return success();
         })
         .Case<arith::IndexCastOp, arith::IndexCastUIOp>(

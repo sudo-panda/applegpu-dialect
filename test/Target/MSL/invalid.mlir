@@ -134,3 +134,42 @@ module attributes {gpu.container_module} {
     }
   }
 }
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @dynamic_extract(%x: !applegpu.ptr<f32, device>, %i: index) kernel {
+      %v = applegpu.load %x : !applegpu.ptr<f32, device> -> vector<4xf32>
+      // expected-error @+1 {{only constant positions in 1-D vectors are supported}}
+      %e = vector.extract %v[%i] : f32 from vector<4xf32>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL's vectors hold at most 4 elements.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @wide_vector(%a: f32) kernel {
+      // expected-error @+1 {{unsupported result type 'vector<8xf32>'}}
+      %v = vector.from_elements %a, %a, %a, %a, %a, %a, %a, %a : vector<8xf32>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @vector_add(%x: !applegpu.ptr<f32, device>) kernel {
+      %v = applegpu.load %x : !applegpu.ptr<f32, device> -> vector<4xf32>
+      // expected-error @+1 {{unsupported float type 'vector<4xf32>'}}
+      %w = arith.addf %v, %v : vector<4xf32>
+      gpu.return
+    }
+  }
+}

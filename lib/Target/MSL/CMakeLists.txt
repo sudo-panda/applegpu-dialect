@@ -14,4 +14,5 @@ add_mlir_translation_library(MLIRAppleGPUTargetMSL
   MLIRMemRefDialect
   MLIRSupport
   MLIRTranslateLib
+  MLIRVectorDialect
   )
