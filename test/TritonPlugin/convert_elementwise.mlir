@@ -1,4 +1,5 @@
-// convert-triton-to-applegpu: tt.splat and elementwise arith on tensors.
+// convert-triton-to-applegpu: tt.splat and elementwise arith and math on
+// tensors.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file --convert-triton-to-applegpu > %t.mlir
 // RUN: FileCheck %s < %t.mlir
@@ -68,6 +69,33 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32,
     %lt = arith.cmpf olt, %sum, %as : tensor<256xf32, #blocked>
     %min = arith.select %lt, %sum, %as : tensor<256xi1, #blocked>, tensor<256xf32, #blocked>
     %sel = arith.select %c, %min, %f : tensor<256xf32, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// math ops are elementwise too: exp and fma on each element, with the
+// splat operand used for both. math on a scalar stays as it is.
+// CHECK-LABEL: gpu.func @math
+// CHECK-SAME: (%[[A:.*]]: f32)
+// CHECK: %[[S:.*]] = math.sqrt %[[A]] : f32
+// CHECK: %[[F0:.*]] = arith.sitofp
+// CHECK: %[[F1:.*]] = arith.sitofp
+// CHECK: %[[E0:.*]] = math.exp %[[F0]] : f32
+// CHECK: %[[E1:.*]] = math.exp %[[F1]] : f32
+// CHECK: math.fma %[[E0]], %[[S]], %[[F0]] : f32
+// CHECK: math.fma %[[E1]], %[[S]], %[[F1]] : f32
+// CHECK-NEXT: gpu.return
+#blocked = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @math(%a: f32) {
+    %s = math.sqrt %a : f32
+    %range = tt.make_range {end = 256 : i32, start = 0 : i32} : tensor<256xi32, #blocked>
+    %f = arith.sitofp %range : tensor<256xi32, #blocked> to tensor<256xf32, #blocked>
+    %e = math.exp %f : tensor<256xf32, #blocked>
+    %ss = tt.splat %s : f32 -> tensor<256xf32, #blocked>
+    %fma = math.fma %e, %ss, %f : tensor<256xf32, #blocked>
     tt.return
   }
 }

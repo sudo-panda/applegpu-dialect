@@ -2,6 +2,7 @@ set(LIBS
     MLIRArithDialect
     MLIRFuncDialect
     MLIRGPUDialect
+    MLIRMathDialect
     MLIRMemRefDialect
     MLIROptLib
     MLIRSCFDialect

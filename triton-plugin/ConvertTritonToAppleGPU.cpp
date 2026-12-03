@@ -2,6 +2,7 @@
 
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "triton/Analysis/AxisInfo.h"
@@ -431,9 +432,9 @@ struct StoreOpConversion : OpConversionPattern<triton::StoreOp> {
   const DenseMap<Operation *, unsigned> &widths;
 };
 
-// An elementwise arith op on tensors becomes the same op, with the same
-// attributes, on each element this thread holds. A scalar operand, such as
-// arith.select's condition, is used for every element.
+// An elementwise arith or math op on tensors becomes the same op, with the
+// same attributes, on each element this thread holds. A scalar operand,
+// such as arith.select's condition, is used for every element.
 struct ElementwiseOpConversion : ConversionPattern {
   ElementwiseOpConversion(const TypeConverter &converter, MLIRContext *ctx)
       : ConversionPattern(converter, MatchAnyOpTypeTag(), /* benefit= */ 1,
@@ -442,9 +443,9 @@ struct ElementwiseOpConversion : ConversionPattern {
   LogicalResult
   matchAndRewrite(Operation *op, ArrayRef<ValueRange> operands,
                   ConversionPatternRewriter &rewriter) const override {
-    if (!isa<arith::ArithDialect>(op->getDialect()) ||
+    if (!isa<arith::ArithDialect, math::MathDialect>(op->getDialect()) ||
         !op->hasTrait<OpTrait::Elementwise>() || op->getNumResults() == 0)
-      return rewriter.notifyMatchFailure(op, "not an elementwise arith op");
+      return rewriter.notifyMatchFailure(op, "not an elementwise op");
     SmallVector<SmallVector<Type>> resultTypes(op->getNumResults());
     for (auto [types, result] : llvm::zip(resultTypes, op->getResults()))
       if (failed(getTypeConverter()->convertType(result.getType(), types)))
@@ -504,8 +505,8 @@ struct ConvertTritonToAppleGPUPass
     ConversionTarget target(*ctx);
     target.addLegalOp<ModuleOp>();
     target.addLegalDialect<gpu::GPUDialect, applegpu::AppleGPUDialect>();
-    // arith on scalars stays; arith on tensors must be converted.
-    target.addDynamicallyLegalDialect<arith::ArithDialect>(
+    // arith and math on scalars stay; on tensors they must be converted.
+    target.addDynamicallyLegalDialect<arith::ArithDialect, math::MathDialect>(
         [&](Operation *op) { return converter.isLegal(op); });
     // The scf.if of masked accesses.
     target.addDynamicallyLegalOp<scf::IfOp, scf::YieldOp>(
