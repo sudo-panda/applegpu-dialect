@@ -11,6 +11,7 @@
 #include "applegpu/Target/MSL/MSLEmitter.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
@@ -18,6 +19,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
@@ -294,6 +296,35 @@ private:
     return success();
   }
 
+  // Declares `op`'s result as the MSL function `function` called on the op's
+  // operands, in order.
+  LogicalResult emitCall(Operation *op, StringRef function) {
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << function << "(";
+    llvm::interleaveComma(op->getOperands(), os,
+                          [&](Value v) { os << names[v]; });
+    os << ");\n";
+    return success();
+  }
+
+  // A math op as the MSL function of the same name, on f32 or f16: MSL has
+  // no bfloat math functions. Three names differ: math.absf is fabs,
+  // math.powf is pow, and math.roundeven is rint (MSL's round, like
+  // math.round, rounds halfway cases away from zero). Fast-math flags are
+  // left to the MSL compiler's options.
+  LogicalResult emitMathFunction(Operation *op) {
+    Type type = op->getResult(0).getType();
+    if (!type.isF32() && !type.isF16())
+      return op->emitError() << "unsupported float type " << type;
+    StringRef name = op->getName().stripDialect();
+    return emitCall(op, llvm::StringSwitch<StringRef>(name)
+                            .Case("absf", "fabs")
+                            .Case("powf", "pow")
+                            .Case("roundeven", "rint")
+                            .Default(name));
+  }
+
   // arith.cmpi as an MSL comparison, on isArithmeticInteger types or, for eq
   // and ne, on i1. The signed predicates read both operands as signed.
   LogicalResult emitCmpI(arith::CmpIOp op) {
@@ -518,6 +549,15 @@ private:
              << " : " << names[op.getFalseValue()] << ";\n";
           return success();
         })
+        .Case<math::AbsFOp, math::AcosOp, math::AcoshOp, math::AsinOp,
+              math::AsinhOp, math::Atan2Op, math::AtanOp, math::AtanhOp,
+              math::CeilOp, math::CopySignOp, math::CosOp, math::CoshOp,
+              math::Exp2Op, math::ExpOp, math::FloorOp, math::FmaOp,
+              math::Log10Op, math::Log2Op, math::LogOp, math::PowFOp,
+              math::RoundEvenOp, math::RoundOp, math::RsqrtOp, math::SinOp,
+              math::SinhOp, math::SqrtOp, math::TanOp, math::TanhOp,
+              math::TruncOp>(
+            [&](Operation *op) { return emitMathFunction(op); })
         .Case([&](applegpu::AddPtrOp op) -> LogicalResult {
           // The offset is a signed number of elements.
           if (failed(emitDeclaration(op)))

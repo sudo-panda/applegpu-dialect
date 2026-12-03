@@ -11,6 +11,7 @@ add_mlir_translation_library(MLIRAppleGPUTargetMSL
   MLIRFuncDialect
   MLIRGPUDialect
   MLIRIR
+  MLIRMathDialect
   MLIRMemRefDialect
   MLIRSCFDialect
   MLIRSupport

@@ -191,3 +191,29 @@ module attributes {gpu.container_module} {
     }
   }
 }
+
+// -----
+
+// MSL has no bfloat math functions.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bfloat_exp(%g: bf16) kernel {
+      // expected-error @+1 {{unsupported float type 'bf16'}}
+      %e = math.exp %g : bf16
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL has no erf function.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @erf(%a: f32) kernel {
+      // expected-error @+1 {{MSL emitter does not support this operation yet}}
+      %e = math.erf %a : f32
+      gpu.return
+    }
+  }
+}
