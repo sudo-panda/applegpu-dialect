@@ -4,10 +4,13 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "triton/Analysis/AxisInfo.h"
+#include "triton/Analysis/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
+#include "triton/Tools/LayoutUtils.h"
 #include "triton/Tools/LinearLayout.h"
 
 using namespace mlir;
@@ -472,6 +475,107 @@ struct ElementwiseOpConversion : ConversionPattern {
   }
 };
 
+// tt.reduce's combine region applied to `acc` and `cur`, one value per
+// operand each: the region's operations cloned on them, and the values its
+// tt.reduce.return gives.
+SmallVector<Value> emitCombine(OpBuilder &b, Region &combine, ValueRange acc,
+                               ValueRange cur) {
+  Block &block = combine.front();
+  IRMapping mapping;
+  mapping.map(block.getArguments().take_front(acc.size()), acc);
+  mapping.map(block.getArguments().drop_front(acc.size()), cur);
+  for (Operation &op : block.without_terminator())
+    b.clone(op, mapping);
+  return llvm::map_to_vector(
+      block.getTerminator()->getOperands(),
+      [&](Value value) { return mapping.lookupOrDefault(value); });
+}
+
+// The register number whose bits `bits` hold `value`'s bits, in order.
+unsigned depositBits(unsigned value, ArrayRef<int> bits) {
+  unsigned reg = 0;
+  for (auto [i, bit] : llvm::enumerate(bits))
+    if (value & (1u << i))
+      reg |= 1u << bit;
+  return reg;
+}
+
+// A tt.reduce whose axis lies within each thread: no lane or warp holds
+// elements at different positions along it. Each element of the result
+// combines the source elements that differ only along the axis, in a
+// pairwise tree, as Triton's LLVM lowering does it. The registers that are
+// left, in order, must be the result's layout. Reductions across lanes or
+// warps are not converted.
+struct ReduceOpConversion : OpConversionPattern<triton::ReduceOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::ReduceOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto srcType = cast<RankedTensorType>(op.getSrcs().front().getType());
+    if (!isa_and_nonnull<triton::gpu::DistributedEncodingTrait>(
+            srcType.getEncoding()))
+      return rewriter.notifyMatchFailure(op, "no distributed layout");
+    unsigned axis = op.getAxis();
+    LinearLayout layout = triton::gpu::toLinearLayout(srcType);
+    StringAttr kRegister = StringAttr::get(op.getContext(), "register");
+    for (StringAttr inDim : layout.getInDimNames())
+      for (int i = 0; inDim != kRegister && i < layout.getInDimSizeLog2(inDim);
+           ++i)
+        if (layout.getBasis(inDim, i)[axis] != 0)
+          return rewriter.notifyMatchFailure(op, "reduces across threads");
+
+    // Register bits that move along the axis, and those that move along other
+    // dimensions only. A register bit that moves nowhere repeats elements,
+    // so the registers where it is set are left out.
+    SmallVector<int> axisBits, otherBits;
+    for (int i = 0; i < layout.getInDimSizeLog2(kRegister); ++i) {
+      ArrayRef<int32_t> basis = layout.getBasis(kRegister, i);
+      int numMoved = llvm::count_if(basis, [](int32_t x) { return x != 0; });
+      if (basis[axis] != 0 && numMoved != 1)
+        return rewriter.notifyMatchFailure(op, "register bit moves diagonally");
+      if (basis[axis] != 0)
+        axisBits.push_back(i);
+      else if (numMoved != 0)
+        otherBits.push_back(i);
+    }
+    for (Value result : op.getResult()) {
+      auto resultType = dyn_cast<RankedTensorType>(result.getType());
+      if (!resultType)
+        continue;
+      LinearLayout reduced = triton::removeStandardDim(
+          ReduceOpHelper::zeroBasesAlongDimAndReorder(layout, axis, kRegister)
+              .removeZeroBasesAlongDim(kRegister),
+          axis);
+      if (reduced != triton::gpu::toLinearLayout(resultType))
+        return rewriter.notifyMatchFailure(op, "result needs another layout");
+    }
+
+    ArrayRef<ValueRange> srcs = adaptor.getSrcs();
+    SmallVector<SmallVector<Value>> results(op.getNumResults());
+    for (unsigned out = 0; out < (1u << otherBits.size()); ++out) {
+      // The elements to combine, each with one value per operand.
+      SmallVector<SmallVector<Value>> elements;
+      for (unsigned k = 0; k < (1u << axisBits.size()); ++k) {
+        unsigned reg = depositBits(out, otherBits) | depositBits(k, axisBits);
+        elements.push_back(llvm::map_to_vector(
+            srcs, [&](ValueRange values) { return values[reg]; }));
+      }
+      while (elements.size() > 1) {
+        SmallVector<SmallVector<Value>> next;
+        for (size_t i = 0; i + 1 < elements.size(); i += 2)
+          next.push_back(emitCombine(rewriter, op.getCombineOp(), elements[i],
+                                     elements[i + 1]));
+        elements = std::move(next);
+      }
+      for (auto [values, value] : llvm::zip(results, elements.front()))
+        values.push_back(value);
+    }
+    rewriter.replaceOpWithMultiple(op, std::move(results));
+    return success();
+  }
+};
+
 struct ConvertTritonToAppleGPUPass
     : impl::ConvertTritonToAppleGPUBase<ConvertTritonToAppleGPUPass> {
   void runOnOperation() override {
@@ -519,7 +623,7 @@ struct ConvertTritonToAppleGPUPass
     patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
     patterns.add<SplatOpConversion, AddPtrOpConversion>(converter, ctx);
     patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx, widths);
-    patterns.add<ElementwiseOpConversion>(converter, ctx);
+    patterns.add<ElementwiseOpConversion, ReduceOpConversion>(converter, ctx);
     patterns.add<MakeRangeOpConversion>(converter, ctx, threadsPerWarp);
     if (failed(applyFullConversion(module, target, std::move(patterns))))
       return signalPassFailure();
