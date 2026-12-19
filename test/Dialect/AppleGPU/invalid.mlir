@@ -120,6 +120,16 @@ func.func @threadgroup_ptr_to_int(%p: !applegpu.ptr<f16, threadgroup>) {
 
 // -----
 
+// A cast keeps the address space: MSL's reinterpret_cast cannot move a
+// pointer between them.
+func.func @ptr_cast_address_space(%p: !applegpu.ptr<i8, threadgroup>) {
+  // expected-error @+1 {{must keep the address space, got '!applegpu.ptr<i8, threadgroup>' -> '!applegpu.ptr<f32, device>'}}
+  %q = applegpu.ptr_cast %p : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, device>
+  return
+}
+
+// -----
+
 func.func @int_to_ptr_width(%a: i32) {
   // expected-error @+1 {{operand #0 must be 64-bit signless integer, but got 'i32'}}
   %p = "applegpu.int_to_ptr"(%a) : (i32) -> !applegpu.ptr<f16, device>

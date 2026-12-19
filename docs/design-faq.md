@@ -107,6 +107,9 @@ Triton's layouts already are the tile level: every performance decision (wide lo
 **Why a pointer type of our own?**
 Triton computes on pointers (`tt.addptr`, pointer tables), which matches MSL's `device` pointer arithmetic directly. `memref` would force every address into a base plus index form that Triton kernels do not have. Standard MLIR frontends keep using `memref`; the emitter supports both.
 
+**Why one threadgroup buffer per kernel, read through pointer casts?**
+Triton's allocation (`ModuleAllocation`) gives buffers whose lifetimes do not overlap the same bytes, so a kernel needs only the threadgroup memory it uses at once, not the sum of all its reductions, layout conversions and dot tiles; Apple GPUs allow 32 KB per threadgroup. So the lowering puts every buffer at Triton's offset in one `i8` buffer from `applegpu.threadgroup_alloc`. An MSL array has a single element type, so `applegpu.addptr` and `applegpu.ptr_cast` give each buffer its own type at its offset, as `reinterpret_cast` does in MSL; an access through the cast pointer costs the same as one through an array of that type.
+
 **Why one lowering pass instead of several stages?**
 Intel's Triton backend removed its staged lowering once the single-step path matched its performance. Stages can be added later if they pay off.
 

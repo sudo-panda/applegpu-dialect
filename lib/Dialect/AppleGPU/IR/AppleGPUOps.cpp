@@ -82,6 +82,14 @@ mlir::LogicalResult mlir::applegpu::PtrToIntOp::verify() {
   return verifyHasAddress(*this, getPtr().getType());
 }
 
+mlir::LogicalResult mlir::applegpu::PtrCastOp::verify() {
+  PtrType from = getPtr().getType(), to = getResult().getType();
+  if (from.getAddressSpace() == to.getAddressSpace())
+    return mlir::success();
+  return emitOpError() << "must keep the address space, got " << from << " -> "
+                       << to;
+}
+
 mlir::LogicalResult mlir::applegpu::AtomicRMWOp::verify() {
   mlir::Type pointee = getPtr().getType().getPointee();
   if (pointee.isF32()) {

@@ -138,6 +138,35 @@ def AppleGPU_PtrToIntOp : AppleGPU_Op<"ptr_to_int", [Pure]> {
   let hasVerifier = 1;
 }
 
+def AppleGPU_PtrCastOp : AppleGPU_Op<"ptr_cast", [Pure]> {
+  let summary = "Reinterprets a pointer as one to another pointee type";
+  let description = [{
+    The address `ptr` holds, as a pointer to the result's pointee type in
+    the same address space: MSL's
+    `reinterpret_cast<threadgroup float *>(ptr)`, and Triton's `tt.bitcast`
+    between pointers. Accesses through the result need the address aligned
+    to its pointee, as MSL does.
+
+    After `applegpu.addptr` on an `i8` pointer, it gives a typed pointer at
+    a byte offset, so one `i8` buffer from `applegpu.threadgroup_alloc`,
+    whose start is aligned for any access, can hold values of several
+    types.
+
+    ```mlir
+    %b = applegpu.addptr %buf, %offset : !applegpu.ptr<i8, threadgroup>, i32
+    %p = applegpu.ptr_cast %b
+        : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, threadgroup>
+    ```
+  }];
+
+  let arguments = (ins AppleGPU_PtrType:$ptr);
+  let results = (outs AppleGPU_PtrType:$result);
+
+  let assemblyFormat = "$ptr attr-dict `:` qualified(type($ptr)) `->` "
+                       "qualified(type($result))";
+  let hasVerifier = 1;
+}
+
 def AppleGPU_AtomicRMWOp : AppleGPU_Op<"atomic_rmw", [
     TypesMatchWith<"value type is the pointee type", "ptr", "value",
                    "::llvm::cast<PtrType>($_self).getPointee()">,
@@ -176,9 +205,12 @@ def AppleGPU_ThreadgroupAllocOp : AppleGPU_Op<"threadgroup_alloc"> {
   let description = [{
     Reserves `count` values of the result's pointee type in threadgroup
     memory, shared by the threads of a threadgroup, and returns a pointer
-    to the first: MSL's `threadgroup float buf[1024];`. MSL declares such
-    arrays at the kernel's top level, so the op must be directly in a
-    `gpu.func` kernel's body, not in a loop or branch.
+    to the first: MSL's `threadgroup float buf[1024];`. The first value is
+    aligned to 32 bytes, the size of the widest access (a vector of four
+    64-bit values), whatever the pointee, so an access at an offset that
+    is a multiple of its size is aligned, also through `applegpu.ptr_cast`.
+    MSL declares such arrays at the kernel's top level, so the op must be
+    directly in a `gpu.func` kernel's body, not in a loop or branch.
 
     ```mlir
     %buf = applegpu.threadgroup_alloc 1024 : !applegpu.ptr<f32, threadgroup>

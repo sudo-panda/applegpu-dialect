@@ -79,6 +79,24 @@ module attributes {gpu.container_module} {
       gpu.return
     }
 
+    // A pointer to another pointee: an f32 at a byte offset into a
+    // threadgroup buffer of bytes, and a device pointer read as i16.
+    // CHECK-LABEL: gpu.func @ptr_cast
+    // CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 64 : !applegpu.ptr<i8, threadgroup>
+    // CHECK: %[[B:.*]] = applegpu.addptr %[[BUF]], %{{.*}} : !applegpu.ptr<i8, threadgroup>, i32
+    // CHECK: %[[F:.*]] = applegpu.ptr_cast %[[B]] : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, threadgroup>
+    // CHECK: applegpu.store %{{.*}}, %[[F]] : f32, !applegpu.ptr<f32, threadgroup>
+    // CHECK: applegpu.ptr_cast %{{.*}} : !applegpu.ptr<f16, device> -> !applegpu.ptr<i16, device>
+    gpu.func @ptr_cast(%x: f32, %h: !applegpu.ptr<f16, device>) kernel {
+      %buf = applegpu.threadgroup_alloc 64 : !applegpu.ptr<i8, threadgroup>
+      %c16 = arith.constant 16 : i32
+      %b = applegpu.addptr %buf, %c16 : !applegpu.ptr<i8, threadgroup>, i32
+      %f = applegpu.ptr_cast %b : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, threadgroup>
+      applegpu.store %x, %f : f32, !applegpu.ptr<f32, threadgroup>
+      %i = applegpu.ptr_cast %h : !applegpu.ptr<f16, device> -> !applegpu.ptr<i16, device>
+      gpu.return
+    }
+
     // Every kind on i32, and the ones f32 and i64 allow.
     // CHECK-LABEL: gpu.func @atomics
     // CHECK-COUNT-9: applegpu.atomic_rmw {{add|and|or|xor|max|min|umax|umin|exch}} %{{.*}}, %{{.*}} : !applegpu.ptr<i32, device>
