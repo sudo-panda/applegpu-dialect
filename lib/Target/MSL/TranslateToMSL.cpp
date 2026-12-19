@@ -5,6 +5,27 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
+//
+// Prints the gpu.func kernels of a module as Metal Shading Language. The input
+// is per-thread IR: the applegpu dialect with upstream's gpu, arith, math, scf,
+// vector and 1-D memref. Every decision is already made in the IR, so the
+// emitter only prints; what it cannot print exactly fails with emitError,
+// never a guess (test/Target/MSL/invalid.mlir).
+//
+// Conventions, each explained where it is printed:
+// - A kernel's arguments take the [[buffer(i)]] slots in order, and every
+//   kernel declares its thread's position in the threadgroup (tid) and the
+//   threadgroup's in the grid (bid).
+// - Signless integers are MSL's unsigned types, whose arithmetic wraps as
+//   arith's does; operations that read an integer as signed reinterpret it
+//   with as_type. index is 32 bits wide.
+// - Each result is a new variable (v0, v1, ...). The results of scf.if and the
+//   loop-carried values of scf.for are declared before the statement and
+//   assigned by its scf.yield.
+//
+// emitOp lists every op it prints; test/Target/MSL/ has a test for each kind.
+//
+//===----------------------------------------------------------------------===//
 
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
@@ -312,7 +333,8 @@ private:
   }
 
   // A math op as the MSL function of the same name, on f32 or f16: MSL has
-  // no bfloat math functions. Three names differ: math.absf is fabs,
+  // no bfloat math functions, nor erf, erfc, expm1, log1p or cbrt, whose math
+  // ops fail. Three names differ: math.absf is fabs,
   // math.powf is pow, and math.roundeven is rint (MSL's round, like
   // math.round, rounds halfway cases away from zero). Fast-math flags are
   // left to the MSL compiler's options.

@@ -1,6 +1,6 @@
 # Design FAQ
 
-Short answers to "why is it done this way?". The rules themselves are in [`AGENTS.md`](../AGENTS.md); this file gives the reasons.
+Short answers to "why is it done this way?". The rules themselves are in [`AGENTS.md`](../AGENTS.md) and the plan in [`plan.md`](plan.md); this file gives the reasons.
 
 ## Goal and scope
 
@@ -73,7 +73,7 @@ It needs Triton's IR and analyses, which exist only in Triton's process. Keeping
 TTGIR carries Triton's layout decisions: which thread holds which elements. Starting from TTIR would mean redoing all of those decisions ourselves.
 
 **Why reuse Triton's passes instead of writing our own?**
-They are mature and tested: contiguity analysis, coalescing and layout propagation alone are about 4,000 lines. Rewriting them would add bugs and take months. All of Triton's target-independent passes run unchanged with an Apple target.
+They are mature and tested: contiguity analysis, coalescing and layout propagation alone are about 4,000 lines. Rewriting them would add bugs and take months. All of Triton's target-independent passes run unchanged with an Apple target: with `apple:m1` they run without errors on vector add, a matmul, 68 of vLLM's worker kernels and float-atomic kernels, and give the same TTGIR as with `cuda:80`, except for float atomics.
 
 **Why are some of Triton's passes left out?**
 They target hardware Apple GPUs lack: clusters, TMA, tensor memory, warp specialization and async copies. Skipping them loses nothing on Apple GPUs. Only matrix multiplication and software pipelining need Apple versions.
@@ -89,6 +89,9 @@ Triton's process already has MLIR, and MLIR keeps global registries of dialects,
 
 **Does anything cross as text?**
 Not when compiling a Triton kernel. The plugin runs everything from Triton's passes to the MSL emitter in Triton's process and hands back the MSL as a string attribute on the module, as Triton's NVIDIA backend hands back PTX. Text is for tests, debugging and other frontends: the plugin can print its per-thread IR, which our tools parse and verify, and we control that syntax, so Triton changes do not reach it.
+
+**Why is Triton IR printed with `--mlir-print-op-generic --mlir-print-local-scope --mlir-print-debuginfo`?**
+So that tools without Triton's dialects, such as `applegpu-opt`, read it and print it back unchanged. Without `--mlir-print-local-scope`, a `#ttg.slice` refers to its parent layout through an alias such as `#blocked`, which such a tool drops; 3 of 68 vLLM kernels broke that way. With the three flags, Triton → text → `applegpu-opt` → text → Triton was identical on all 137 files tried.
 
 **Why not MLIR bytecode between the two?**
 With one shared LLVM, bytecode would work, and it parses faster than text. But compiling in-process removes the need to cross at all, and text stays readable for tests.
@@ -179,3 +182,6 @@ Our one LLVM is the one Triton names, so even a build without Triton reads Trito
 
 **Why three test tiers?**
 So every machine runs what it can and reports the rest as unsupported. Saved IR fixtures need nothing, regenerating them needs Triton, and end-to-end runs need a Mac GPU. GitHub's hosted runners cover the first two; contributors' Macs cover the third.
+
+**Why is `AGENTS.md` short, with the plan and the state of the code elsewhere?**
+It is loaded into every agent's context, so every line costs on every task, and when it also held the plan and a description of every op, most commits had to edit it. Each fact now lives where it is read when needed and changes together with what it describes: an op's behavior in its TableGen description, a tool's in its usage text, a test's in its header, the plan in `plan.md`, reasons here. `AGENTS.md` keeps what every task needs: the rules, the commands and where things are.

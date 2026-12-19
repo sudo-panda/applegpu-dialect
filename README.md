@@ -18,6 +18,13 @@ It provides two tools: `applegpu-opt`, which runs the lowering and optimization 
 
 Triton and standard MLIR share the same dialect, passes and emitters. Standard MLIR is lowered by `applegpu-opt`. A Triton kernel goes through Triton's own target-independent layout passes in Triton's process, together with a Triton plugin of ours: it gives matrix multiplications Apple's `simdgroup_matrix` layout and lowers the kernel to per-thread `applegpu` IR, using Triton's own analyses. The plugin then runs our passes and MSL emitter in the same process, so a Triton kernel compiles without a subprocess, and our tools never link Triton. Triton support is optional and off unless you ask for it; without it, the only trace of Triton is the LLVM version, which is Triton's so that the plugin can share it. All performance decisions are made before the emitters so that every output format benefits from them. The reason behind each design decision is in the [design FAQ](docs/design-faq.md).
 
+## What works today
+
+- **Dialect:** pointers in MSL's `device` and `threadgroup` address spaces with loads, stores and atomics, threadgroup allocation, and `simdgroup_matrix` fragments. `applegpu-opt` parses, verifies and prints them together with upstream's `gpu`, `arith`, `math`, `scf` and `vector`; it has no passes of its own.
+- **MSL emitter:** `applegpu-translate --mlir-to-msl` prints kernels with integer and float arithmetic, `math` functions, comparisons, pointers, vector loads and stores, `scf.if` and `scf.for`. Its output is compiled with Apple's Metal compiler and run on the GPU in the tests.
+- **Triton:** a plugin running inside Triton gives `tt.dot` Apple's `simdgroup_matrix` layout and lowers kernels to per-thread IR: elementwise operations, masked and vector loads and stores, and reductions within a SIMD-group. Triton's vector add compiles to MSL in Triton's process and runs on the GPU.
+- **Not yet:** lowering matrix multiplications and reductions across SIMD-groups, and launching kernels from PyTorch. The steps are in the [plan](docs/plan.md).
+
 ## Roadmap
 
 We support MSL first, since it is readable and validated by Apple's Metal compiler. AIR will follow once the Triton and generic paths are ready.
@@ -26,7 +33,7 @@ We support MSL first, since it is readable and validated by Apple's Metal compil
 2. **Triton and generic MLIR:** lowering Triton kernels and standard MLIR GPU code to the dialect, checked against CPU references and NVIDIA GPUs.
 3. **AIR:** a second emitter that produces AIR directly, validated against the MSL path.
 
-Performance work, such as `simdgroup_matrix` support, runs alongside phases 2 and 3. The first whole-model benchmark is a small LLM (Qwen3-0.6B) served by vLLM with vLLM's own Triton attention compiled by this backend. It is compared with vllm-metal's hand-written Metal attention and with MLX.
+Performance work, such as `simdgroup_matrix` support, runs alongside phases 2 and 3. The first whole-model benchmark is a small LLM (Qwen3-0.6B) served by vLLM with vLLM's own Triton attention compiled by this backend. It is compared with vllm-metal's hand-written Metal attention and with MLX. The [plan](docs/plan.md) lists the steps in detail.
 
 ## Requirements
 

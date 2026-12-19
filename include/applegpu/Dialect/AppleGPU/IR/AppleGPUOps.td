@@ -20,6 +20,7 @@ def AppleGPU_SimdgroupSumOp : AppleGPU_Op<"simdgroup_sum",
   let description = [{
     Every thread in the SIMD-group provides a value, and every thread
     receives the total. Corresponds to `simd_sum` in Metal Shading Language.
+    It must be inside a `gpu.func` kernel.
   }];
 
   let arguments = (ins AnyTypeOf<[F16, F32, I32]>:$value);
@@ -152,7 +153,8 @@ def AppleGPU_AtomicRMWOp : AppleGPU_Op<"atomic_rmw", [
 
     The pointee is `i32`, `i64` or `f32`, MSL's atomic types. On `f32` only
     `add` and `exch` apply. `max` and `min` compare as signed, `umax` and
-    `umin` as unsigned.
+    `umin` as unsigned. Which kinds MSL supports for each type and address
+    space is left to the emitter to check.
 
     ```mlir
     %old = applegpu.atomic_rmw <kind> %p, %v : !applegpu.ptr<f32, device>

@@ -7,8 +7,9 @@ Usage:
       [--num-warps 4] [--target apple:m1] [--plugin PATH]
       [--emit ttgir|applegpu|msl] [--triton-opt PATH]
 
-It runs Triton's TTIR passes and its target-independent TTGIR passes (the list
-in AGENTS.md, "Design rules"), with 32 threads per warp. The output is the
+It runs the Triton passes this backend reuses, the TTIR passes and the
+target-independent TTGIR passes listed in make_ttir and make_ttgir below, with
+32 threads per warp. The output is the
 generic form that applegpu-opt reads with --allow-unregistered-dialect,
 printed by triton-opt with --mlir-print-op-generic --mlir-print-local-scope
 --mlir-print-debuginfo.
