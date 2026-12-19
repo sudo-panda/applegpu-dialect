@@ -500,14 +500,22 @@ unsigned depositBits(unsigned value, ArrayRef<int> bits) {
   return reg;
 }
 
-// A tt.reduce whose axis lies within each thread: no lane or warp holds
-// elements at different positions along it. Each element of the result
-// combines the source elements that differ only along the axis, in a
-// pairwise tree, as Triton's LLVM lowering does it. The registers that are
-// left, in order, must be the result's layout. Reductions across lanes or
-// warps are not converted.
+// The number of dimensions a basis moves along.
+int numDimsMoved(ArrayRef<int32_t> basis) {
+  return llvm::count_if(basis, [](int32_t x) { return x != 0; });
+}
+
+// A tt.reduce whose axis lies within each SIMD-group: no warp holds elements
+// at different positions along it. As in Triton's LLVM lowering, each thread
+// first combines its elements that differ only along the axis, in a pairwise
+// tree, then combines the result with those of the lanes that differ from it
+// only along the axis, through gpu.shuffle xor, one lane bit at a time from
+// the highest. The registers that are left, in order, must be the result's
+// layout. Reductions across warps are not converted.
 struct ReduceOpConversion : OpConversionPattern<triton::ReduceOp> {
-  using OpConversionPattern::OpConversionPattern;
+  ReduceOpConversion(const TypeConverter &converter, MLIRContext *ctx,
+                     int threadsPerWarp)
+      : OpConversionPattern(converter, ctx), threadsPerWarp(threadsPerWarp) {}
 
   LogicalResult
   matchAndRewrite(triton::ReduceOp op, OneToNOpAdaptor adaptor,
@@ -519,11 +527,29 @@ struct ReduceOpConversion : OpConversionPattern<triton::ReduceOp> {
     unsigned axis = op.getAxis();
     LinearLayout layout = triton::gpu::toLinearLayout(srcType);
     StringAttr kRegister = StringAttr::get(op.getContext(), "register");
-    for (StringAttr inDim : layout.getInDimNames())
+    StringAttr kLane = StringAttr::get(op.getContext(), "lane");
+
+    // Lane bits that move along the axis. Each must move along the axis
+    // only, or the shuffle would combine elements at different positions
+    // along other dimensions.
+    SmallVector<int> laneBits;
+    for (StringAttr inDim : layout.getInDimNames()) {
       for (int i = 0; inDim != kRegister && i < layout.getInDimSizeLog2(inDim);
-           ++i)
-        if (layout.getBasis(inDim, i)[axis] != 0)
-          return rewriter.notifyMatchFailure(op, "reduces across threads");
+           ++i) {
+        ArrayRef<int32_t> basis = layout.getBasis(inDim, i);
+        if (basis[axis] == 0)
+          continue;
+        if (inDim != kLane)
+          return rewriter.notifyMatchFailure(op, "reduces across warps");
+        if (numDimsMoved(basis) != 1)
+          return rewriter.notifyMatchFailure(op, "lane bit moves diagonally");
+        laneBits.push_back(i);
+      }
+    }
+    if (!laneBits.empty())
+      for (Value src : op.getSrcs())
+        if (!getElementTypeOrSelf(src.getType()).isIntOrFloat())
+          return rewriter.notifyMatchFailure(op, "operand cannot be shuffled");
 
     // Register bits that move along the axis, and those that move along other
     // dimensions only. A register bit that moves nowhere repeats elements,
@@ -531,26 +557,22 @@ struct ReduceOpConversion : OpConversionPattern<triton::ReduceOp> {
     SmallVector<int> axisBits, otherBits;
     for (int i = 0; i < layout.getInDimSizeLog2(kRegister); ++i) {
       ArrayRef<int32_t> basis = layout.getBasis(kRegister, i);
-      int numMoved = llvm::count_if(basis, [](int32_t x) { return x != 0; });
-      if (basis[axis] != 0 && numMoved != 1)
+      if (basis[axis] != 0 && numDimsMoved(basis) != 1)
         return rewriter.notifyMatchFailure(op, "register bit moves diagonally");
       if (basis[axis] != 0)
         axisBits.push_back(i);
-      else if (numMoved != 0)
+      else if (numDimsMoved(basis) != 0)
         otherBits.push_back(i);
     }
+    LinearLayout reduced = triton::removeStandardDim(
+        ReduceOpHelper::reducedRegLaneLayout(srcType, axis), axis);
     for (Value result : op.getResult()) {
       auto resultType = dyn_cast<RankedTensorType>(result.getType());
-      if (!resultType)
-        continue;
-      LinearLayout reduced = triton::removeStandardDim(
-          ReduceOpHelper::zeroBasesAlongDimAndReorder(layout, axis, kRegister)
-              .removeZeroBasesAlongDim(kRegister),
-          axis);
-      if (reduced != triton::gpu::toLinearLayout(resultType))
+      if (resultType && reduced != triton::gpu::toLinearLayout(resultType))
         return rewriter.notifyMatchFailure(op, "result needs another layout");
     }
 
+    Location loc = op.getLoc();
     ArrayRef<ValueRange> srcs = adaptor.getSrcs();
     SmallVector<SmallVector<Value>> results(op.getNumResults());
     for (unsigned out = 0; out < (1u << otherBits.size()); ++out) {
@@ -568,12 +590,23 @@ struct ReduceOpConversion : OpConversionPattern<triton::ReduceOp> {
                                      elements[i + 1]));
         elements = std::move(next);
       }
-      for (auto [values, value] : llvm::zip(results, elements.front()))
+      SmallVector<Value> acc = std::move(elements.front());
+      for (int bit : llvm::reverse(laneBits)) {
+        SmallVector<Value> shuffled = llvm::map_to_vector(acc, [&](Value v) {
+          return gpu::ShuffleOp::create(rewriter, loc, v, 1 << bit,
+                                        threadsPerWarp, gpu::ShuffleMode::XOR)
+              .getShuffleResult();
+        });
+        acc = emitCombine(rewriter, op.getCombineOp(), acc, shuffled);
+      }
+      for (auto [values, value] : llvm::zip(results, acc))
         values.push_back(value);
     }
     rewriter.replaceOpWithMultiple(op, std::move(results));
     return success();
   }
+
+  int threadsPerWarp;
 };
 
 struct ConvertTritonToAppleGPUPass
@@ -623,8 +656,9 @@ struct ConvertTritonToAppleGPUPass
     patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
     patterns.add<SplatOpConversion, AddPtrOpConversion>(converter, ctx);
     patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx, widths);
-    patterns.add<ElementwiseOpConversion, ReduceOpConversion>(converter, ctx);
-    patterns.add<MakeRangeOpConversion>(converter, ctx, threadsPerWarp);
+    patterns.add<ElementwiseOpConversion>(converter, ctx);
+    patterns.add<MakeRangeOpConversion, ReduceOpConversion>(converter, ctx,
+                                                            threadsPerWarp);
     if (failed(applyFullConversion(module, target, std::move(patterns))))
       return signalPassFailure();
   }

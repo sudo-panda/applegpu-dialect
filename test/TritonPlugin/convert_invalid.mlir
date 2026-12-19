@@ -59,11 +59,11 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32}
 
 // -----
 
-// A reduction across the lanes of a SIMD-group: each thread holds one element
+// A reduction across the SIMD-groups of a program: each holds 32 elements
 // along the axis.
 #blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
-  tt.func public @reduce_across_lanes(%p: !tt.ptr<f32>) {
+  tt.func public @reduce_across_warps(%p: !tt.ptr<f32>) {
     %ps = tt.splat %p : !tt.ptr<f32> -> tensor<128x!tt.ptr<f32>, #blocked>
     %x = tt.load %ps : tensor<128x!tt.ptr<f32>, #blocked>
     // expected-error @+1 {{failed to legalize operation 'tt.reduce'}}

@@ -1,5 +1,5 @@
 // convert-triton-to-applegpu: tt.reduce along an axis that lies within each
-// thread.
+// thread or within each SIMD-group.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file --convert-triton-to-applegpu > %t.mlir
 // RUN: FileCheck %s < %t.mlir
@@ -117,6 +117,79 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32,
       %j = arith.select %gt, %i1, %i0 : i32
       tt.reduce.return %v, %j : f32, i32
     }) : (tensor<4xf32, #blocked>, tensor<4xi32, #blocked>) -> (f32, i32)
+    tt.store %q, %max#1 : !tt.ptr<i32>
+    tt.return
+  }
+}
+
+// -----
+
+// A row of 32 spread over 8 lanes of 4 elements: each thread adds its 4 in a
+// pairwise tree, then adds the sums of the lanes that hold the rest of its
+// row, through shuffles with offsets 4, 2 and 1 (the lane bits that move
+// along the row, from the highest, as Triton's LLVM lowering goes).
+// CHECK-LABEL: gpu.func @row_sum_across_lanes
+// CHECK: %[[S01:.*]] = arith.addf %{{.*}}, %{{.*}} : f32
+// CHECK: %[[S23:.*]] = arith.addf %{{.*}}, %{{.*}} : f32
+// CHECK: %[[S0:.*]] = arith.addf %[[S01]], %[[S23]] : f32
+// CHECK: %[[C4:.*]] = arith.constant 4 : i32
+// CHECK: %[[W:.*]] = arith.constant 32 : i32
+// CHECK: %[[X4:.*]], %{{.*}} = gpu.shuffle xor %[[S0]], %[[C4]], %[[W]] : f32
+// CHECK: %[[S1:.*]] = arith.addf %[[S0]], %[[X4]] : f32
+// CHECK: %[[C2:.*]] = arith.constant 2 : i32
+// CHECK: %[[X2:.*]], %{{.*}} = gpu.shuffle xor %[[S1]], %[[C2]], %{{.*}} : f32
+// CHECK: %[[S2:.*]] = arith.addf %[[S1]], %[[X2]] : f32
+// CHECK: %[[C1:.*]] = arith.constant 1 : i32
+// CHECK: %[[X1:.*]], %{{.*}} = gpu.shuffle xor %[[S2]], %[[C1]], %{{.*}} : f32
+// CHECK: %[[SUM:.*]] = arith.addf %[[S2]], %[[X1]] : f32
+// CHECK-NOT: gpu.shuffle
+// CHECK: applegpu.store %[[SUM]], %{{.*}} : f32
+#blocked = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [4, 8], warpsPerCTA = [4, 1], order = [1, 0]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @row_sum_across_lanes(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<16x32x!tt.ptr<f32>, #blocked>
+    %x = tt.load %ps : tensor<16x32x!tt.ptr<f32>, #blocked>
+    %sum = "tt.reduce"(%x) <{axis = 1 : i32}> ({
+    ^bb0(%a: f32, %b: f32):
+      %s = arith.addf %a, %b : f32
+      tt.reduce.return %s : f32
+    }) : (tensor<16x32xf32, #blocked>) -> tensor<16xf32, #ttg.slice<{dim = 1, parent = #blocked}>>
+    %qs = tt.splat %q : !tt.ptr<f32> -> tensor<16x!tt.ptr<f32>, #ttg.slice<{dim = 1, parent = #blocked}>>
+    tt.store %qs, %sum : tensor<16x!tt.ptr<f32>, #ttg.slice<{dim = 1, parent = #blocked}>>
+    tt.return
+  }
+}
+
+// -----
+
+// One element per lane of a single SIMD-group, reduced to scalars with two
+// operands: both are shuffled with the same offset before each combine.
+// CHECK-LABEL: gpu.func @argmax_across_lanes
+// CHECK: %[[V0:.*]] = applegpu.load
+// CHECK: %[[C16:.*]] = arith.constant 16 : i32
+// CHECK: %[[V16:.*]], %{{.*}} = gpu.shuffle xor %[[V0]], %[[C16]], %{{.*}} : f32
+// CHECK: %[[I16:.*]], %{{.*}} = gpu.shuffle xor %[[I0:.*]], %{{.*}}, %{{.*}} : i32
+// CHECK: %[[GT:.*]] = arith.cmpf ogt, %[[V16]], %[[V0]] : f32
+// CHECK: %[[V1:.*]] = arith.select %[[GT]], %[[V16]], %[[V0]] : f32
+// CHECK: %[[I1:.*]] = arith.select %[[GT]], %[[I16]], %[[I0]] : i32
+// CHECK: gpu.shuffle xor %[[V1]], %{{.*}}, %{{.*}} : f32
+// CHECK: gpu.shuffle xor %[[I1]], %{{.*}}, %{{.*}} : i32
+// CHECK-COUNT-3: gpu.shuffle xor %{{.*}}, %{{.*}}, %{{.*}} : f32
+// CHECK: %[[I:.*]] = arith.select %{{.*}}, %{{.*}}, %{{.*}} : i32
+// CHECK-NEXT: applegpu.store %[[I]], %{{.*}} : i32
+#blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @argmax_across_lanes(%p: !tt.ptr<f32>, %q: !tt.ptr<i32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<32x!tt.ptr<f32>, #blocked>
+    %x = tt.load %ps : tensor<32x!tt.ptr<f32>, #blocked>
+    %i = tt.make_range {end = 32 : i32, start = 0 : i32} : tensor<32xi32, #blocked>
+    %max:2 = "tt.reduce"(%x, %i) <{axis = 0 : i32}> ({
+    ^bb0(%v0: f32, %i0: i32, %v1: f32, %i1: i32):
+      %gt = arith.cmpf ogt, %v1, %v0 : f32
+      %v = arith.select %gt, %v1, %v0 : f32
+      %j = arith.select %gt, %i1, %i0 : i32
+      tt.reduce.return %v, %j : f32, i32
+    }) : (tensor<32xf32, #blocked>, tensor<32xi32, #blocked>) -> (f32, i32)
     tt.store %q, %max#1 : !tt.ptr<i32>
     tt.return
   }
