@@ -26,7 +26,7 @@ We support MSL first, since it is readable and validated by Apple's Metal compil
 2. **Triton and generic MLIR:** lowering Triton kernels and standard MLIR GPU code to the dialect, checked against CPU references and NVIDIA GPUs.
 3. **AIR:** a second emitter that produces AIR directly, validated against the MSL path.
 
-Performance work, such as `simdgroup_matrix` support and benchmarks against MLX, runs alongside phases 2 and 3.
+Performance work, such as `simdgroup_matrix` support, runs alongside phases 2 and 3. The first whole-model benchmark is a small LLM (Qwen3-0.6B) served by vLLM with vLLM's own Triton attention compiled by this backend. It is compared with vllm-metal's hand-written Metal attention and with MLX.
 
 ## Requirements
 

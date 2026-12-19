@@ -19,6 +19,19 @@ CUDA Tile IR can leave threads and layouts out because NVIDIA's compiler chooses
 **Why must attention and MoE run through Triton, not only vLLM's small kernels?**
 Otherwise Triton would only run bookkeeping, while the model's real work stays in hand-written Metal code. vLLM's Triton attention and fused MoE kernels are where the computation is, and both use matrix multiplication.
 
+**Why is Qwen3-0.6B the first whole model?**
+- It is vllm-metal's own reference model for its PyTorch MPS backend, so the comparison starts from a path that is known to work.
+- Its attention (head size 128, grouped queries) has the shapes the attention step targets.
+- It is dense, and vllm-metal's MPS backend does not run mixture-of-experts models.
+- It is small enough to load in seconds beside a Triton build on a 16 GB Mac.
+
+Larger Qwen3 models use the same kernels at larger shapes.
+
+**What does the comparison with vllm-metal measure?**
+Attention, against attention.
+- Both runs use vLLM on vllm-metal's MPS platform. One uses vllm-metal's hand-written Metal attention, the other vLLM's Triton attention compiled by this backend, so the rest of the model is the same PyTorch code.
+- Attention is a small part of one request's decode step and a large part of long prompts and batches. So results give attention's kernel time next to the end-to-end times, which depend on the workload.
+
 **Why does matrix multiplication come right after vector add?**
 Attention and MoE need it, so it is on the critical path. Vector add comes first because it is the smallest kernel that exercises the whole pipeline; a matmul then builds on that working base instead of on nothing.
 
