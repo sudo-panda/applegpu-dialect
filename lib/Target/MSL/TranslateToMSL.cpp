@@ -47,9 +47,12 @@ private:
   llvm::DenseMap<Value, std::string> names; // MLIR value -> MSL variable name
   unsigned counter = 0;
 
-  // Gives an MLIR value a fresh MSL variable name: v0, v1, v2, ...
+  // A fresh MSL variable name: v0, v1, v2, ...
+  std::string freshName() { return "v" + std::to_string(counter++); }
+
+  // Gives an MLIR value a fresh MSL variable name.
   std::string newName(Value v) {
-    std::string name = "v" + std::to_string(counter++);
+    std::string name = freshName();
     names[v] = name;
     return name;
   }
@@ -452,28 +455,78 @@ private:
       os << *type << " " << newName(result) << ";\n";
     }
     os << "if (" << names[op.getCondition()] << ") {\n";
-    if (failed(emitBranch(op.getThenRegion(), op.getResults())))
+    if (failed(emitBody(op.getThenRegion(), op.getResults())))
       return failure();
     if (!op.getElseRegion().empty()) {
       os << "} else {\n";
-      if (failed(emitBranch(op.getElseRegion(), op.getResults())))
+      if (failed(emitBody(op.getElseRegion(), op.getResults())))
         return failure();
     }
     os << "}\n";
     return success();
   }
 
-  // The body of one branch of an scf.if, one level deeper, ending with
-  // the assignment of its scf.yield's values to the if's `results`.
-  LogicalResult emitBranch(Region &region, ValueRange results) {
+  // scf.for as an MSL for. Each loop-carried value is one variable: declared
+  // before the loop with its initial value, assigned the scf.yield's value at
+  // the end of each iteration, and read after the loop as the loop's result.
+  // The induction variable has the bounds' type, i32, i64 or index, and the
+  // bounds are compared as signed unless the loop has unsignedCmp.
+  LogicalResult emitFor(scf::ForOp op) {
+    Type type = op.getInductionVar().getType();
+    if (!isArithmeticInteger(type))
+      return op.emitError() << "unsupported induction variable type " << type;
+    for (auto [init, iterArg, result] :
+         llvm::zip(op.getInitArgs(), op.getRegionIterArgs(), op.getResults())) {
+      FailureOr<std::string> mslName = mslType(iterArg.getType());
+      if (failed(mslName))
+        return op.emitError()
+               << "unsupported loop-carried type " << iterArg.getType();
+      os << *mslName << " " << newName(iterArg) << " = " << names[init]
+         << ";\n";
+      names[result] = names[iterArg];
+    }
+    std::string iv = newName(op.getInductionVar());
+    auto bound = [&](const std::string &name) {
+      if (op.getUnsignedCmp())
+        return name;
+      return "as_type<" + signedType(type).str() + ">(" + name + ")";
+    };
+    os << "for (" << *mslType(type) << " " << iv << " = "
+       << names[op.getLowerBound()] << "; " << bound(iv) << " < "
+       << bound(names[op.getUpperBound()]) << "; " << iv
+       << " += " << names[op.getStep()] << ") {\n";
+    if (failed(emitBody(op.getRegion(), op.getRegionIterArgs())))
+      return failure();
+    os << "}\n";
+    return success();
+  }
+
+  // The operations of a region's block, one level deeper, then the
+  // assignment of its scf.yield's values to the variables `targets`: an
+  // scf.if's results or an scf.for's loop-carried values. A loop-carried
+  // value yielded unchanged is not assigned. A yielded value that is a
+  // target assigned earlier in the list, as when a loop's yield swaps two
+  // loop-carried values, is copied before any assignment.
+  LogicalResult emitBody(Region &region, ValueRange targets) {
     os.indent();
     Block &block = region.front();
     for (Operation &op : block.without_terminator())
       if (failed(emitOp(op)))
         return failure();
     auto yield = cast<scf::YieldOp>(block.getTerminator());
-    for (auto [result, value] : llvm::zip(results, yield.getResults()))
-      os << names[result] << " = " << names[value] << ";\n";
+    SmallVector<std::string> values;
+    for (auto [i, value] : llvm::enumerate(yield.getResults())) {
+      values.push_back(names[value]);
+      if (!llvm::is_contained(targets.take_front(i), value))
+        continue;
+      values.back() = freshName();
+      os << *mslType(value.getType()) << " " << values.back() << " = "
+         << names[value] << ";\n";
+    }
+    for (auto [target, value, name] :
+         llvm::zip(targets, yield.getResults(), values))
+      if (value != target)
+        os << names[target] << " = " << name << ";\n";
     os.unindent();
     return success();
   }
@@ -633,6 +686,7 @@ private:
           return success();
         })
         .Case([&](scf::IfOp op) { return emitIf(op); })
+        .Case([&](scf::ForOp op) { return emitFor(op); })
         .Case<gpu::ReturnOp>([&](gpu::ReturnOp) -> LogicalResult {
           os << "return;\n";
           return success();
