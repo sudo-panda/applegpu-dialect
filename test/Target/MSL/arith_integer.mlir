@@ -1,6 +1,6 @@
 // Integer arith on MSL's unsigned types: i32 and index as uint, i64 as
-// ulong, i1 as bool. arith.shrsi and widening arith.index_cast read their
-// operand as signed with as_type.
+// ulong, i1 as bool. arith.shrsi and the widening signed casts
+// (arith.index_cast, arith.extsi) read their operand as signed with as_type.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: FileCheck %s < %t.metal
 // RUN: %if metal %{ xcrun -sdk macosx metal -c %t.metal -o %t.air %}
@@ -32,6 +32,10 @@
 // CHECK-NEXT: ulong v22 = as_type<int>(v18);
 // CHECK-NEXT: ulong v23 = v18;
 // CHECK-NEXT: uint v24 = arg2;
+// CHECK-NEXT: ulong v25 = as_type<int>(arg0);
+// CHECK-NEXT: ulong v26 = arg0;
+// CHECK-NEXT: uint v27 = arg2;
+// CHECK-NEXT: uint v28 = arg3;
 // CHECK-NEXT: return;
 module attributes {gpu.container_module} {
   gpu.module @kernels {
@@ -61,6 +65,10 @@ module attributes {gpu.container_module} {
       %wide = arith.index_cast %tid : index to i64
       %wideu = arith.index_castui %tid : index to i64
       %narrow = arith.index_cast %c : i64 to index
+      %extsi = arith.extsi %a : i32 to i64
+      %extui = arith.extui %a : i32 to i64
+      %trunci = arith.trunci %c : i64 to i32
+      %bool = arith.extui %p : i1 to i32
       gpu.return
     }
   }

@@ -100,6 +100,33 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// A sign-extended true is all ones, not MSL's conversion of true to 1.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bool_extsi(%p: i1) kernel {
+      // expected-error @+1 {{unsupported cast from 'i1' to 'i32'}}
+      %i = arith.extsi %p : i1 to i32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// Truncating to i1 keeps the low bit, while MSL's conversion to bool
+// compares with zero.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bool_trunci(%a: i32) kernel {
+      // expected-error @+1 {{unsupported cast from 'i32' to 'i1'}}
+      %p = arith.trunci %a : i32 to i1
+      gpu.return
+    }
+  }
+}
+
+// -----
+
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @vector_constant() kernel {

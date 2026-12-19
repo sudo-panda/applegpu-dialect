@@ -489,20 +489,23 @@ private:
            *mslType(type) + "*)" + names[ptr];
   }
 
-  // A cast between index, i32 and i64. MSL's conversion to a wider unsigned
-  // type extends a signed value's sign (arith.index_cast) and an unsigned
-  // value's zeros (arith.index_castui), and conversion to a narrower or equal
-  // one keeps the low bits.
-  LogicalResult emitIndexCast(Operation *op) {
+  // A cast between index, i32 and i64, or from i1 with arith.extui. MSL's
+  // conversion to a wider unsigned type extends a signed value's sign
+  // (arith.index_cast, arith.extsi) and an unsigned value's zeros
+  // (arith.index_castui, arith.extui; a bool converts to 0 or 1), and
+  // conversion to a narrower or equal one keeps the low bits.
+  LogicalResult emitIntegerCast(Operation *op) {
     Type from = op->getOperand(0).getType();
     Type to = op->getResult(0).getType();
-    if (!isArithmeticInteger(from) || !isArithmeticInteger(to))
+    bool isBool = isa<arith::ExtUIOp>(op) && from.isSignlessInteger(1);
+    if ((!isArithmeticInteger(from) && !isBool) || !isArithmeticInteger(to))
       return op->emitError()
              << "unsupported cast from " << from << " to " << to;
     if (failed(emitDeclaration(op)))
       return failure();
     std::string value = names[op->getOperand(0)];
-    if (isa<arith::IndexCastOp>(op) && bitWidth(to) > bitWidth(from))
+    bool isSigned = isa<arith::IndexCastOp, arith::ExtSIOp>(op);
+    if (isSigned && bitWidth(to) > bitWidth(from))
       value = "as_type<" + signedType(from).str() + ">(" + value + ")";
     os << value << ";\n";
     return success();
@@ -598,8 +601,9 @@ private:
           os << ");\n";
           return success();
         })
-        .Case<arith::IndexCastOp, arith::IndexCastUIOp>(
-            [&](Operation *op) { return emitIndexCast(op); })
+        .Case<arith::IndexCastOp, arith::IndexCastUIOp, arith::ExtSIOp,
+              arith::ExtUIOp, arith::TruncIOp>(
+            [&](Operation *op) { return emitIntegerCast(op); })
         .Case<memref::LoadOp>([&](memref::LoadOp load) -> LogicalResult {
           if (load.getIndices().size() != 1)
             return load.emitError("only 1-D loads are supported");
