@@ -221,6 +221,38 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// MSL promotes i16 to int, whose overflow is undefined.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @short_loop(%n: i16) kernel {
+      %c0 = arith.constant 0 : i16
+      %c1 = arith.constant 1 : i16
+      // expected-error @+1 {{unsupported induction variable type 'i16'}}
+      scf.for %i = %c0 to %n step %c1 : i16 {
+      }
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @memref_loop(%m: memref<4xf32>, %n: index) kernel {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      // expected-error @+1 {{unsupported loop-carried type 'memref<4xf32>'}}
+      %r = scf.for %i = %c0 to %n step %c1 iter_args(%a = %m) -> (memref<4xf32>) {
+        scf.yield %a : memref<4xf32>
+      }
+      gpu.return
+    }
+  }
+}
+
+// -----
+
 // MSL has no bfloat math functions.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
