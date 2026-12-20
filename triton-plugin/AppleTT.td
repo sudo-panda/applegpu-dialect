@@ -104,13 +104,27 @@ def ConvertTritonToAppleGPU
     there is one; a masked-off load gives `other`, or zero without it. Cache
     policies are dropped, and volatile loads are not converted.
 
-    tt.reduce along an axis that lies within each SIMD-group (no warp holds
-    elements at different positions along it) is computed as Triton's LLVM
-    lowering computes it: the combine region is applied, in a pairwise tree,
-    to the thread's elements that differ only along the axis, then to that
-    and the results of the lanes that differ from the thread only along the
-    axis, through gpu.shuffle xor, one lane bit at a time from the highest.
-    Reductions across SIMD-groups are not converted.
+    tt.reduce is computed as Triton's LLVM lowering computes it: the combine
+    region is applied, in a pairwise tree, to the thread's elements that
+    differ only along the axis, then to that and the results of the lanes
+    that differ from the thread only along the axis, through gpu.shuffle
+    xor, one lane bit at a time from the highest. While SIMD-groups hold
+    elements at different positions along the axis, the results move
+    through threadgroup memory to a layout where lanes hold them instead
+    (Triton's getInterWarpReductionLayout) and are combined again; one more
+    move puts them in the result's layout when they are not in it.
+
+    A kernel's threadgroup memory is one i8 applegpu.threadgroup_alloc at
+    the start of its body, of the size Triton's ModuleAllocation gives. An
+    op reaches its buffer there through applegpu.addptr to its offset and
+    applegpu.ptr_cast to its element type, and keeps each element at its
+    position in the tensor, flattened. A reduction's moves have a
+    gpu.barrier between writing and reading, and before writing again.
+    Triton's ModuleMembarAnalysis places a ttg.barrier where an op would
+    write or read threadgroup memory before another op is done with it.
+    ttg.barrier becomes gpu.barrier fencing the same memory: local memory
+    is workgroup memory, global memory global; tensor memory has no
+    counterpart.
 
     Any op it does not convert makes the pass fail, naming the op.
   }];

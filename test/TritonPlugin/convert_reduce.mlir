@@ -1,5 +1,7 @@
 // convert-triton-to-applegpu: tt.reduce along an axis that lies within each
-// thread or within each SIMD-group.
+// thread, within each SIMD-group, or across SIMD-groups, through the
+// kernel's threadgroup memory. Only the per-thread IR is checked: the MSL
+// emitter prints none of threadgroup_alloc, ptr_cast or gpu.barrier.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file --convert-triton-to-applegpu > %t.mlir
 // RUN: FileCheck %s < %t.mlir
@@ -191,6 +193,193 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
       tt.reduce.return %v, %j : f32, i32
     }) : (tensor<32xf32, #blocked>, tensor<32xi32, #blocked>) -> (f32, i32)
     tt.store %q, %max#1 : !tt.ptr<i32>
+    tt.return
+  }
+}
+
+// -----
+
+// A row of 128 over 8 lanes and 4 SIMD-groups. After the in-thread and lane
+// steps, each SIMD-group holds one partial sum per row: a 4x4 tensor of rows
+// and SIMD-groups, kept in threadgroup memory flattened, the row minor
+// (64 bytes). Lane bits 0 to 2 no longer move anything, so the SIMD-group
+// bits move into lane bits 0 and 1 (Triton's getInterWarpReductionLayout).
+// Each thread writes its sum at row + 4 * SIMD-group, row = lane >> 3, and
+// after a barrier reads position (lane & 3) * 4 + row; shuffles with offsets
+// 2 and 1 add the four. The sums are then in the result's layout.
+// CHECK-LABEL: gpu.func @row_sum_across_warps
+// CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 64 : !applegpu.ptr<i8, threadgroup>
+// CHECK-COUNT-3: gpu.shuffle xor
+// CHECK: %[[SUM:.*]] = arith.addf
+// CHECK-NEXT: %[[F32:.*]] = applegpu.ptr_cast %[[BUF]] : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, threadgroup>
+// CHECK: %[[LANE:.*]] = arith.andi %[[TID:.*]], %{{.*}} : i32
+// CHECK: %[[WARP:.*]] = arith.shrui %[[TID]], %{{.*}} : i32
+// CHECK: %[[C3:.*]] = arith.constant 3 : i32
+// CHECK: %[[ROW:.*]] = arith.shrui %[[LANE]], %[[C3]] : i32
+// CHECK: %[[C2:.*]] = arith.constant 2 : i32
+// CHECK: %[[GROUP:.*]] = arith.shli %[[WARP]], %[[C2]] : i32
+// CHECK: %[[W:.*]] = arith.xori %[[ROW]], %[[GROUP]] : i32
+// CHECK: %[[WP:.*]] = applegpu.addptr %[[F32]], %[[W]] : !applegpu.ptr<f32, threadgroup>, i32
+// CHECK: applegpu.store %[[SUM]], %[[WP]] : f32, !applegpu.ptr<f32, threadgroup>
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK: %[[LANE2:.*]] = arith.andi %{{.*}}, %{{.*}} : i32
+// CHECK: %[[C3B:.*]] = arith.constant 3 : i32
+// CHECK: %[[PART:.*]] = arith.andi %[[LANE2]], %[[C3B]] : i32
+// CHECK: %[[C2B:.*]] = arith.constant 2 : i32
+// CHECK: %[[COL:.*]] = arith.shli %[[PART]], %[[C2B]] : i32
+// CHECK: %[[C3C:.*]] = arith.constant 3 : i32
+// CHECK: %[[ROW2:.*]] = arith.shrui %[[LANE2]], %[[C3C]] : i32
+// CHECK: %[[R:.*]] = arith.xori %[[COL]], %[[ROW2]] : i32
+// CHECK: %[[RP:.*]] = applegpu.addptr %[[F32]], %[[R]] : !applegpu.ptr<f32, threadgroup>, i32
+// CHECK: %[[X:.*]] = applegpu.load %[[RP]] : !applegpu.ptr<f32, threadgroup> -> f32
+// CHECK: %[[C2S:.*]] = arith.constant 2 : i32
+// CHECK: %[[X2:.*]], %{{.*}} = gpu.shuffle xor %[[X]], %[[C2S]], %{{.*}} : f32
+// CHECK: %[[S2:.*]] = arith.addf %[[X]], %[[X2]] : f32
+// CHECK: %[[C1S:.*]] = arith.constant 1 : i32
+// CHECK: %[[X1:.*]], %{{.*}} = gpu.shuffle xor %[[S2]], %[[C1S]], %{{.*}} : f32
+// CHECK: %[[TOTAL:.*]] = arith.addf %[[S2]], %[[X1]] : f32
+// CHECK-NEXT: applegpu.store %[[TOTAL]], %{{.*}} : f32, !applegpu.ptr<f32, device>
+#blocked = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [4, 8], warpsPerCTA = [1, 4], order = [1, 0]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @row_sum_across_warps(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<4x128x!tt.ptr<f32>, #blocked>
+    %x = tt.load %ps : tensor<4x128x!tt.ptr<f32>, #blocked>
+    %sum = "tt.reduce"(%x) <{axis = 1 : i32}> ({
+    ^bb0(%a: f32, %b: f32):
+      %s = arith.addf %a, %b : f32
+      tt.reduce.return %s : f32
+    }) : (tensor<4x128xf32, #blocked>) -> tensor<4xf32, #ttg.slice<{dim = 1, parent = #blocked}>>
+    %qs = tt.splat %q : !tt.ptr<f32> -> tensor<4x!tt.ptr<f32>, #ttg.slice<{dim = 1, parent = #blocked}>>
+    tt.store %qs, %sum : tensor<4x!tt.ptr<f32>, #ttg.slice<{dim = 1, parent = #blocked}>>
+    tt.return
+  }
+}
+
+// -----
+
+// An argmax over 4 SIMD-groups to scalars, with operands of two widths: each
+// has its own part of the scratch buffer, the widest first (Triton's
+// getScratchConfig), so the i32 indices are at byte 0 and the f16 values at
+// byte 16, 24 bytes in all.
+// CHECK-LABEL: gpu.func @argmax_across_warps
+// CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 24 : !applegpu.ptr<i8, threadgroup>
+// CHECK-COUNT-10: gpu.shuffle xor
+// CHECK: %[[C16:.*]] = arith.constant 16 : i32
+// CHECK: %[[AT16:.*]] = applegpu.addptr %[[BUF]], %[[C16]] : !applegpu.ptr<i8, threadgroup>, i32
+// CHECK: %[[VALUES:.*]] = applegpu.ptr_cast %[[AT16]] : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f16, threadgroup>
+// CHECK: %[[INDICES:.*]] = applegpu.ptr_cast %[[BUF]] : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<i32, threadgroup>
+// CHECK: %[[WV:.*]] = applegpu.addptr %[[VALUES]], %[[W:.*]] : !applegpu.ptr<f16, threadgroup>, i32
+// CHECK: applegpu.store %{{.*}}, %[[WV]] : f16, !applegpu.ptr<f16, threadgroup>
+// CHECK: %[[WI:.*]] = applegpu.addptr %[[INDICES]], %[[W]] : !applegpu.ptr<i32, threadgroup>, i32
+// CHECK: applegpu.store %{{.*}}, %[[WI]] : i32, !applegpu.ptr<i32, threadgroup>
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK: applegpu.load %{{.*}} : !applegpu.ptr<f16, threadgroup> -> f16
+// CHECK: applegpu.load %{{.*}} : !applegpu.ptr<i32, threadgroup> -> i32
+// CHECK-COUNT-2: gpu.shuffle xor %{{.*}}, %{{.*}}, %{{.*}} : f16
+// CHECK: %[[I:.*]] = arith.select %{{.*}}, %{{.*}}, %{{.*}} : i32
+// CHECK-NEXT: applegpu.store %[[I]], %{{.*}} : i32, !applegpu.ptr<i32, device>
+#blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @argmax_across_warps(%p: !tt.ptr<f16>, %q: !tt.ptr<i32>) {
+    %ps = tt.splat %p : !tt.ptr<f16> -> tensor<128x!tt.ptr<f16>, #blocked>
+    %x = tt.load %ps : tensor<128x!tt.ptr<f16>, #blocked>
+    %i = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32, #blocked>
+    %max:2 = "tt.reduce"(%x, %i) <{axis = 0 : i32}> ({
+    ^bb0(%v0: f16, %i0: i32, %v1: f16, %i1: i32):
+      %gt = arith.cmpf ogt, %v1, %v0 : f16
+      %v = arith.select %gt, %v1, %v0 : f16
+      %j = arith.select %gt, %i1, %i0 : i32
+      tt.reduce.return %v, %j : f16, i32
+    }) : (tensor<128xf16, #blocked>, tensor<128xi32, #blocked>) -> (f16, i32)
+    tt.store %q, %max#1 : !tt.ptr<i32>
+    tt.return
+  }
+}
+
+// -----
+
+// Two reductions across SIMD-groups in a row, as in a softmax: they share
+// the same 64 bytes of threadgroup memory, so the barrier Triton's
+// ModuleMembarAnalysis places before the second (a ttg.barrier local)
+// keeps it from writing there before every thread has read the first's
+// partial maxima.
+// CHECK-LABEL: gpu.func @row_max_then_sum
+// CHECK: applegpu.threadgroup_alloc 64 : !applegpu.ptr<i8, threadgroup>
+// CHECK: applegpu.load %{{.*}} : !applegpu.ptr<f32, threadgroup> -> f32
+// CHECK-COUNT-2: gpu.shuffle xor
+// CHECK: %[[MAX:.*]] = arith.maxnumf
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK-NEXT: arith.addf
+// CHECK: applegpu.store %{{.*}}, %{{.*}} : f32, !applegpu.ptr<f32, threadgroup>
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK: applegpu.load %{{.*}} : !applegpu.ptr<f32, threadgroup> -> f32
+// CHECK-COUNT-2: gpu.shuffle xor
+// CHECK: %[[SUM:.*]] = arith.addf
+// CHECK-NEXT: applegpu.store %[[MAX]], %{{.*}} : f32, !applegpu.ptr<f32, device>
+// CHECK-NEXT: applegpu.store %[[SUM]], %{{.*}} : f32, !applegpu.ptr<f32, device>
+#blocked = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [4, 8], warpsPerCTA = [1, 4], order = [1, 0]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @row_max_then_sum(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>, %r: !tt.ptr<f32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<4x128x!tt.ptr<f32>, #blocked>
+    %x = tt.load %ps : tensor<4x128x!tt.ptr<f32>, #blocked>
+    %max = "tt.reduce"(%x) <{axis = 1 : i32}> ({
+    ^bb0(%a: f32, %b: f32):
+      %m = arith.maxnumf %a, %b : f32
+      tt.reduce.return %m : f32
+    }) : (tensor<4x128xf32, #blocked>) -> tensor<4xf32, #ttg.slice<{dim = 1, parent = #blocked}>>
+    %sum = "tt.reduce"(%x) <{axis = 1 : i32}> ({
+    ^bb0(%a: f32, %b: f32):
+      %s = arith.addf %a, %b : f32
+      tt.reduce.return %s : f32
+    }) : (tensor<4x128xf32, #blocked>) -> tensor<4xf32, #ttg.slice<{dim = 1, parent = #blocked}>>
+    %qs = tt.splat %q : !tt.ptr<f32> -> tensor<4x!tt.ptr<f32>, #ttg.slice<{dim = 1, parent = #blocked}>>
+    tt.store %qs, %max : tensor<4x!tt.ptr<f32>, #ttg.slice<{dim = 1, parent = #blocked}>>
+    %rs = tt.splat %r : !tt.ptr<f32> -> tensor<4x!tt.ptr<f32>, #ttg.slice<{dim = 1, parent = #blocked}>>
+    tt.store %rs, %sum : tensor<4x!tt.ptr<f32>, #ttg.slice<{dim = 1, parent = #blocked}>>
+    tt.return
+  }
+}
+
+// -----
+
+// One row per lane, its 16 elements over the 4 SIMD-groups. Every lane bit
+// moves along the rows, so the SIMD-group bits swap places with lane bits 0
+// and 1: each thread writes its sum at lane + 32 * SIMD-group in a 32x4
+// tensor (512 bytes), reads position (lane & 3) * 32 + (lane & 28) +
+// SIMD-group, and the shuffles with offsets 2 and 1 add the row's four
+// parts. The row's sum is then in the thread whose lane bits 2 to 4 and
+// SIMD-group give the row, not in the result's layout (row = lane), so it
+// moves through threadgroup memory once more, after a barrier, since this
+// move writes where the first one read.
+// CHECK-LABEL: gpu.func @row_sum_back_to_lanes
+// CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 512 : !applegpu.ptr<i8, threadgroup>
+// CHECK: applegpu.store %{{.*}}, %{{.*}} : f32, !applegpu.ptr<f32, threadgroup>
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK: applegpu.load %{{.*}} : !applegpu.ptr<f32, threadgroup> -> f32
+// CHECK-COUNT-2: gpu.shuffle xor
+// CHECK: %[[SUM:.*]] = arith.addf
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK-NEXT: %[[F32:.*]] = applegpu.ptr_cast %[[BUF]] : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, threadgroup>
+// CHECK: %[[WP:.*]] = applegpu.addptr %[[F32]], %{{.*}} : !applegpu.ptr<f32, threadgroup>, i32
+// CHECK-NEXT: applegpu.store %[[SUM]], %[[WP]] : f32, !applegpu.ptr<f32, threadgroup>
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK: %[[TID:.*]] = arith.index_cast %{{.*}} : index to i32
+// CHECK: %[[LANE:.*]] = arith.andi %[[TID]], %{{.*}} : i32
+// CHECK: %[[RP:.*]] = applegpu.addptr %[[F32]], %[[LANE]] : !applegpu.ptr<f32, threadgroup>, i32
+// CHECK-NEXT: %[[ROW:.*]] = applegpu.load %[[RP]] : !applegpu.ptr<f32, threadgroup> -> f32
+// CHECK-NEXT: applegpu.store %[[ROW]], %{{.*}} : f32, !applegpu.ptr<f32, device>
+#blocked = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [32, 1], warpsPerCTA = [1, 4], order = [1, 0]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @row_sum_back_to_lanes(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<32x16x!tt.ptr<f32>, #blocked>
+    %x = tt.load %ps : tensor<32x16x!tt.ptr<f32>, #blocked>
+    %sum = "tt.reduce"(%x) <{axis = 1 : i32}> ({
+    ^bb0(%a: f32, %b: f32):
+      %s = arith.addf %a, %b : f32
+      tt.reduce.return %s : f32
+    }) : (tensor<32x16xf32, #blocked>) -> tensor<32xf32, #ttg.slice<{dim = 1, parent = #blocked}>>
+    %qs = tt.splat %q : !tt.ptr<f32> -> tensor<32x!tt.ptr<f32>, #ttg.slice<{dim = 1, parent = #blocked}>>
+    tt.store %qs, %sum : tensor<32x!tt.ptr<f32>, #ttg.slice<{dim = 1, parent = #blocked}>>
     tt.return
   }
 }

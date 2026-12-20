@@ -59,19 +59,46 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32}
 
 // -----
 
-// A reduction across the SIMD-groups of a program: each holds 32 elements
-// along the axis.
+// A reduction across the SIMD-groups of a program whose operand MSL cannot
+// keep in threadgroup memory: i1.
 #blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
-  tt.func public @reduce_across_warps(%p: !tt.ptr<f32>) {
-    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<128x!tt.ptr<f32>, #blocked>
-    %x = tt.load %ps : tensor<128x!tt.ptr<f32>, #blocked>
+  tt.func public @reduce_i1_across_warps(%x: tensor<128xi1, #blocked>) {
     // expected-error @+1 {{failed to legalize operation 'tt.reduce'}}
+    %any = "tt.reduce"(%x) <{axis = 0 : i32}> ({
+    ^bb0(%a: i1, %b: i1):
+      %o = arith.ori %a, %b : i1
+      tt.reduce.return %o : i1
+    }) : (tensor<128xi1, #blocked>) -> i1
+    tt.return
+  }
+}
+
+// -----
+
+// A reduction on a tensor without a layout (TTIR): Triton's analyses that
+// run before the conversion leave it alone, and the conversion fails at the
+// first op on such a tensor, here the kernel's argument.
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  // expected-error @+1 {{failed to legalize operation 'tt.func'}}
+  tt.func public @reduce_without_layout(%x: tensor<128xf32>) {
     %sum = "tt.reduce"(%x) <{axis = 0 : i32}> ({
     ^bb0(%a: f32, %b: f32):
       %s = arith.addf %a, %b : f32
       tt.reduce.return %s : f32
-    }) : (tensor<128xf32, #blocked>) -> f32
+    }) : (tensor<128xf32>) -> f32
+    tt.return
+  }
+}
+
+// -----
+
+// Apple GPUs have no tensor memory, so a barrier fencing it has no
+// counterpart.
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @tensor_memory_barrier() {
+    // expected-error @+1 {{failed to legalize operation 'ttg.barrier'}}
+    ttg.barrier tensor_read
     tt.return
   }
 }

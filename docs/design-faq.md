@@ -110,6 +110,9 @@ Triton computes on pointers (`tt.addptr`, pointer tables), which matches MSL's `
 **Why one threadgroup buffer per kernel, read through pointer casts?**
 Triton's allocation (`ModuleAllocation`) gives buffers whose lifetimes do not overlap the same bytes, so a kernel needs only the threadgroup memory it uses at once, not the sum of all its reductions, layout conversions and dot tiles; Apple GPUs allow 32 KB per threadgroup. So the lowering puts every buffer at Triton's offset in one `i8` buffer from `applegpu.threadgroup_alloc`. An MSL array has a single element type, so `applegpu.addptr` and `applegpu.ptr_cast` give each buffer its own type at its offset, as `reinterpret_cast` does in MSL; an access through the cast pointer costs the same as one through an array of that type.
 
+**Why are elements in threadgroup memory not swizzled?**
+Triton's NVIDIA lowering swizzles the shared memory of each layout conversion against NVIDIA's bank conflicts, and may split a conversion into several passes to use less of it. Our lowering keeps each element at its position in the tensor, flattened: the writes and the reads find it by the same function of the position, and the size is the tensor's element count. A reduction across SIMD-groups keeps there only one partial result for each element of the result and each SIMD-group along the axis. Swizzling is added if measurements show bank conflicts.
+
 **Why one lowering pass instead of several stages?**
 Intel's Triton backend removed its staged lowering once the single-step path matched its performance. Stages can be added later if they pay off.
 
