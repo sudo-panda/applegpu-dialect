@@ -364,3 +364,78 @@ module attributes {gpu.container_module} {
     }
   }
 }
+
+// -----
+
+// MSL shuffles across the whole SIMD-group, 32 lanes.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @narrow_shuffle(%a: f32) kernel {
+      %c1 = arith.constant 1 : i32
+      %c16 = arith.constant 16 : i32
+      // expected-error @+1 {{only shuffles of constant width 32, the whole SIMD-group, are supported}}
+      %r, %valid = gpu.shuffle xor %a, %c1, %c16 : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL needs the delta to be the same in every lane, which only a constant
+// shows.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @variable_offset(%a: f32, %d: i32) kernel {
+      %c32 = arith.constant 32 : i32
+      // expected-error @+1 {{only constant shuffle offsets from 0 to 31 are supported}}
+      %r, %valid = gpu.shuffle down %a, %d, %c32 : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// simd_shuffle's lane must exist.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @lane_out_of_range(%a: f32) kernel {
+      %c32 = arith.constant 32 : i32
+      // expected-error @+1 {{only constant shuffle offsets from 0 to 31 are supported}}
+      %r, %valid = gpu.shuffle idx %a, %c32, %c32 : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// valid would need the lane's index, which kernels do not declare.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @shuffle_valid(%a: f32) kernel {
+      %c1 = arith.constant 1 : i32
+      %c32 = arith.constant 32 : i32
+      // expected-error @+1 {{unsupported use of the shuffle's valid result}}
+      %r, %valid = gpu.shuffle up %a, %c1, %c32 : f32
+      %s = arith.select %valid, %r, %a : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL shuffles no bool, bfloat or long.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bfloat_shuffle(%g: bf16) kernel {
+      %c1 = arith.constant 1 : i32
+      %c32 = arith.constant 32 : i32
+      // expected-error @+1 {{unsupported shuffle type 'bf16'}}
+      %r, %valid = gpu.shuffle xor %g, %c1, %c32 : bf16
+      gpu.return
+    }
+  }
+}

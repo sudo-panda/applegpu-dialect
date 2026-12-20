@@ -37,6 +37,8 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/IR/TypeUtilities.h"
 #include "mlir/Support/IndentedOstream.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallString.h"
@@ -47,6 +49,9 @@
 using namespace mlir;
 
 namespace {
+
+// The threads in a SIMD-group: 32 on every Apple GPU family Metal supports.
+constexpr unsigned simdgroupWidth = 32;
 
 // Walks gpu.func kernels and prints them as Metal Shading Language.
 class MSLEmitter {
@@ -666,6 +671,62 @@ private:
     return success();
   }
 
+  // gpu.shuffle as MSL's shuffle across the SIMD-group: xor is
+  // simd_shuffle_xor, down simd_shuffle_down, up simd_shuffle_up and idx
+  // simd_shuffle, each given the offset's variable as its ushort mask, delta
+  // or lane.
+  // - The width must be the SIMD-group's, as a constant, and the offset a
+  //   constant below it: MSL needs the mask or delta to be the same in every
+  //   lane and simd_shuffle's lane to exist, which only a constant shows.
+  //   Every source lane is then in the SIMD-group, except with down and up:
+  //   there a lane whose source is outside it keeps its own value in MSL,
+  //   where gpu.shuffle's value is poison.
+  // - The valid result would need the lane's index, which kernels do not
+  //   declare, so it must be unused.
+  // - The value is float, half or an integer of at most 32 bits, or a vector
+  //   of them: MSL shuffles no bool, bfloat or long. Its specification lists
+  //   simd_shuffle_xor for integers only, but <metal_simdgroup> declares it
+  //   for the same types as the other shuffles.
+  LogicalResult emitShuffle(gpu::ShuffleOp op) {
+    APInt width, offset;
+    if (!matchPattern(op.getWidth(), m_ConstantInt(&width)) ||
+        width != simdgroupWidth)
+      return op.emitError()
+             << "only shuffles of constant width " << simdgroupWidth
+             << ", the whole SIMD-group, are supported";
+    if (!matchPattern(op.getOffset(), m_ConstantInt(&offset)) ||
+        offset.uge(simdgroupWidth))
+      return op.emitError() << "only constant shuffle offsets from 0 to "
+                            << simdgroupWidth - 1 << " are supported";
+    if (!op.getValid().use_empty())
+      return op.emitError("unsupported use of the shuffle's valid result");
+    Type element = getElementTypeOrSelf(op.getValue().getType());
+    if (!element.isF32() && !element.isF16() && !element.isSignlessInteger(8) &&
+        !element.isSignlessInteger(16) && !element.isSignlessInteger(32))
+      return op.emitError()
+             << "unsupported shuffle type " << op.getValue().getType();
+    StringRef function;
+    switch (op.getMode()) {
+    case gpu::ShuffleMode::XOR:
+      function = "simd_shuffle_xor";
+      break;
+    case gpu::ShuffleMode::DOWN:
+      function = "simd_shuffle_down";
+      break;
+    case gpu::ShuffleMode::UP:
+      function = "simd_shuffle_up";
+      break;
+    case gpu::ShuffleMode::IDX:
+      function = "simd_shuffle";
+      break;
+    }
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << function << "(" << names[op.getValue()] << ", "
+       << names[op.getOffset()] << ");\n";
+    return success();
+  }
+
   // A cast between index, i32 and i64, or from i1 with arith.extui. MSL's
   // conversion to a wider unsigned type extends a signed value's sign
   // (arith.index_cast, arith.extsi) and an unsigned value's zeros
@@ -697,6 +758,7 @@ private:
           return emitId(id.getResult(), "bid", id.getDimension());
         })
         .Case([&](gpu::BarrierOp op) { return emitBarrier(op); })
+        .Case([&](gpu::ShuffleOp op) { return emitShuffle(op); })
         .Case([&](arith::ConstantOp op) -> LogicalResult {
           if (auto attr = dyn_cast<IntegerAttr>(op.getValue()))
             return emitIntegerConstant(op, attr);
