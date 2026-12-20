@@ -209,8 +209,9 @@ def AppleGPU_ThreadgroupAllocOp : AppleGPU_Op<"threadgroup_alloc"> {
     aligned to 32 bytes, the size of the widest access (a vector of four
     64-bit values), whatever the pointee, so an access at an offset that
     is a multiple of its size is aligned, also through `applegpu.ptr_cast`.
-    MSL declares such arrays at the kernel's top level, so the op must be
-    directly in a `gpu.func` kernel's body, not in a loop or branch.
+    MSL declares such arrays only in kernel functions, not in the functions
+    they call. The op must be directly in a `gpu.func` kernel's body, not in
+    a loop or branch, since the memory is reserved once for the whole kernel.
 
     ```mlir
     %buf = applegpu.threadgroup_alloc 1024 : !applegpu.ptr<f32, threadgroup>

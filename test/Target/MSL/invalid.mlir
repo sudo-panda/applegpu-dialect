@@ -40,9 +40,61 @@ module attributes {gpu.container_module} {
 // An operation the emitter has no case for.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
-    gpu.func @barrier() kernel {
+    gpu.func @printf() kernel {
       // expected-error @+1 {{MSL emitter does not support this operation yet}}
-      gpu.barrier
+      gpu.printf "hello"
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL's threadgroup_barrier has no memory flag for private memory.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @fence_private() kernel {
+      // expected-error @+1 {{unsupported memory fence on #gpu.address_space<private>}}
+      gpu.barrier memfence [#gpu.address_space<workgroup>, #gpu.address_space<private>]
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// Nor for constant memory.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @fence_constant() kernel {
+      // expected-error @+1 {{unsupported memory fence on #gpu.address_space<constant>}}
+      gpu.barrier memfence [#gpu.address_space<constant>]
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// Only barriers across the threadgroup are printed.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @subgroup_barrier() kernel {
+      // expected-error @+1 {{unsupported barrier scope 'subgroup'}}
+      gpu.barrier scope <subgroup>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// Apple GPUs have no threadgroup clusters.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @cluster_barrier() kernel {
+      // expected-error @+1 {{unsupported barrier scope 'cluster'}}
+      gpu.barrier scope <cluster>
       gpu.return
     }
   }

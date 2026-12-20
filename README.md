@@ -21,9 +21,9 @@ Triton and standard MLIR share the same dialect, passes and emitters. Standard M
 ## What works today
 
 - **Dialect:** pointers in MSL's `device` and `threadgroup` address spaces with loads, stores, atomics and casts between pointee types, threadgroup allocation, and `simdgroup_matrix` fragments. `applegpu-opt` parses, verifies and prints them together with upstream's `gpu`, `arith`, `math`, `scf` and `vector`; it has no passes of its own.
-- **MSL emitter:** `applegpu-translate --mlir-to-msl` prints kernels with integer and float arithmetic, `math` functions, comparisons, pointers, vector loads and stores, `scf.if` and `scf.for`. Its output is compiled with Apple's Metal compiler and run on the GPU in the tests.
+- **MSL emitter:** `applegpu-translate --mlir-to-msl` prints kernels with integer and float arithmetic, `math` functions, comparisons, pointers, vector loads and stores, threadgroup memory, `gpu.barrier`, `scf.if` and `scf.for`. Its output is compiled with Apple's Metal compiler and run on the GPU in the tests.
 - **Triton:** a plugin running inside Triton gives `tt.dot` Apple's `simdgroup_matrix` layout and lowers kernels to per-thread IR: elementwise operations, masked and vector loads and stores, reductions (across SIMD-groups through threadgroup memory), and layout conversions (through threadgroup memory unless each thread keeps its elements). Triton's vector add compiles to MSL in Triton's process and runs on the GPU.
-- **Not yet:** lowering matrix multiplications, printing threadgroup memory and barriers in MSL (which reductions across SIMD-groups need), and launching kernels from PyTorch. The steps are in the [plan](docs/plan.md).
+- **Not yet:** lowering matrix multiplications, printing `gpu.shuffle` and `gpu.subgroup_reduce` in MSL (which reductions across SIMD-groups need), and launching kernels from PyTorch. The steps are in the [plan](docs/plan.md).
 
 ## Roadmap
 
