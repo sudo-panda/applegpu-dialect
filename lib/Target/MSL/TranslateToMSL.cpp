@@ -20,8 +20,9 @@
 //   arith's does; operations that read an integer as signed reinterpret it
 //   with as_type. index is 32 bits wide.
 // - Each result is a new variable (v0, v1, ...). The results of scf.if and the
-//   loop-carried values of scf.for are declared before the statement and
-//   assigned by its scf.yield.
+//   loop-carried values of scf.for and scf.while are declared before the
+//   statement and assigned by its scf.yield, and the values scf.while's
+//   scf.condition forwards by that scf.condition.
 //
 // emitOp lists every op it prints; test/Target/MSL/ has a test for each kind.
 //
@@ -523,32 +524,96 @@ private:
     return success();
   }
 
+  // scf.while as an MSL while (true) whose iteration is the before region,
+  // a break when scf.condition's condition is false, and the after region.
+  // MSL's while and do-while test only an expression, which cannot hold the
+  // before region's operations; this form prints each region once and
+  // covers both a test before the first iteration and a do-while (an after
+  // region that only yields its arguments).
+  // - Each before-region argument is one variable, declared before the loop
+  //   with its initial value and assigned the after region's scf.yield
+  //   values at the end of each iteration.
+  // - Each value scf.condition forwards is one variable, declared before the
+  //   loop and assigned before the break: the after region's argument in the
+  //   iteration, and the loop's result after it.
+  // - A before-region argument that scf.condition forwards at one position
+  //   only is read from its own variable instead: the scf.yield assigns that
+  //   variable after the after region's last read of it, and nothing assigns
+  //   it after the loop. At several positions, each gets its own variable,
+  //   so that the targets of scf.condition's assignments stay distinct.
+  LogicalResult emitWhile(scf::WhileOp op) {
+    Block *before = op.getBeforeBody();
+    for (auto [init, arg] : llvm::zip(op.getInits(), before->getArguments())) {
+      FailureOr<std::string> type = mslType(arg.getType());
+      if (failed(type))
+        return op.emitError()
+               << "unsupported loop-carried type " << arg.getType();
+      os << *type << " " << newName(arg) << " = " << names[init] << ";\n";
+    }
+    OperandRange forwarded = op.getConditionOp().getArgs();
+    for (auto [value, arg, result] :
+         llvm::zip(forwarded, op.getAfterArguments(), op.getResults())) {
+      // A copy, not a reference into `names`, which the inserts below can
+      // reallocate.
+      std::string name;
+      auto beforeArg = dyn_cast<BlockArgument>(value);
+      if (beforeArg && beforeArg.getOwner() == before &&
+          llvm::count(forwarded, value) == 1) {
+        name = names[value];
+      } else {
+        FailureOr<std::string> type = mslType(arg.getType());
+        if (failed(type))
+          return op.emitError() << "unsupported result type " << arg.getType();
+        name = freshName();
+        os << *type << " " << name << ";\n";
+      }
+      names[arg] = name;
+      names[result] = name;
+    }
+    os << "while (true) {\n";
+    if (failed(emitBody(op.getBefore(), op.getAfterArguments())) ||
+        failed(emitBody(op.getAfter(), before->getArguments())))
+      return failure();
+    os << "}\n";
+    return success();
+  }
+
   // The operations of a region's block, one level deeper, then the
-  // assignment of its scf.yield's values to the variables `targets`: an
-  // scf.if's results or an scf.for's loop-carried values. A loop-carried
-  // value yielded unchanged is not assigned. A yielded value that is a
-  // target assigned earlier in the list, as when a loop's yield swaps two
-  // loop-carried values, is copied before any assignment.
+  // assignment of the values its terminator passes on to the variables
+  // `targets`: an scf.if's results, an scf.for's loop-carried values, or an
+  // scf.while's forwarded values (scf.condition, which then breaks out of
+  // the loop when its condition is false) or loop-carried values
+  // (scf.yield). Values are compared by variable name, since scf.while
+  // reads some forwarded values from the before region's arguments'
+  // variables. A value already in its target's variable is not assigned. A
+  // value in the variable of a target earlier in the list, as when a loop's
+  // yield swaps two loop-carried values, is copied before any assignment.
   LogicalResult emitBody(Region &region, ValueRange targets) {
     os.indent();
     Block &block = region.front();
     for (Operation &op : block.without_terminator())
       if (failed(emitOp(op)))
         return failure();
-    auto yield = cast<scf::YieldOp>(block.getTerminator());
+    Operation *terminator = block.getTerminator();
+    auto condition = dyn_cast<scf::ConditionOp>(terminator);
+    ValueRange passed =
+        condition ? condition.getArgs() : terminator->getOperands();
     SmallVector<std::string> values;
-    for (auto [i, value] : llvm::enumerate(yield.getResults())) {
+    for (auto [i, value] : llvm::enumerate(passed)) {
       values.push_back(names[value]);
-      if (!llvm::is_contained(targets.take_front(i), value))
+      if (llvm::none_of(targets.take_front(i), [&](Value target) {
+            return names[target] == values.back();
+          }))
         continue;
       values.back() = freshName();
       os << *mslType(value.getType()) << " " << values.back() << " = "
          << names[value] << ";\n";
     }
-    for (auto [target, value, name] :
-         llvm::zip(targets, yield.getResults(), values))
-      if (value != target)
+    for (auto [target, value, name] : llvm::zip(targets, passed, values))
+      if (names[value] != names[target])
         os << names[target] << " = " << name << ";\n";
+    if (condition)
+      os << "if (!" << names[condition.getCondition()] << ") break;\n";
     os.unindent();
     return success();
   }
@@ -772,6 +837,7 @@ private:
         })
         .Case([&](scf::IfOp op) { return emitIf(op); })
         .Case([&](scf::ForOp op) { return emitFor(op); })
+        .Case([&](scf::WhileOp op) { return emitWhile(op); })
         .Case<gpu::ReturnOp>([&](gpu::ReturnOp) -> LogicalResult {
           os << "return;\n";
           return success();
