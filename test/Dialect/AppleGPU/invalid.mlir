@@ -1,13 +1,5 @@
 // RUN: applegpu-opt %s -split-input-file -verify-diagnostics
 
-func.func @outside_kernel(%x: f32) -> f32 {
-  // expected-error @+1 {{must be inside a gpu.func kernel}}
-  %0 = applegpu.simdgroup_sum %x : f32
-  return %0 : f32
-}
-
-// -----
-
 // expected-error @+1 {{pointee must be i8, i16, i32, i64, f16, bf16 or f32, got 'i1'}}
 func.func private @bool_pointee(!applegpu.ptr<i1, device>)
 

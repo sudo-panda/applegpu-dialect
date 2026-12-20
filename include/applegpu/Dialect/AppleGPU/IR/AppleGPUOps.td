@@ -14,23 +14,6 @@ include "applegpu/Dialect/AppleGPU/IR/AppleGPUTypes.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
-def AppleGPU_SimdgroupSumOp : AppleGPU_Op<"simdgroup_sum",
-    [Pure, SameOperandsAndResultType]> {
-  let summary = "Sums a value across all threads in a SIMD-group";
-  let description = [{
-    Every thread in the SIMD-group provides a value, and every thread
-    receives the total. Corresponds to `simd_sum` in Metal Shading Language.
-    It must be inside a `gpu.func` kernel.
-  }];
-
-  let arguments = (ins AnyTypeOf<[F16, F32, I32]>:$value);
-  let results = (outs AnyTypeOf<[F16, F32, I32]>:$result);
-
-  let assemblyFormat = "$value attr-dict `:` type($value)";
-  
-  let hasVerifier = 1;
-}
-
 def AppleGPU_AddPtrOp : AppleGPU_Op<"addptr",
     [Pure, AllTypesMatch<["ptr", "result"]>]> {
   let summary = "Moves a pointer by a number of elements";

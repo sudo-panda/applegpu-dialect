@@ -1021,16 +1021,6 @@ private:
              << names[load.getIndices()[0]] << "];\n";
           return success();
         })
-        .Case<applegpu::SimdgroupSumOp>(
-            [&](applegpu::SimdgroupSumOp sum) -> LogicalResult {
-              FailureOr<std::string> t = mslType(sum.getResult().getType());
-              if (failed(t))
-                return sum.emitError("unsupported simdgroup_sum type");
-              std::string n = newName(sum.getResult());
-              os << *t << " " << n << " = simd_sum(" << names[sum.getValue()]
-                 << ");\n";
-              return success();
-            })
         .Case<memref::StoreOp>([&](memref::StoreOp store) -> LogicalResult {
           if (store.getIndices().size() != 1)
             return store.emitError("only 1-D stores are supported");

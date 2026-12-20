@@ -6,14 +6,15 @@
 
 // CHECK-LABEL: gpu.func @reduce
 // CHECK: %[[V:.*]] = memref.load
-// CHECK: applegpu.simdgroup_sum %[[V]] : f32
+// CHECK: %[[S:.*]] = gpu.subgroup_reduce add %[[V]] : (f32) -> f32
+// CHECK: applegpu.store %[[S]], %{{.*}} : f32, !applegpu.ptr<f32, device>
 module attributes {gpu.container_module} {
   gpu.module @kernels {
-    gpu.func @reduce(%in: memref<32xf32>, %out: memref<32xf32>) kernel {
+    gpu.func @reduce(%in: memref<32xf32>, %out: !applegpu.ptr<f32, device>) kernel {
       %tid = gpu.thread_id x
       %v = memref.load %in[%tid] : memref<32xf32>
-      %sum = applegpu.simdgroup_sum %v : f32
-      memref.store %sum, %out[%tid] : memref<32xf32>
+      %sum = gpu.subgroup_reduce add %v : (f32) -> f32
+      applegpu.store %sum, %out : f32, !applegpu.ptr<f32, device>
       gpu.return
     }
   }
@@ -21,10 +22,10 @@ module attributes {gpu.container_module} {
 
 // -----
 
-// Our op's verifier runs too: simdgroup_sum belongs in a gpu.func, not in a
-// Triton function.
-tt.func @in_triton_function(%x: f32) {
-  // expected-error @+1 {{must be inside a gpu.func kernel}}
-  %0 = applegpu.simdgroup_sum %x : f32
+// Our ops' verifiers run too: threadgroup_alloc belongs in a gpu.func kernel,
+// not in a Triton function.
+tt.func @in_triton_function() {
+  // expected-error @+1 {{must be directly in a gpu.func kernel's body}}
+  %0 = applegpu.threadgroup_alloc 4 : !applegpu.ptr<f32, threadgroup>
   tt.return
 }

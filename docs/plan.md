@@ -31,7 +31,6 @@ What is built next, in order, and why. Each step ends with the check that shows 
 
    Not planned as steps yet, but not to be forgotten:
    - Math mode for compiling MSL: `xcrun metal` and `MTLCompileOptions` default to `fast`, which assumes there are no NaNs or infinities, so unordered comparisons and NaN propagation are not kept. Choose `relaxed` (keeps NaNs and infinities) or `safe` for Triton kernels, and test NaN inputs on the GPU.
-   - Remove `applegpu.simdgroup_sum`: it is `gpu.subgroup_reduce add`. Its emitter test and `test/Integration/simdgroup_sum_run.mlir` move to `gpu.subgroup_reduce` once the emitter prints that (step 10).
    - Quantized dots: fp8 and int8 inputs, as in vLLM's fp8 KV caches and its w8a8 and w8a16 MoE kernels. Until then they stay FMA dots. `apple-accelerate-matmul` upcasts them to half for `simdgroup_matrix`, as NVIDIA's `decomposeMixedModeDotOp` does for types its older GPUs lack; every fp8 and int8 value is exact in half. int8 also needs an exact int32 accumulation plan, because f32 holds integers exactly only up to 2^24 (for example, f32 accumulation per K block added into int32 between blocks). Mixed inputs (fp8 × fp16) upcast the narrower side.
    - M5: Metal 4 tensor operations (MetalPerformancePrimitives `matmul2d`) with their own opaque `cooperative_tensor` layout, a faster path on M5 beside `simdgroup_matrix`. Check which input types they accept (int8, and whether fp8).
    - fp16 accumulators: `simdgroup_matrix<half>` can accumulate in half; add it if a kernel needs it.
