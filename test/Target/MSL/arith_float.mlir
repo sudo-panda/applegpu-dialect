@@ -1,5 +1,6 @@
 // Float arith on float, half and bfloat. A constant is the shortest decimal
 // that reads back as its value; infinities and NaNs keep their bits.
+// arith.maxnumf and arith.minnumf are MSL's fmax and fmin, on float and half.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: FileCheck %s < %t.metal
 // RUN: %if metal %{ xcrun -sdk macosx metal -c %t.metal -o %t.air %}
@@ -24,6 +25,10 @@
 // CHECK-NEXT: float v15 = arg0 + arg1;
 // CHECK-NEXT: half v16 = arg2 + v7;
 // CHECK-NEXT: bfloat v17 = arg3 * v9;
+// CHECK-NEXT: float v18 = fmax(arg0, arg1);
+// CHECK-NEXT: float v19 = fmin(arg0, v2);
+// CHECK-NEXT: half v20 = fmax(arg2, v7);
+// CHECK-NEXT: half v21 = fmin(arg2, v7);
 // CHECK-NEXT: return;
 module attributes {gpu.container_module} {
   gpu.module @kernels {
@@ -46,6 +51,10 @@ module attributes {gpu.container_module} {
       %fast = arith.addf %a, %b fastmath<fast> : f32
       %hadd = arith.addf %h, %htenth : f16
       %gmul = arith.mulf %g, %gtenth : bf16
+      %max = arith.maxnumf %a, %b : f32
+      %min = arith.minnumf %a, %tenth : f32
+      %hmax = arith.maxnumf %h, %htenth : f16
+      %hmin = arith.minnumf %h, %htenth : f16
       gpu.return
     }
   }

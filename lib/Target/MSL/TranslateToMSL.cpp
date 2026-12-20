@@ -365,6 +365,40 @@ private:
                             .Default(name));
   }
 
+  // arith.maxnumf and arith.minnumf as MSL's fmax and fmin, on f32 or f16
+  // (MSL has no bfloat fmax or fmin). They skip a NaN operand: MSL promises
+  // it outside fast math, and Apple GPUs compute them with a compare-select
+  // in which NaN loses, so fast math gives the same. Of +0.0 and -0.0 they
+  // give either, as maxnumf and minnumf allow. maximumf and minimumf have no
+  // MSL function. Fast-math flags are left to the MSL compiler's options.
+  LogicalResult emitFloatMinMax(Operation *op) {
+    Type type = op->getResult(0).getType();
+    if (!type.isF32() && !type.isF16())
+      return op->emitError() << "unsupported float type " << type;
+    return emitCall(op, isa<arith::MaxNumFOp>(op) ? "fmax" : "fmin");
+  }
+
+  // arith.maxui, arith.minui, arith.maxsi and arith.minsi as MSL's max and
+  // min, on isArithmeticInteger types. maxsi and minsi read both operands as
+  // signed with as_type, and the result is converted back to unsigned.
+  LogicalResult emitIntegerMinMax(Operation *op) {
+    Type type = op->getResult(0).getType();
+    if (!isArithmeticInteger(type))
+      return op->emitError() << "unsupported integer type " << type;
+    StringRef function =
+        isa<arith::MaxUIOp, arith::MaxSIOp>(op) ? "max" : "min";
+    if (!isa<arith::MaxSIOp, arith::MinSIOp>(op))
+      return emitCall(op, function);
+    if (failed(emitDeclaration(op)))
+      return failure();
+    auto operand = [&](Value v) {
+      return "as_type<" + signedType(type).str() + ">(" + names[v] + ")";
+    };
+    os << function << "(" << operand(op->getOperand(0)) << ", "
+       << operand(op->getOperand(1)) << ");\n";
+    return success();
+  }
+
   // arith.cmpi as an MSL comparison, on isArithmeticInteger types or, for eq
   // and ne, on i1. The signed predicates read both operands as signed.
   LogicalResult emitCmpI(arith::CmpIOp op) {
@@ -882,6 +916,10 @@ private:
         .Case([&](arith::ShLIOp op) { return emitIntegerOp(op, "<<"); })
         .Case([&](arith::ShRUIOp op) { return emitIntegerOp(op, ">>"); })
         .Case([&](arith::ShRSIOp op) { return emitIntegerOp(op, ">>"); })
+        .Case<arith::MaxNumFOp, arith::MinNumFOp>(
+            [&](Operation *op) { return emitFloatMinMax(op); })
+        .Case<arith::MaxUIOp, arith::MinUIOp, arith::MaxSIOp, arith::MinSIOp>(
+            [&](Operation *op) { return emitIntegerMinMax(op); })
         .Case([&](arith::CmpIOp op) { return emitCmpI(op); })
         .Case([&](arith::CmpFOp op) { return emitCmpF(op); })
         .Case([&](arith::SelectOp op) -> LogicalResult {

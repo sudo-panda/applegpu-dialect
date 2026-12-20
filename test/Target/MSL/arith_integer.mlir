@@ -1,6 +1,7 @@
 // Integer arith on MSL's unsigned types: i32 and index as uint, i64 as
-// ulong, i1 as bool. arith.shrsi and the widening signed casts
-// (arith.index_cast, arith.extsi) read their operand as signed with as_type.
+// ulong, i1 as bool. arith's integer minima and maxima are MSL's min and max.
+// arith.shrsi, arith.maxsi, arith.minsi and the widening signed casts
+// (arith.index_cast, arith.extsi) read their operands as signed with as_type.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: FileCheck %s < %t.metal
 // RUN: %if metal %{ xcrun -sdk macosx metal -c %t.metal -o %t.air %}
@@ -36,6 +37,14 @@
 // CHECK-NEXT: ulong v26 = arg0;
 // CHECK-NEXT: uint v27 = arg2;
 // CHECK-NEXT: uint v28 = arg3;
+// CHECK-NEXT: uint v29 = max(arg0, arg1);
+// CHECK-NEXT: uint v30 = min(arg0, v1);
+// CHECK-NEXT: uint v31 = max(as_type<int>(arg0), as_type<int>(v1));
+// CHECK-NEXT: uint v32 = min(as_type<int>(arg0), as_type<int>(arg1));
+// CHECK-NEXT: ulong v33 = max(arg2, v2);
+// CHECK-NEXT: ulong v34 = min(as_type<long>(arg2), as_type<long>(v2));
+// CHECK-NEXT: uint v35 = max(as_type<int>(v18), as_type<int>(v4));
+// CHECK-NEXT: uint v36 = min(v18, v4);
 // CHECK-NEXT: return;
 module attributes {gpu.container_module} {
   gpu.module @kernels {
@@ -69,6 +78,14 @@ module attributes {gpu.container_module} {
       %extui = arith.extui %a : i32 to i64
       %trunci = arith.trunci %c : i64 to i32
       %bool = arith.extui %p : i1 to i32
+      %maxui = arith.maxui %a, %b : i32
+      %minui = arith.minui %a, %m1 : i32
+      %maxsi = arith.maxsi %a, %m1 : i32
+      %minsi = arith.minsi %a, %b : i32
+      %maxui64 = arith.maxui %c, %big : i64
+      %minsi64 = arith.minsi %c, %big : i64
+      %maxsi_index = arith.maxsi %tid, %m2 : index
+      %minui_index = arith.minui %tid, %m2 : index
       gpu.return
     }
   }
