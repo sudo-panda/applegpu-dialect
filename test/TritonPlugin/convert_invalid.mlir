@@ -3,13 +3,13 @@
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file --convert-triton-to-applegpu -verify-diagnostics
 
-// An op without a conversion: of arith on tensors, only elementwise ops
-// convert, so a tensor constant does not.
+// A tensor constant converts only when all its elements are one value:
+// otherwise which values a thread holds depends on the thread.
 #blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
   tt.func public @tensor_constant() {
     // expected-error @+1 {{failed to legalize operation 'arith.constant'}}
-    %c = arith.constant dense<0> : tensor<128xi32, #blocked>
+    %c = arith.constant dense<[0, 1, 2, 3]> : tensor<4xi32, #blocked>
     tt.return
   }
 }

@@ -336,6 +336,29 @@ struct SplatOpConversion : OpConversionPattern<triton::SplatOp> {
   }
 };
 
+// A tensor constant of one value (tl.zeros, tl.full) is that value's scalar
+// constant, used for every element. Other tensor constants have no
+// conversion: which of their values a thread holds depends on the thread.
+struct ConstantOpConversion : OpConversionPattern<arith::ConstantOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arith::ConstantOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto splat = dyn_cast<SplatElementsAttr>(op.getValue());
+    if (!splat)
+      return rewriter.notifyMatchFailure(op, "not a splat");
+    SmallVector<Type> types;
+    if (failed(getTypeConverter()->convertType(op.getType(), types)))
+      return rewriter.notifyMatchFailure(op, "no distributed layout");
+    Value scalar = arith::ConstantOp::create(rewriter, op.getLoc(),
+                                             splat.getSplatValue<TypedAttr>());
+    SmallVector<Value> elements(types.size(), scalar);
+    rewriter.replaceOpWithMultiple(op, {elements});
+    return success();
+  }
+};
+
 // A pointer moved by an offset: tt.addptr on a scalar pointer, or on each
 // element of a pointer tensor.
 struct AddPtrOpConversion : OpConversionPattern<triton::AddPtrOp> {
@@ -1152,7 +1175,8 @@ struct ConvertTritonToAppleGPUPass
     patterns.add<FuncOpConversion>(converter, ctx, gpuModule, threadsPerProgram,
                                    threadgroupSizes);
     patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
-    patterns.add<SplatOpConversion, AddPtrOpConversion>(converter, ctx);
+    patterns.add<SplatOpConversion, ConstantOpConversion, AddPtrOpConversion>(
+        converter, ctx);
     patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx, widths);
     patterns.add<ElementwiseOpConversion, BarrierOpConversion, DotOpConversion>(
         converter, ctx);
