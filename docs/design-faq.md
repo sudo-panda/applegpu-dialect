@@ -85,7 +85,7 @@ Attention needs the matrix layout to flow through softmax, reductions and loops.
 Triton must be built with `TRITON_EXT_ENABLED=1`. The plugin must be rebuilt for every Triton release, with small source fixes most of the time. The tier 2 tests catch breakage after an upgrade.
 
 **Why must the plugin not contain its own copy of MLIR?**
-Triton's process already has MLIR, and MLIR keeps global registries of dialects, passes and options. A second copy in the same process registers everything twice and crashes. The plugin links our code and takes MLIR from the process that loads it.
+Triton's process already has MLIR, and MLIR keeps global registries of dialects, passes and options. A second copy in the same process registers everything twice and crashes. The plugin links our code and takes MLIR from the process that loads it. The one piece of upstream MLIR it links, the `SubgroupReduceLowering` patterns, is code Triton's process does not contain, so it is no second copy, and its symbols are hidden.
 
 **Does anything cross as text?**
 Not when compiling a Triton kernel. The plugin runs everything from Triton's passes to the MSL emitter in Triton's process and hands back the MSL as a string attribute on the module, as Triton's NVIDIA backend hands back PTX. Text is for tests, debugging and other frontends: the plugin can print its per-thread IR, which our tools parse and verify, and we control that syntax, so Triton changes do not reach it.

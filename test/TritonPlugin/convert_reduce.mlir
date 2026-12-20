@@ -2,14 +2,16 @@
 // thread, within each SIMD-group, or across SIMD-groups, through the
 // kernel's threadgroup memory. Lanes combine through gpu.subgroup_reduce
 // when the combine region is one operation it has, otherwise through
-// gpu.shuffle. Only the per-thread IR is checked: the MSL emitter prints
-// gpu.shuffle, arith.maxnumf, arith.maxsi and gpu.subgroup_reduce without a
-// cluster, but not the clustered gpu.subgroup_reduce that some of these
-// kernels use.
+// gpu.shuffle. The per-thread IR is checked, and that every kernel prints
+// as MSL once the plugin's applegpu-expand-subgroup-reduce has expanded the
+// clustered gpu.subgroup_reduce ops.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file --convert-triton-to-applegpu > %t.mlir
 // RUN: FileCheck %s < %t.mlir
 // RUN: applegpu-opt %t.mlir -split-input-file > /dev/null
+// RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
+// RUN:   -split-input-file --convert-triton-to-applegpu \
+// RUN:   --applegpu-expand-subgroup-reduce --apple-emit-msl > /dev/null
 
 // One row of 8 per thread: the 8 elements are added in a pairwise tree, as
 // Triton's LLVM lowering adds them, and the sum is the result's one element.

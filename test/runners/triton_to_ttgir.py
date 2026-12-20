@@ -30,10 +30,10 @@ apple_accelerate_matmul, runs right after optimize_thread_locality.
 
 --emit picks the stage printed, all compiled in this process: ttgir (the
 default), applegpu (the per-thread gpu + applegpu + standard IR from the
-plugin's convert_triton_to_applegpu, which applegpu-opt and
-applegpu-translate read), or msl (that IR through the plugin's
-apple_emit_msl, which stores the MSL on the module). applegpu and msl need
---plugin.
+plugin's convert_triton_to_applegpu and applegpu_expand_subgroup_reduce,
+which applegpu-opt and applegpu-translate read), or msl (that IR through the
+plugin's apple_emit_msl, which stores the MSL on the module). applegpu and
+msl need --plugin.
 
 --vllm is for kernels in vLLM's sources. vLLM's macOS build turns Triton off
 (its kernels become placeholders) unless Triton has a backend named "cpu", so
@@ -240,6 +240,7 @@ def main():
         pm = ir.pass_manager(context)
         pm.enable_debug()
         passes.plugin.add_convert_triton_to_applegpu(pm)
+        passes.plugin.add_applegpu_expand_subgroup_reduce(pm)
         if args.emit == "msl":
             passes.plugin.add_apple_emit_msl(pm)
         pm.run(module, args.emit)
