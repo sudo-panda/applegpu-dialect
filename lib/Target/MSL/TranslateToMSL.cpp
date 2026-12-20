@@ -564,6 +564,43 @@ private:
            *mslType(type) + "*)" + names[ptr];
   }
 
+  // gpu.barrier as MSL's threadgroup_barrier, which waits for every thread of
+  // the threadgroup and orders the memory accesses its mem_flags name:
+  // mem_device for #gpu.address_space<global>, mem_threadgroup for
+  // #gpu.address_space<workgroup>, and mem_none for an empty memfence list.
+  // Without memfence, gpu.barrier orders all memory, which for the kernels
+  // printed here is device and threadgroup memory: they access no textures,
+  // so mem_texture is left out. MSL has no flag for private or constant
+  // memory. Only the workgroup scope without a named barrier is printed.
+  LogicalResult emitBarrier(gpu::BarrierOp op) {
+    if (op.getNamedBarrier())
+      return op.emitError("unsupported named barrier");
+    if (op.getScope() != gpu::BarrierScope::Workgroup)
+      return op.emitError() << "unsupported barrier scope '"
+                            << gpu::stringifyBarrierScope(op.getScope()) << "'";
+    bool device = true, threadgroup = true;
+    if (std::optional<ArrayAttr> spaces = op.getAddressSpaces()) {
+      device = threadgroup = false;
+      for (auto space : spaces->getAsRange<gpu::AddressSpaceAttr>()) {
+        if (space.getValue() == gpu::AddressSpace::Global)
+          device = true;
+        else if (space.getValue() == gpu::AddressSpace::Workgroup)
+          threadgroup = true;
+        else
+          return op.emitError() << "unsupported memory fence on " << space;
+      }
+    }
+    SmallVector<StringRef, 2> flags;
+    if (device)
+      flags.push_back("mem_flags::mem_device");
+    if (threadgroup)
+      flags.push_back("mem_flags::mem_threadgroup");
+    if (flags.empty())
+      flags.push_back("mem_flags::mem_none");
+    os << "threadgroup_barrier(" << llvm::join(flags, " | ") << ");\n";
+    return success();
+  }
+
   // A cast between index, i32 and i64, or from i1 with arith.extui. MSL's
   // conversion to a wider unsigned type extends a signed value's sign
   // (arith.index_cast, arith.extsi) and an unsigned value's zeros
@@ -594,6 +631,7 @@ private:
         .Case<gpu::BlockIdOp>([&](gpu::BlockIdOp id) {
           return emitId(id.getResult(), "bid", id.getDimension());
         })
+        .Case([&](gpu::BarrierOp op) { return emitBarrier(op); })
         .Case([&](arith::ConstantOp op) -> LogicalResult {
           if (auto attr = dyn_cast<IntegerAttr>(op.getValue()))
             return emitIntegerConstant(op, attr);
@@ -654,6 +692,31 @@ private:
         .Case([&](applegpu::StoreOp op) {
           os << access(op.getPtr(), op.getValue().getType()) << " = "
              << names[op.getValue()] << ";\n";
+          return success();
+        })
+        .Case([&](applegpu::ThreadgroupAllocOp op) -> LogicalResult {
+          // An MSL array in threadgroup memory, aligned to 32 bytes as the op
+          // promises, then a pointer to its first element as the result.
+          // MSL takes alignas before the address space, and declares
+          // threadgroup variables only in kernel functions; the verifier
+          // keeps the op directly in a kernel's body. Every valid pointee
+          // has an MSL type.
+          std::string array = freshName();
+          os << "alignas(32) threadgroup "
+             << *mslType(op.getResult().getType().getPointee()) << " " << array
+             << "[" << op.getCount() << "];\n";
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << array << ";\n";
+          return success();
+        })
+        .Case([&](applegpu::PtrCastOp op) -> LogicalResult {
+          // The same address as a pointer to the result's pointee; the
+          // verifier has checked that the address space is the same.
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << "reinterpret_cast<" << *mslType(op.getType()) << ">("
+             << names[op.getPtr()] << ");\n";
           return success();
         })
         .Case([&](vector::ExtractOp op) -> LogicalResult {
