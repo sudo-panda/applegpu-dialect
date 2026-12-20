@@ -11,6 +11,7 @@ An out-of-tree MLIR dialect and backend for Apple GPUs. Frontends are lowered to
 - What works today: `README.md`. The plan, step by step, with the findings behind it: `docs/plan.md`. The reason for each design decision: `docs/design-faq.md`.
 - Ops, types, attributes and passes: their TableGen descriptions (`include/applegpu/Dialect/AppleGPU/IR/*.td`, `triton-plugin/AppleTT.td`), rendered by `ninja -C build mlir-doc`.
 - The MSL emitter: the header of `lib/Target/MSL/TranslateToMSL.cpp`, and the comments on how it prints each kind of op.
+- How `convert-triton-to-applegpu` lowers each Triton op: the comment on its conversion pattern in `triton-plugin/ConvertTritonToAppleGPU.cpp`.
 - Test helpers: their usage text (`test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py`).
 - Tests: each file's header says what it checks. `test/Target/MSL/` shows what the emitter prints, `test/TritonPlugin/convert_*.mlir` what `convert-triton-to-applegpu` converts.
 
@@ -21,7 +22,7 @@ An out-of-tree MLIR dialect and backend for Apple GPUs. Frontends are lowered to
 - A refactor must not change behavior. The same tests must pass before and after, except tests deleted together with the code they cover.
 - Every commit that adds or changes behavior includes its test, or the test lands in an earlier commit (test first, then the feature). Never a feature in one commit and its test in a later one; when a feature cannot be tested before other wiring exists, they go in one commit.
 - Try to keep the feature added in a commit as tiny as possible without adding too much scaffolding. And only one feature per new commit.
-- Document a change where it is read: an op's or pass's behavior in its TableGen description, a tool's in its usage text, a test's in its header, a finished or changed step in `docs/plan.md`, a new reason in `docs/design-faq.md`, and what a user would notice in `README.md`'s "What works today". Change this file only when a rule, a command or a folder changes.
+- Document a change where it is read: an op's or pass's behavior in its TableGen description (how a conversion lowers each op at its pattern, not in the pass's description), a tool's in its usage text, a test's in its header, a finished or changed step in `docs/plan.md`, a new reason in `docs/design-faq.md`, and what a user would notice in `README.md`'s "What works today". Change this file only when a rule, a command or a folder changes.
 
 ## Design rules
 

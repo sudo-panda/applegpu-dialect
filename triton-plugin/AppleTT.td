@@ -84,49 +84,24 @@ def ConvertTritonToAppleGPU
     : Pass<"convert-triton-to-applegpu", "mlir::ModuleOp"> {
   let summary = "Lower Triton kernels to per-thread gpu and applegpu IR";
   let description = [{
-    Turns each public tt.func into a gpu.func kernel in a gpu.module
+    Lowers a TTGIR module whose tensors have distributed layouts to
+    per-thread IR in the gpu, applegpu, arith, math, scf and vector
+    dialects. Each op is computed as Triton's LLVM lowering computes it,
+    with Triton's own analyses: LinearLayout for indices, AxisInfo for
+    vector widths, ModuleAllocation for threadgroup memory and
+    ModuleMembarAnalysis for barriers.
+
+    Each public tt.func becomes a gpu.func kernel in a gpu.module
     @kernels, with Triton's global pointers as !applegpu.ptr<T, device>
     and the threadgroup size (ttg.num-warps x ttg.threads-per-warp) as
-    known_block_size. tt.return becomes gpu.return.
+    known_block_size. A tensor becomes the elements this thread holds, one
+    value per register of its LinearLayout. A kernel's threadgroup memory
+    is one i8 applegpu.threadgroup_alloc at the start of its body.
 
-    A tensor with a layout becomes the elements this thread holds, one
-    value per register of its LinearLayout. tt.get_program_id becomes
-    gpu.block_id, and tt.make_range each element's index, computed from
-    gpu.thread_id through the layout. tt.splat gives its scalar for every
-    element, and an elementwise arith or math op on tensors becomes the same
-    op on each element, a scalar operand (such as arith.select's condition)
-    serving every element; arith and math on scalars stay as they are.
-    tt.addptr becomes applegpu.addptr, on a scalar pointer or on each element
-    of a pointer tensor, with an i32 or i64 offset. tt.load and tt.store move
-    a thread's elements in groups of 1, 2 or 4 adjacent ones, as wide as
-    Triton's AxisInfo allows: one applegpu.load or applegpu.store of an
-    element or a vector per group, in an scf.if on the group's mask when
-    there is one; a masked-off load gives `other`, or zero without it. Cache
-    policies are dropped, and volatile loads are not converted.
-
-    tt.reduce is computed as Triton's LLVM lowering computes it: the combine
-    region is applied, in a pairwise tree, to the thread's elements that
-    differ only along the axis, then to that and the results of the lanes
-    that differ from the thread only along the axis, through gpu.shuffle
-    xor, one lane bit at a time from the highest. While SIMD-groups hold
-    elements at different positions along the axis, the results move
-    through threadgroup memory to a layout where lanes hold them instead
-    (Triton's getInterWarpReductionLayout) and are combined again; one more
-    move puts them in the result's layout when they are not in it.
-
-    A kernel's threadgroup memory is one i8 applegpu.threadgroup_alloc at
-    the start of its body, of the size Triton's ModuleAllocation gives. An
-    op reaches its buffer there through applegpu.addptr to its offset and
-    applegpu.ptr_cast to its element type, and keeps each element at its
-    position in the tensor, flattened. A reduction's moves have a
-    gpu.barrier between writing and reading, and before writing again.
-    Triton's ModuleMembarAnalysis places a ttg.barrier where an op would
-    write or read threadgroup memory before another op is done with it.
-    ttg.barrier becomes gpu.barrier fencing the same memory: local memory
-    is workgroup memory, global memory global; tensor memory has no
-    counterpart.
-
-    Any op it does not convert makes the pass fail, naming the op.
+    A masked-off load gives `other`, or zero without it, and cache policies
+    are dropped. Any op it does not convert, such as a volatile load, makes
+    the pass fail, naming the op. The comment on each conversion pattern
+    in ConvertTritonToAppleGPU.cpp gives its op's lowering.
   }];
   let dependentDialects = ["::mlir::gpu::GPUDialect",
                            "::mlir::applegpu::AppleGPUDialect",

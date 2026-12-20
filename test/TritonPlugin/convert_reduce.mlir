@@ -1,7 +1,10 @@
 // convert-triton-to-applegpu: tt.reduce along an axis that lies within each
 // thread, within each SIMD-group, or across SIMD-groups, through the
-// kernel's threadgroup memory. Only the per-thread IR is checked: the MSL
-// emitter prints none of threadgroup_alloc, ptr_cast or gpu.barrier.
+// kernel's threadgroup memory. Lanes combine through gpu.subgroup_reduce
+// when the combine region is one operation it has, otherwise through
+// gpu.shuffle. Only the per-thread IR is checked: the MSL emitter prints
+// none of gpu.subgroup_reduce, gpu.shuffle, threadgroup_alloc, ptr_cast or
+// gpu.barrier.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file --convert-triton-to-applegpu > %t.mlir
 // RUN: FileCheck %s < %t.mlir
@@ -128,24 +131,14 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32,
 
 // A row of 32 spread over 8 lanes of 4 elements: each thread adds its 4 in a
 // pairwise tree, then adds the sums of the lanes that hold the rest of its
-// row, through shuffles with offsets 4, 2 and 1 (the lane bits that move
-// along the row, from the highest, as Triton's LLVM lowering goes).
+// row. Lane bits 0 to 2 move along the row, so those lanes are one cluster
+// of a gpu.subgroup_reduce: 8 consecutive lanes.
 // CHECK-LABEL: gpu.func @row_sum_across_lanes
 // CHECK: %[[S01:.*]] = arith.addf %{{.*}}, %{{.*}} : f32
 // CHECK: %[[S23:.*]] = arith.addf %{{.*}}, %{{.*}} : f32
 // CHECK: %[[S0:.*]] = arith.addf %[[S01]], %[[S23]] : f32
-// CHECK: %[[C4:.*]] = arith.constant 4 : i32
-// CHECK: %[[W:.*]] = arith.constant 32 : i32
-// CHECK: %[[X4:.*]], %{{.*}} = gpu.shuffle xor %[[S0]], %[[C4]], %[[W]] : f32
-// CHECK: %[[S1:.*]] = arith.addf %[[S0]], %[[X4]] : f32
-// CHECK: %[[C2:.*]] = arith.constant 2 : i32
-// CHECK: %[[X2:.*]], %{{.*}} = gpu.shuffle xor %[[S1]], %[[C2]], %{{.*}} : f32
-// CHECK: %[[S2:.*]] = arith.addf %[[S1]], %[[X2]] : f32
-// CHECK: %[[C1:.*]] = arith.constant 1 : i32
-// CHECK: %[[X1:.*]], %{{.*}} = gpu.shuffle xor %[[S2]], %[[C1]], %{{.*}} : f32
-// CHECK: %[[SUM:.*]] = arith.addf %[[S2]], %[[X1]] : f32
-// CHECK-NOT: gpu.shuffle
-// CHECK: applegpu.store %[[SUM]], %{{.*}} : f32
+// CHECK-NEXT: %[[SUM:.*]] = gpu.subgroup_reduce add %[[S0]] cluster(size = 8) : (f32) -> f32
+// CHECK-NEXT: applegpu.store %[[SUM]], %{{.*}} : f32
 #blocked = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [4, 8], warpsPerCTA = [4, 1], order = [1, 0]}>
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
   tt.func public @row_sum_across_lanes(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>) {
@@ -165,7 +158,9 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32,
 // -----
 
 // One element per lane of a single SIMD-group, reduced to scalars with two
-// operands: both are shuffled with the same offset before each combine.
+// operands. gpu.subgroup_reduce takes one, so both go through gpu.shuffle
+// xor, with the same offset before each combine, one lane bit at a time from
+// the highest.
 // CHECK-LABEL: gpu.func @argmax_across_lanes
 // CHECK: %[[V0:.*]] = applegpu.load
 // CHECK: %[[C16:.*]] = arith.constant 16 : i32
@@ -199,18 +194,73 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
 
 // -----
 
+// Four elements in each lane of a single SIMD-group, the combine's operands
+// swapped: each thread takes the max of its four, and since every lane bit
+// moves along the axis, one gpu.subgroup_reduce without a cluster (the whole
+// SIMD-group) takes the max of the lanes' maxima.
+// CHECK-LABEL: gpu.func @max_across_simdgroup
+// CHECK: %[[M01:.*]] = arith.maxsi %{{.*}}, %{{.*}} : i32
+// CHECK: %[[M23:.*]] = arith.maxsi %{{.*}}, %{{.*}} : i32
+// CHECK: %[[M:.*]] = arith.maxsi %[[M23]], %[[M01]] : i32
+// CHECK-NEXT: %[[MAX:.*]] = gpu.subgroup_reduce maxsi %[[M]] : (i32) -> i32
+// CHECK-NEXT: applegpu.store %[[MAX]], %{{.*}} : i32
+#blocked = #ttg.blocked<{sizePerThread = [4], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @max_across_simdgroup(%p: !tt.ptr<i32>, %q: !tt.ptr<i32>) {
+    %ps = tt.splat %p : !tt.ptr<i32> -> tensor<128x!tt.ptr<i32>, #blocked>
+    %x = tt.load %ps : tensor<128x!tt.ptr<i32>, #blocked>
+    %max = "tt.reduce"(%x) <{axis = 0 : i32}> ({
+    ^bb0(%a: i32, %b: i32):
+      %m = arith.maxsi %b, %a : i32
+      tt.reduce.return %m : i32
+    }) : (tensor<128xi32, #blocked>) -> i32
+    tt.store %q, %max : !tt.ptr<i32>
+    tt.return
+  }
+}
+
+// -----
+
+// One element per lane of a single SIMD-group, in an 8x4 tensor whose rows
+// take lane bits 1, 3 and 4 and whose columns take lane bits 0 and 2. A
+// column's sum is one gpu.subgroup_reduce per run of consecutive lane bits
+// along the rows: over clusters of 2 lanes 2 apart (bit 1), then of 4 lanes
+// 8 apart (bits 3 and 4).
+// CHECK-LABEL: gpu.func @column_sum_strided_lanes
+// CHECK: %[[X:.*]] = applegpu.load
+// CHECK-NEXT: %[[S1:.*]] = gpu.subgroup_reduce add %[[X]] cluster(size = 2, stride = 2) : (f32) -> f32
+// CHECK-NEXT: %[[S2:.*]] = gpu.subgroup_reduce add %[[S1]] cluster(size = 4, stride = 8) : (f32) -> f32
+// CHECK-NEXT: applegpu.store %[[S2]], %{{.*}} : f32
+#linear = #ttg.linear<{register = [], lane = [[0, 1], [1, 0], [0, 2], [2, 0], [4, 0]], warp = [], block = []}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @column_sum_strided_lanes(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<8x4x!tt.ptr<f32>, #linear>
+    %x = tt.load %ps : tensor<8x4x!tt.ptr<f32>, #linear>
+    %sum = "tt.reduce"(%x) <{axis = 0 : i32}> ({
+    ^bb0(%a: f32, %b: f32):
+      %s = arith.addf %a, %b : f32
+      tt.reduce.return %s : f32
+    }) : (tensor<8x4xf32, #linear>) -> tensor<4xf32, #ttg.slice<{dim = 0, parent = #linear}>>
+    %qs = tt.splat %q : !tt.ptr<f32> -> tensor<4x!tt.ptr<f32>, #ttg.slice<{dim = 0, parent = #linear}>>
+    tt.store %qs, %sum : tensor<4x!tt.ptr<f32>, #ttg.slice<{dim = 0, parent = #linear}>>
+    tt.return
+  }
+}
+
+// -----
+
 // A row of 128 over 8 lanes and 4 SIMD-groups. After the in-thread and lane
 // steps, each SIMD-group holds one partial sum per row: a 4x4 tensor of rows
 // and SIMD-groups, kept in threadgroup memory flattened, the row minor
 // (64 bytes). Lane bits 0 to 2 no longer move anything, so the SIMD-group
 // bits move into lane bits 0 and 1 (Triton's getInterWarpReductionLayout).
 // Each thread writes its sum at row + 4 * SIMD-group, row = lane >> 3, and
-// after a barrier reads position (lane & 3) * 4 + row; shuffles with offsets
-// 2 and 1 add the four. The sums are then in the result's layout.
+// after a barrier reads position (lane & 3) * 4 + row; a gpu.subgroup_reduce
+// over clusters of 4 lanes adds the four. The sums are then in the result's
+// layout.
 // CHECK-LABEL: gpu.func @row_sum_across_warps
 // CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 64 : !applegpu.ptr<i8, threadgroup>
-// CHECK-COUNT-3: gpu.shuffle xor
-// CHECK: %[[SUM:.*]] = arith.addf
+// CHECK: %[[SUM:.*]] = gpu.subgroup_reduce add %{{.*}} cluster(size = 8) : (f32) -> f32
 // CHECK-NEXT: %[[F32:.*]] = applegpu.ptr_cast %[[BUF]] : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, threadgroup>
 // CHECK: %[[LANE:.*]] = arith.andi %[[TID:.*]], %{{.*}} : i32
 // CHECK: %[[WARP:.*]] = arith.shrui %[[TID]], %{{.*}} : i32
@@ -232,12 +282,7 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
 // CHECK: %[[R:.*]] = arith.xori %[[COL]], %[[ROW2]] : i32
 // CHECK: %[[RP:.*]] = applegpu.addptr %[[F32]], %[[R]] : !applegpu.ptr<f32, threadgroup>, i32
 // CHECK: %[[X:.*]] = applegpu.load %[[RP]] : !applegpu.ptr<f32, threadgroup> -> f32
-// CHECK: %[[C2S:.*]] = arith.constant 2 : i32
-// CHECK: %[[X2:.*]], %{{.*}} = gpu.shuffle xor %[[X]], %[[C2S]], %{{.*}} : f32
-// CHECK: %[[S2:.*]] = arith.addf %[[X]], %[[X2]] : f32
-// CHECK: %[[C1S:.*]] = arith.constant 1 : i32
-// CHECK: %[[X1:.*]], %{{.*}} = gpu.shuffle xor %[[S2]], %[[C1S]], %{{.*}} : f32
-// CHECK: %[[TOTAL:.*]] = arith.addf %[[S2]], %[[X1]] : f32
+// CHECK-NEXT: %[[TOTAL:.*]] = gpu.subgroup_reduce add %[[X]] cluster(size = 4) : (f32) -> f32
 // CHECK-NEXT: applegpu.store %[[TOTAL]], %{{.*}} : f32, !applegpu.ptr<f32, device>
 #blocked = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [4, 8], warpsPerCTA = [1, 4], order = [1, 0]}>
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
@@ -306,15 +351,13 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32,
 // CHECK-LABEL: gpu.func @row_max_then_sum
 // CHECK: applegpu.threadgroup_alloc 64 : !applegpu.ptr<i8, threadgroup>
 // CHECK: applegpu.load %{{.*}} : !applegpu.ptr<f32, threadgroup> -> f32
-// CHECK-COUNT-2: gpu.shuffle xor
-// CHECK: %[[MAX:.*]] = arith.maxnumf
+// CHECK-NEXT: %[[MAX:.*]] = gpu.subgroup_reduce maxnumf %{{.*}} cluster(size = 4) : (f32) -> f32
 // CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
 // CHECK-NEXT: arith.addf
 // CHECK: applegpu.store %{{.*}}, %{{.*}} : f32, !applegpu.ptr<f32, threadgroup>
 // CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
 // CHECK: applegpu.load %{{.*}} : !applegpu.ptr<f32, threadgroup> -> f32
-// CHECK-COUNT-2: gpu.shuffle xor
-// CHECK: %[[SUM:.*]] = arith.addf
+// CHECK-NEXT: %[[SUM:.*]] = gpu.subgroup_reduce add %{{.*}} cluster(size = 4) : (f32) -> f32
 // CHECK-NEXT: applegpu.store %[[MAX]], %{{.*}} : f32, !applegpu.ptr<f32, device>
 // CHECK-NEXT: applegpu.store %[[SUM]], %{{.*}} : f32, !applegpu.ptr<f32, device>
 #blocked = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [4, 8], warpsPerCTA = [1, 4], order = [1, 0]}>
@@ -346,18 +389,17 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32,
 // moves along the rows, so the SIMD-group bits swap places with lane bits 0
 // and 1: each thread writes its sum at lane + 32 * SIMD-group in a 32x4
 // tensor (512 bytes), reads position (lane & 3) * 32 + (lane & 28) +
-// SIMD-group, and the shuffles with offsets 2 and 1 add the row's four
-// parts. The row's sum is then in the thread whose lane bits 2 to 4 and
-// SIMD-group give the row, not in the result's layout (row = lane), so it
-// moves through threadgroup memory once more, after a barrier, since this
+// SIMD-group, and a gpu.subgroup_reduce over clusters of 4 lanes adds the
+// row's four parts. The row's sum is then in the thread whose lane bits 2 to
+// 4 and SIMD-group give the row, not in the result's layout (row = lane), so
+// it moves through threadgroup memory once more, after a barrier, since this
 // move writes where the first one read.
 // CHECK-LABEL: gpu.func @row_sum_back_to_lanes
 // CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 512 : !applegpu.ptr<i8, threadgroup>
 // CHECK: applegpu.store %{{.*}}, %{{.*}} : f32, !applegpu.ptr<f32, threadgroup>
 // CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
 // CHECK: applegpu.load %{{.*}} : !applegpu.ptr<f32, threadgroup> -> f32
-// CHECK-COUNT-2: gpu.shuffle xor
-// CHECK: %[[SUM:.*]] = arith.addf
+// CHECK-NEXT: %[[SUM:.*]] = gpu.subgroup_reduce add %{{.*}} cluster(size = 4) : (f32) -> f32
 // CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
 // CHECK-NEXT: %[[F32:.*]] = applegpu.ptr_cast %[[BUF]] : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, threadgroup>
 // CHECK: %[[WP:.*]] = applegpu.addptr %[[F32]], %{{.*}} : !applegpu.ptr<f32, threadgroup>, i32

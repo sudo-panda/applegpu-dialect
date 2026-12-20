@@ -15,6 +15,7 @@
 #include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Tools/LayoutUtils.h"
 #include "triton/Tools/LinearLayout.h"
+#include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
 
@@ -557,19 +558,86 @@ int numDimsMoved(ArrayRef<int32_t> basis) {
   return llvm::count_if(basis, [](int32_t x) { return x != 0; });
 }
 
+// The gpu.subgroup_reduce reduction that does what `combine` does, when the
+// region has one operand and is a single operation that gpu.subgroup_reduce
+// has, on the region's two arguments in either order. Flags such as fastmath
+// are dropped, which only gives up optimizations they allow.
+std::optional<gpu::AllReduceOperation> getSubgroupReduction(Region &combine) {
+  Block &block = combine.front();
+  if (block.getNumArguments() != 2 ||
+      !llvm::hasSingleElement(block.without_terminator()))
+    return std::nullopt;
+  Operation &op = block.front();
+  Operation *yield = block.getTerminator();
+  Value a = block.getArgument(0), b = block.getArgument(1);
+  if (op.getNumOperands() != 2 || op.getNumResults() != 1 ||
+      yield->getNumOperands() != 1 || yield->getOperand(0) != op.getResult(0) ||
+      !((op.getOperand(0) == a && op.getOperand(1) == b) ||
+        (op.getOperand(0) == b && op.getOperand(1) == a)))
+    return std::nullopt;
+  using Kind = gpu::AllReduceOperation;
+  return llvm::TypeSwitch<Operation *, std::optional<Kind>>(&op)
+      .Case<arith::AddFOp, arith::AddIOp>([](auto) { return Kind::ADD; })
+      .Case<arith::MulFOp, arith::MulIOp>([](auto) { return Kind::MUL; })
+      .Case([](arith::MinNumFOp) { return Kind::MINNUMF; })
+      .Case([](arith::MaxNumFOp) { return Kind::MAXNUMF; })
+      .Case([](arith::MinimumFOp) { return Kind::MINIMUMF; })
+      .Case([](arith::MaximumFOp) { return Kind::MAXIMUMF; })
+      .Case([](arith::MinSIOp) { return Kind::MINSI; })
+      .Case([](arith::MaxSIOp) { return Kind::MAXSI; })
+      .Case([](arith::MinUIOp) { return Kind::MINUI; })
+      .Case([](arith::MaxUIOp) { return Kind::MAXUI; })
+      .Case([](arith::AndIOp) { return Kind::AND; })
+      .Case([](arith::OrIOp) { return Kind::OR; })
+      .Case([](arith::XOrIOp) { return Kind::XOR; })
+      .Default([](Operation *) { return std::nullopt; });
+}
+
 // Combines each element, one value per operand, with those of the lanes that
-// differ from this one only along the axis in `layout`: through gpu.shuffle
-// xor, one lane bit at a time from the highest, as Triton's LLVM lowering
-// goes.
+// differ from this one only along the axis in `layout`. When the combine
+// region is one operation gpu.subgroup_reduce has (getSubgroupReduction),
+// each run of consecutive lane bits that move along the axis is one
+// gpu.subgroup_reduce, its cluster the lanes that differ in those bits, or no
+// cluster when they are all the SIMD-group's bits. The ops are not marked
+// uniform: nothing checks that every lane of the SIMD-group reaches the
+// tt.reduce. Otherwise the values go through gpu.shuffle xor, one lane bit
+// at a time from the highest, as Triton's LLVM lowering goes.
 void emitLaneReduce(OpBuilder &b, Location loc, Region &combine,
                     const LinearLayout &layout, unsigned axis,
                     int threadsPerWarp,
                     MutableArrayRef<SmallVector<Value>> elements) {
   StringAttr kLane = StringAttr::get(b.getContext(), "lane");
+  SmallVector<int> bits;
+  for (int bit = 0; bit < layout.getInDimSizeLog2(kLane); ++bit)
+    if (layout.getBasis(kLane, bit)[axis] != 0)
+      bits.push_back(bit);
+
+  if (std::optional<gpu::AllReduceOperation> reduction =
+          getSubgroupReduction(combine)) {
+    // Runs of consecutive bits, as (lowest bit, number of bits).
+    SmallVector<std::pair<int, int>> runs;
+    for (int bit : bits) {
+      if (!runs.empty() && runs.back().first + runs.back().second == bit)
+        ++runs.back().second;
+      else
+        runs.emplace_back(bit, 1);
+    }
+    for (SmallVector<Value> &acc : elements) {
+      for (auto [lowest, numBits] : runs) {
+        uint32_t size = 1u << numBits, stride = 1u << lowest;
+        std::optional<uint32_t> clusterSize;
+        if (size != static_cast<uint32_t>(threadsPerWarp))
+          clusterSize = size;
+        acc.front() = gpu::SubgroupReduceOp::create(
+            b, loc, acc.front(), *reduction, /* uniform= */ false, clusterSize,
+            stride);
+      }
+    }
+    return;
+  }
+
   for (SmallVector<Value> &acc : elements) {
-    for (int bit = layout.getInDimSizeLog2(kLane) - 1; bit >= 0; --bit) {
-      if (layout.getBasis(kLane, bit)[axis] == 0)
-        continue;
+    for (int bit : llvm::reverse(bits)) {
       SmallVector<Value> shuffled = llvm::map_to_vector(acc, [&](Value v) {
         return gpu::ShuffleOp::create(b, loc, v, 1 << bit, threadsPerWarp,
                                       gpu::ShuffleMode::XOR)
