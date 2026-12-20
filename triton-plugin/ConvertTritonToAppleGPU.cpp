@@ -3,6 +3,7 @@
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/Transforms/DialectConversion.h"
@@ -1454,12 +1455,20 @@ struct ConvertTritonToAppleGPUPass
     // arith and math on scalars stay; on tensors they must be converted.
     target.addDynamicallyLegalDialect<arith::ArithDialect, math::MathDialect>(
         [&](Operation *op) { return converter.isLegal(op); });
-    // The scf.if of masked accesses.
-    target.addDynamicallyLegalOp<scf::IfOp, scf::YieldOp>(
-        [&](Operation *op) { return converter.isLegal(op); });
     // The vectors of wide accesses.
     target.addLegalOp<vector::ExtractOp, vector::FromElementsOp>();
     RewritePatternSet patterns(ctx);
+    // An scf.for is converted by upstream's structural type conversion of scf
+    // ops, which applies the 1:N type conversion to the loop's iter_args, the
+    // arguments of its body and its results: in place of each tensor, the
+    // loop carries one iter_arg per element the thread holds, in the order
+    // of its registers, and its scf.yield yields them. Pointers carried
+    // become device pointers, and other scalars stay as they are; a loop
+    // without tensors or pointers is legal as it is, and only the ops in its
+    // body are converted. Its legality also keeps the scf.if of masked
+    // accesses, which the patterns below create with converted types.
+    scf::populateSCFStructuralTypeConversionsAndLegality(converter, patterns,
+                                                         target);
     patterns.add<FuncOpConversion>(converter, ctx, gpuModule, threadsPerProgram,
                                    threadgroupSizes);
     patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
