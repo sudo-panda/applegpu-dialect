@@ -439,3 +439,79 @@ module attributes {gpu.container_module} {
     }
   }
 }
+
+// -----
+
+// MSL reduces across the whole SIMD-group, 32 lanes, never in clusters.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @clustered_reduce(%a: f32) kernel {
+      // expected-error @+1 {{only reductions over the whole SIMD-group, without a cluster or with a cluster of size 32 and stride 1, are supported}}
+      %r = gpu.subgroup_reduce add %a cluster(size = 16) : (f32) -> f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @strided_reduce(%a: f32) kernel {
+      // expected-error @+1 {{only reductions over the whole SIMD-group, without a cluster or with a cluster of size 32 and stride 1, are supported}}
+      %r = gpu.subgroup_reduce add %a cluster(size = 32, stride = 2) : (f32) -> f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// simd_min skips NaN lanes, where minimumf gives NaN if any lane is NaN.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @minimumf_reduce(%a: f32) kernel {
+      // expected-error @+1 {{unsupported reduction kind 'minimumf'}}
+      %r = gpu.subgroup_reduce minimumf %a : (f32) -> f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// So does simd_max for maximumf.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @maximumf_reduce(%a: f32) kernel {
+      // expected-error @+1 {{unsupported reduction kind 'maximumf'}}
+      %r = gpu.subgroup_reduce maximumf %a : (f32) -> f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL reduces no bool, bfloat or long.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bfloat_reduce(%g: bf16) kernel {
+      // expected-error @+1 {{unsupported subgroup_reduce type 'bf16'}}
+      %r = gpu.subgroup_reduce add %g : (bf16) -> bf16
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @long_reduce(%l: i64) kernel {
+      // expected-error @+1 {{unsupported subgroup_reduce type 'i64'}}
+      %r = gpu.subgroup_reduce maxsi %l : (i64) -> i64
+      gpu.return
+    }
+  }
+}
