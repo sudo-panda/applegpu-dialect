@@ -10,6 +10,7 @@
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Analysis/Membar.h"
 #include "triton/Analysis/Utility.h"
+#include "triton/Conversion/TritonGPUToLLVM/AllocateSharedMemoryUtility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
@@ -54,6 +55,17 @@ public:
           types.append(numRegisters(tensor), element);
           return success();
         });
+    // A buffer in Triton's shared memory, which is MSL's threadgroup memory,
+    // becomes a pointer to its first element. Buffers in other memory, and
+    // of elements MSL cannot keep in threadgroup memory, have no conversion.
+    addConversion([](triton::gpu::MemDescType memDesc) -> Type {
+      Type element = memDesc.getElementType();
+      if (!isa<triton::gpu::SharedMemorySpaceAttr>(memDesc.getMemorySpace()) ||
+          !applegpu::PtrType::isValidPointee(element))
+        return {};
+      return applegpu::PtrType::get(memDesc.getContext(), element,
+                                    applegpu::AddressSpace::Threadgroup);
+    });
   }
 
   static int numRegisters(RankedTensorType tensor) {
@@ -197,6 +209,10 @@ struct FuncOpConversion : OpConversionPattern<triton::FuncOp> {
                   ConversionPatternRewriter &rewriter) const override {
     if (!op.isPublic() || op.getNumResults() != 0)
       return rewriter.notifyMatchFailure(op, "not a kernel");
+    // A kernel's buffers are in its own threadgroup memory, never passed in.
+    if (llvm::any_of(op.getArgumentTypes(),
+                     llvm::IsaPred<triton::gpu::MemDescType>))
+      return rewriter.notifyMatchFailure(op, "buffer argument");
     TypeConverter::SignatureConversion signature(op.getNumArguments());
     if (failed(getTypeConverter()->convertSignatureArgs(op.getArgumentTypes(),
                                                         signature)))
@@ -711,6 +727,18 @@ int numDimsMoved(ArrayRef<int32_t> basis) {
   return llvm::count_if(basis, [](int32_t x) { return x != 0; });
 }
 
+// The bits of input dimension `inDim` whose bases in `layout` are not zero.
+// The others repeat elements: input i holds the element that input
+// extractBits(i, bits) holds in the layout without them
+// (removeZeroBasesAlongDim).
+SmallVector<int> nonZeroBits(const LinearLayout &layout, StringAttr inDim) {
+  SmallVector<int> bits;
+  for (int i = 0; i < layout.getInDimSizeLog2(inDim); ++i)
+    if (numDimsMoved(layout.getBasis(inDim, i)) != 0)
+      bits.push_back(i);
+  return bits;
+}
+
 // The gpu.subgroup_reduce reduction that does what `combine` does, when the
 // region has one operand and is a single operation that gpu.subgroup_reduce
 // has, on the region's two arguments in either order. Flags such as fastmath
@@ -830,14 +858,8 @@ getRegisterPermutation(RankedTensorType srcType, RankedTensorType dstType) {
   // The register bits whose bases are not zero: minimalCvtLayout numbers the
   // registers by these bits alone. A conversion without a register
   // dimension leaves each register's number as it is.
-  auto distinctBits = [&](const LinearLayout &layout) {
-    SmallVector<int> bits;
-    for (int i = 0; i < layout.getInDimSizeLog2(kRegister); ++i)
-      if (numDimsMoved(layout.getBasis(kRegister, i)) != 0)
-        bits.push_back(i);
-    return bits;
-  };
-  SmallVector<int> srcBits = distinctBits(src), dstBits = distinctBits(dst);
+  SmallVector<int> srcBits = nonZeroBits(src, kRegister),
+                   dstBits = nonZeroBits(dst, kRegister);
   SmallVector<int> permutation;
   for (int reg = 0; reg < dst.getInDimSize(kRegister); ++reg) {
     int distinct = extractBits(reg, dstBits);
@@ -883,6 +905,21 @@ unsigned scratchSizeInBytes(Operation *op) {
   return triton::defaultAllocationAnalysisScratchSizeFn(op);
 }
 
+// A pointer to elements of `type` at `offset` bytes in the kernel's
+// threadgroup memory.
+Value emitBuffer(OpBuilder &b, Location loc, Value threadgroupMemory,
+                 int64_t offset, Type type) {
+  Value buffer = threadgroupMemory;
+  if (offset != 0)
+    buffer = applegpu::AddPtrOp::create(b, loc, buffer.getType(), buffer,
+                                        constantI32(b, loc, offset));
+  return applegpu::PtrCastOp::create(
+      b, loc,
+      applegpu::PtrType::get(b.getContext(), type,
+                             applegpu::AddressSpace::Threadgroup),
+      buffer);
+}
+
 // Moves `elements`, one value per operand for each register of `src`, to the
 // layout `dst` through an op's scratch buffer, at `offset` bytes in the
 // kernel's threadgroup memory. Each thread writes its elements, each at its
@@ -896,18 +933,9 @@ SmallVector<SmallVector<Value>> emitMoveThroughScratch(
     const LinearLayout &dst, ArrayRef<SmallVector<Value>> elements,
     int threadsPerWarp) {
   SmallVector<Value> buffers;
-  for (auto [type, operandOffset] : llvm::zip_equal(types, operandOffsets)) {
-    Value buffer = threadgroupMemory;
-    if (offset + operandOffset != 0)
-      buffer = applegpu::AddPtrOp::create(
-          b, loc, buffer.getType(), buffer,
-          constantI32(b, loc, offset + operandOffset));
-    buffers.push_back(applegpu::PtrCastOp::create(
-        b, loc,
-        applegpu::PtrType::get(b.getContext(), type,
-                               applegpu::AddressSpace::Threadgroup),
-        buffer));
-  }
+  for (auto [type, operandOffset] : llvm::zip_equal(types, operandOffsets))
+    buffers.push_back(
+        emitBuffer(b, loc, threadgroupMemory, offset + operandOffset, type));
   auto at = [&](Value buffer, Value position) -> Value {
     return applegpu::AddPtrOp::create(b, loc, buffer.getType(), buffer,
                                       position);
@@ -1139,6 +1167,144 @@ struct ConvertLayoutOpConversion
   const DenseMap<Operation *, int64_t> &scratchOffsets;
 };
 
+// Fails, with the reason, when emitLocalAccess cannot move the elements of a
+// tensor of type `tensor` to or from a buffer of type `memDesc`.
+LogicalResult checkLocalAccess(ConversionPatternRewriter &rewriter,
+                               Operation *op, triton::gpu::MemDescType memDesc,
+                               RankedTensorType tensor) {
+  if (!isa<triton::gpu::SharedMemorySpaceAttr>(memDesc.getMemorySpace()) ||
+      !isa<triton::gpu::SharedEncodingTrait>(memDesc.getEncoding()))
+    return rewriter.notifyMatchFailure(op, "buffer not in shared memory");
+  if (!applegpu::PtrType::isValidPointee(memDesc.getElementType()))
+    return rewriter.notifyMatchFailure(
+        op, "element cannot be kept in threadgroup memory");
+  if (!isa_and_nonnull<triton::gpu::DistributedEncodingTrait>(
+          tensor.getEncoding()))
+    return rewriter.notifyMatchFailure(op, "no distributed layout");
+  // Padding is not a LinearLayout, and a partitioned buffer is several
+  // buffers.
+  if (triton::gpu::isPaddedEncoding(memDesc.getEncoding()) ||
+      isa<triton::gpu::PartitionedSharedEncodingAttr>(memDesc.getEncoding()))
+    return rewriter.notifyMatchFailure(op, "padded or partitioned buffer");
+  // A view's elements start elsewhere in its buffer.
+  if (memDesc.getShape() != memDesc.getAllocShape())
+    return rewriter.notifyMatchFailure(op, "view of a buffer");
+  StringAttr kBlock = StringAttr::get(op->getContext(), "block");
+  if (triton::gpu::toLinearLayout(memDesc).getInDimSize(kBlock) != 1 ||
+      triton::gpu::toLinearLayout(tensor).getInDimSize(kBlock) != 1)
+    return rewriter.notifyMatchFailure(op, "more than one CTA");
+  return success();
+}
+
+// Stores `values`, the elements a thread holds of a tensor of type `tensor`,
+// one per register, to `buffer`, a pointer to the first element of a buffer
+// of type `memDesc`; with no values, loads them from it instead and returns
+// them. As in Triton's lowering, the tensor's layout, without the registers
+// that repeat an element (zero register bases), composed with the inverse of
+// the buffer's shared layout (invertAndComposeLocal) gives the offset of
+// each element in the buffer, swizzle included, from (register, lane,
+// warp); emitCoordinates emits it. A repeated element is stored once, and
+// loaded once for all the registers that hold it. Lanes and SIMD-groups
+// that hold the same element store the same value to the same place.
+SmallVector<Value> emitLocalAccess(OpBuilder &b, Location loc, Value buffer,
+                                   triton::gpu::MemDescType memDesc,
+                                   RankedTensorType tensor, ValueRange values,
+                                   int threadsPerWarp) {
+  MLIRContext *ctx = b.getContext();
+  StringAttr kRegister = StringAttr::get(ctx, "register");
+  StringAttr kLane = StringAttr::get(ctx, "lane");
+  StringAttr kWarp = StringAttr::get(ctx, "warp");
+  StringAttr kBlock = StringAttr::get(ctx, "block");
+  StringAttr kOffset = StringAttr::get(ctx, "offset");
+  LinearLayout layout = triton::gpu::toLinearLayout(tensor);
+  LinearLayout offsets =
+      triton::invertAndComposeLocal(triton::gpu::toLinearLayout(memDesc),
+                                    layout.removeZeroBasesAlongDim(kRegister),
+                                    {kBlock})
+          .sublayout({kRegister, kLane, kWarp}, {kOffset});
+  SmallVector<int> bits = nonZeroBits(layout, kRegister);
+  Type type = cast<applegpu::PtrType>(buffer.getType()).getPointee();
+
+  SmallVector<Value> loaded;
+  for (auto [i, offset] :
+       llvm::enumerate(emitCoordinates(b, loc, offsets, threadsPerWarp))) {
+    Value ptr = applegpu::AddPtrOp::create(b, loc, buffer.getType(), buffer,
+                                           offset.front());
+    if (values.empty())
+      loaded.push_back(applegpu::LoadOp::create(b, loc, type, ptr));
+    else
+      applegpu::StoreOp::create(b, loc, values[depositBits(i, bits)], ptr);
+  }
+  if (!values.empty())
+    return {};
+  return llvm::map_to_vector(
+      llvm::seq<unsigned>(layout.getInDimSize(kRegister)),
+      [&](unsigned reg) { return loaded[extractBits(reg, bits)]; });
+}
+
+// A ttg.local_alloc of a tensor: its buffer is where Triton's
+// ModuleAllocation places it in the kernel's threadgroup memory
+// (emitBuffer), and each thread stores the elements it holds there
+// (emitLocalAccess). ModuleMembarAnalysis puts a ttg.barrier between these
+// stores and the reads of the buffer. A local_alloc without a tensor, whose
+// buffer other ops write, has no conversion.
+struct LocalAllocOpConversion : OpConversionPattern<triton::gpu::LocalAllocOp> {
+  LocalAllocOpConversion(const TypeConverter &converter, MLIRContext *ctx,
+                         int threadsPerWarp,
+                         const DenseMap<Operation *, int64_t> &allocOffsets)
+      : OpConversionPattern(converter, ctx), threadsPerWarp(threadsPerWarp),
+        allocOffsets(allocOffsets) {}
+
+  LogicalResult
+  matchAndRewrite(triton::gpu::LocalAllocOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!op.getSrc())
+      return rewriter.notifyMatchFailure(op, "no tensor to store");
+    triton::gpu::MemDescType memDesc = op.getType();
+    auto tensor = cast<RankedTensorType>(op.getSrc().getType());
+    if (failed(checkLocalAccess(rewriter, op, memDesc, tensor)))
+      return failure();
+    Value threadgroupMemory = findThreadgroupMemory(op);
+    auto offset = allocOffsets.find(op);
+    if (!threadgroupMemory || offset == allocOffsets.end())
+      return rewriter.notifyMatchFailure(op, "no threadgroup memory");
+    Location loc = op.getLoc();
+    Value buffer = emitBuffer(rewriter, loc, threadgroupMemory, offset->second,
+                              memDesc.getElementType());
+    emitLocalAccess(rewriter, loc, buffer, memDesc, tensor, adaptor.getSrc(),
+                    threadsPerWarp);
+    rewriter.replaceOp(op, buffer);
+    return success();
+  }
+
+  int threadsPerWarp;
+  const DenseMap<Operation *, int64_t> &allocOffsets;
+};
+
+// A ttg.local_load: each thread loads the elements it holds in the result's
+// layout from the buffer (emitLocalAccess).
+struct LocalLoadOpConversion : OpConversionPattern<triton::gpu::LocalLoadOp> {
+  LocalLoadOpConversion(const TypeConverter &converter, MLIRContext *ctx,
+                        int threadsPerWarp)
+      : OpConversionPattern(converter, ctx), threadsPerWarp(threadsPerWarp) {}
+
+  LogicalResult
+  matchAndRewrite(triton::gpu::LocalLoadOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    triton::gpu::MemDescType memDesc = op.getSrc().getType();
+    RankedTensorType tensor = op.getType();
+    if (failed(checkLocalAccess(rewriter, op, memDesc, tensor)))
+      return failure();
+    SmallVector<Value> elements =
+        emitLocalAccess(rewriter, op.getLoc(), adaptor.getSrc().front(),
+                        memDesc, tensor, /* values= */ {}, threadsPerWarp);
+    rewriter.replaceOpWithMultiple(op, {elements});
+    return success();
+  }
+
+  int threadsPerWarp;
+};
+
 // A tt.dot whose result has a #ttg.blocked layout: the dot
 // apple-accelerate-matmul leaves when simdgroup_matrix does not fit, which
 // Triton lowers with FMA (parametricConvertFMADot). Its operands then have
@@ -1235,14 +1401,19 @@ struct ConvertTritonToAppleGPUPass
     });
 
     // Triton's ModuleAllocation places the threadgroup memory each op uses
-    // while it runs (its scratch buffer) in one buffer per kernel, and
-    // ModuleMembarAnalysis inserts a ttg.barrier where an op would write or
-    // read threadgroup memory before other threads are done with it. Both
-    // work on tt.func, so they run before the conversion too.
+    // while it runs (its scratch buffer), and the buffer of each
+    // ttg.local_alloc, in one buffer per kernel, and ModuleMembarAnalysis
+    // inserts a ttg.barrier where an op would write or read threadgroup
+    // memory before other threads are done with it. Both work on tt.func,
+    // so they run before the conversion too. In between, as in Triton's
+    // AllocateSharedMemory pass, each buffer's offset is attached to its op:
+    // a ttg.local_alloc of a tensor reports its write only once it has one.
     ModuleAllocation allocation(module, scratchSizeInBytes);
+    triton::gpu::attachAllocationSizeAndOffsetAttr(module, allocation);
     ModuleMembarAnalysis membar(allocation);
     membar.run();
-    DenseMap<Operation *, int64_t> threadgroupSizes, scratchOffsets;
+    DenseMap<Operation *, int64_t> threadgroupSizes, scratchOffsets,
+        allocOffsets;
     for (auto func : module.getOps<triton::FuncOp>()) {
       Allocation *funcAllocation = allocation.getFuncData(func);
       threadgroupSizes[func] = funcAllocation->getSharedMemorySize();
@@ -1250,6 +1421,13 @@ struct ConvertTritonToAppleGPUPass
         Allocation::BufferId id = funcAllocation->getBufferId(op);
         if (id != Allocation::InvalidBufferId)
           scratchOffsets[op] = funcAllocation->getOffset(id);
+        // A partitioned buffer is several, which the conversion rejects.
+        if (auto alloc = dyn_cast<triton::gpu::LocalAllocOp>(op)) {
+          SmallVector<Allocation::BufferId> ids =
+              funcAllocation->getBufferIds(alloc.getResult());
+          if (ids.size() == 1)
+            allocOffsets[op] = funcAllocation->getOffset(ids.front());
+        }
       });
     }
 
@@ -1285,6 +1463,9 @@ struct ConvertTritonToAppleGPUPass
     patterns.add<MakeRangeOpConversion>(converter, ctx, threadsPerWarp);
     patterns.add<ReduceOpConversion, ConvertLayoutOpConversion>(
         converter, ctx, threadsPerWarp, scratchOffsets);
+    patterns.add<LocalAllocOpConversion>(converter, ctx, threadsPerWarp,
+                                         allocOffsets);
+    patterns.add<LocalLoadOpConversion>(converter, ctx, threadsPerWarp);
     if (failed(applyFullConversion(module, target, std::move(patterns))))
       return signalPassFailure();
   }

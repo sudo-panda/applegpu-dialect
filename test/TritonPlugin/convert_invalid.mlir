@@ -154,3 +154,75 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
     tt.return
   }
 }
+
+// -----
+
+// A local_alloc without a tensor makes a buffer that other ops write
+// (ttg.local_store), which have no conversion.
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @alloc_without_tensor() {
+    // expected-error @+1 {{failed to legalize operation 'ttg.local_alloc'}}
+    %m = ttg.local_alloc : () -> !ttg.memdesc<64xf32, #shared, #smem, mutable>
+    tt.return
+  }
+}
+
+// -----
+
+// MSL cannot keep f64 in threadgroup memory.
+#blocked = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @f64_buffer(%x: tensor<64xf64, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'ttg.local_alloc'}}
+    %m = ttg.local_alloc %x : (tensor<64xf64, #blocked>) -> !ttg.memdesc<64xf64, #shared, #smem>
+    %y = ttg.local_load %m : !ttg.memdesc<64xf64, #shared, #smem> -> tensor<64xf64, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// A padded shared layout's offsets are not a LinearLayout.
+#blocked = #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [16, 2], warpsPerCTA = [1, 1], order = [1, 0]}>
+#padded = #ttg.padded_shared<[32:+4] {order = [1, 0], shape = [16, 16]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @padded_buffer(%x: tensor<16x16xf16, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'ttg.local_alloc'}}
+    %m = ttg.local_alloc %x : (tensor<16x16xf16, #blocked>) -> !ttg.memdesc<16x16xf16, #padded, #smem>
+    %y = ttg.local_load %m : !ttg.memdesc<16x16xf16, #padded, #smem> -> tensor<16x16xf16, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// A buffer split across two CTAs.
+#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [1, 32], warpsPerCTA = [1, 1], order = [1, 0], CGALayout = [[1, 0]]}>
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0], CGALayout = [[1, 0]]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 2 : i32} {
+  tt.func public @two_ctas(%x: tensor<2x32xf32, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'ttg.local_alloc'}}
+    %m = ttg.local_alloc %x : (tensor<2x32xf32, #blocked>) -> !ttg.memdesc<2x32xf32, #shared, #smem>
+    %y = ttg.local_load %m : !ttg.memdesc<2x32xf32, #shared, #smem> -> tensor<2x32xf32, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// A kernel's buffers are in its own threadgroup memory: a buffer is never
+// an argument.
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  // expected-error @+1 {{failed to legalize operation 'tt.func'}}
+  tt.func public @buffer_argument(%m: !ttg.memdesc<64xf32, #shared, #smem>) {
+    tt.return
+  }
+}
