@@ -86,9 +86,19 @@ private:
 
   // Maps an MLIR type to the matching MSL type. Signless integers are MSL's
   // unsigned types, whose arithmetic wraps as arith's does; MSL leaves signed
-  // overflow undefined. A pointer is a pointer in its address space, and a
-  // 1-D vector of 2 to 4 scalars MSL's vector type, such as float4.
+  // overflow undefined. A pointer is a pointer in its address space, a 1-D
+  // vector of 2 to 4 scalars MSL's vector type, such as float4, and a
+  // SIMD-group matrix MSL's simdgroup_matrix, whose template takes the
+  // columns before the rows.
   FailureOr<std::string> mslType(Type t) {
+    if (auto matrix = dyn_cast<applegpu::SimdgroupMatrixType>(t)) {
+      FailureOr<std::string> element = mslType(matrix.getElementType());
+      if (failed(element))
+        return failure();
+      return "simdgroup_matrix<" + *element + ", " +
+             std::to_string(matrix.getCols()) + ", " +
+             std::to_string(matrix.getRows()) + ">";
+    }
     if (auto vec = dyn_cast<VectorType>(t)) {
       int64_t size = vec.getRank() == 1 ? vec.getDimSize(0) : 0;
       if (vec.isScalable() || size < 2 || size > 4)
@@ -863,6 +873,64 @@ private:
     return success();
   }
 
+  // Declares the SIMD-group matrix `result` without a value, for the MSL
+  // functions that fill a matrix through a reference, and returns its name.
+  // Every simdgroup_matrix type has an MSL type.
+  std::string declareMatrix(Value result) {
+    std::string name = newName(result);
+    os << *mslType(result.getType()) << " " << name << ";\n";
+    return name;
+  }
+
+  // applegpu.simdgroup_load and applegpu.simdgroup_store as MSL's functions
+  // of the same name. MSL has both for device and threadgroup pointers, and
+  // takes the matrix's origin in memory, 0 here, before the transpose flag.
+  LogicalResult emitSimdgroupLoad(applegpu::SimdgroupLoadOp op) {
+    std::string result = declareMatrix(op.getResult());
+    os << "simdgroup_load(" << result << ", " << names[op.getPtr()] << ", "
+       << names[op.getStride()] << (op.getTranspose() ? ", 0, true" : "")
+       << ");\n";
+    return success();
+  }
+
+  LogicalResult emitSimdgroupStore(applegpu::SimdgroupStoreOp op) {
+    os << "simdgroup_store(" << names[op.getValue()] << ", "
+       << names[op.getPtr()] << ", " << names[op.getStride()]
+       << (op.getTranspose() ? ", 0, true" : "") << ");\n";
+    return success();
+  }
+
+  // applegpu.simdgroup_multiply_accumulate as MSL's function of the same
+  // name, which takes any float element types.
+  LogicalResult
+  emitMultiplyAccumulate(applegpu::SimdgroupMultiplyAccumulateOp op) {
+    std::string result = declareMatrix(op.getResult());
+    os << "simdgroup_multiply_accumulate(" << result << ", " << names[op.getA()]
+       << ", " << names[op.getB()] << ", " << names[op.getC()] << ");\n";
+    return success();
+  }
+
+  // MSL's thread_elements() is a 64-element vector whose elements 0 and 1
+  // are the thread's two (test/Integration/simdgroup_matrix_run.mlir), so
+  // applegpu.thread_elements and applegpu.from_thread_elements copy those.
+  LogicalResult emitThreadElements(applegpu::ThreadElementsOp op) {
+    if (failed(emitDeclaration(op)))
+      return failure();
+    std::string matrix = names[op.getMatrix()];
+    os << *mslType(op.getType()) << "(" << matrix << ".thread_elements()[0], "
+       << matrix << ".thread_elements()[1]);\n";
+    return success();
+  }
+
+  LogicalResult emitFromThreadElements(applegpu::FromThreadElementsOp op) {
+    std::string elements = names[op.getElements()];
+    std::string result = declareMatrix(op.getResult());
+    for (int i = 0; i < 2; ++i)
+      os << result << ".thread_elements()[" << i << "] = " << elements << "["
+         << i << "];\n";
+    return success();
+  }
+
   // A cast between index, i32 and i64, or from i1 with arith.extui. MSL's
   // conversion to a wider unsigned type extends a signed value's sign
   // (arith.index_cast, arith.extsi) and an unsigned value's zeros
@@ -986,6 +1054,20 @@ private:
           os << "reinterpret_cast<" << *mslType(op.getType()) << ">("
              << names[op.getPtr()] << ");\n";
           return success();
+        })
+        .Case(
+            [&](applegpu::SimdgroupLoadOp op) { return emitSimdgroupLoad(op); })
+        .Case([&](applegpu::SimdgroupStoreOp op) {
+          return emitSimdgroupStore(op);
+        })
+        .Case([&](applegpu::SimdgroupMultiplyAccumulateOp op) {
+          return emitMultiplyAccumulate(op);
+        })
+        .Case([&](applegpu::ThreadElementsOp op) {
+          return emitThreadElements(op);
+        })
+        .Case([&](applegpu::FromThreadElementsOp op) {
+          return emitFromThreadElements(op);
         })
         .Case([&](vector::ExtractOp op) -> LogicalResult {
           if (op.getSourceVectorType().getRank() != 1 ||

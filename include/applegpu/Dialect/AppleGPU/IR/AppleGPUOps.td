@@ -291,9 +291,10 @@ def AppleGPU_ThreadElementsOp : AppleGPU_Op<"thread_elements", [Pure]> {
   let summary = "This thread's two elements of an 8x8 matrix";
   let description = [{
     The 2 elements of the SIMD-group's matrix `matrix` that this thread
-    holds: MSL's `matrix.thread_elements()`. Which positions they are is
-    the measured fragment layout (the Triton plugin's
-    `#apple_tt.simdgroup_mma`): element 0 and 1 are adjacent in one row.
+    holds: elements 0 and 1 of MSL's `matrix.thread_elements()`, a
+    64-element vector. Which positions they are is the measured fragment
+    layout (the Triton plugin's `#apple_tt.simdgroup_mma`): element 0 and 1
+    are adjacent in one row.
 
     ```mlir
     %v = applegpu.thread_elements %m
@@ -314,8 +315,8 @@ def AppleGPU_FromThreadElementsOp : AppleGPU_Op<"from_thread_elements",
   let summary = "Builds an 8x8 matrix from each thread's two elements";
   let description = [{
     The SIMD-group's matrix in which this thread holds `elements`, at the
-    positions of the measured fragment layout: MSL's
-    `matrix.thread_elements() = elements` on a new matrix. Values computed
+    positions of the measured fragment layout: elements 0 and 1 of MSL's
+    `thread_elements()` on a new matrix, set to `elements`. Values computed
     in registers reach a `simdgroup_multiply_accumulate` this way, without
     going through memory.
 
