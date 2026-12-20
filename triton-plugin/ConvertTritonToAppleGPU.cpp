@@ -386,16 +386,36 @@ struct ConstantOpConversion : OpConversionPattern<arith::ConstantOp> {
   }
 };
 
+// Whether each thread holds the source elements of the result elements it
+// holds, for an op whose result element at coordinates c is the element of
+// its source at project(c), in layouts `src` and `result`. `project` removes
+// or zeroes dimensions, so it is linear, and the thread holds them when
+// `project` maps each basis of `result` along the inputs other than
+// registers (lane, warp and block) to `src`'s.
+[[maybe_unused]] bool holdsSourceElements(
+    const LinearLayout &src, const LinearLayout &result,
+    function_ref<SmallVector<int32_t>(ArrayRef<int32_t>)> project) {
+  for (StringAttr inDim : result.getInDimNames()) {
+    if (inDim.getValue() == "register")
+      continue;
+    int numBits = result.getInDimSizeLog2(inDim);
+    if (!src.hasInDim(inDim) || src.getInDimSizeLog2(inDim) != numBits)
+      return false;
+    for (int i = 0; i < numBits; ++i)
+      if (!llvm::equal(project(result.getBasis(inDim, i)),
+                       src.getBasis(inDim, i)))
+        return false;
+  }
+  return true;
+}
+
 // Replaces `op`, whose result element at coordinates c is the element of its
 // source at project(c), with elements each thread already holds: each
 // register of the result's layout takes the first register of the source's
 // whose part (registerParts) is its own part projected, its values in
-// `srcValues`. `project` removes or zeroes dimensions, so it is linear, and
-// the thread holds that element when `project` maps each basis of the
-// result's layout along the other inputs (lane, warp and block) to the
-// source's. Triton's verifiers require this of tt.expand_dims and
-// tt.broadcast; it is checked here all the same. Fails when a basis is not
-// mapped so, or when a projected part has no source register.
+// `srcValues`. Triton's verifiers of tt.expand_dims and tt.broadcast require
+// that the thread holds that element (holdsSourceElements), so it is only
+// asserted. Fails when a projected part has no source register.
 LogicalResult replaceWithSourceRegisters(
     Operation *op, RankedTensorType srcType, ValueRange srcValues,
     function_ref<SmallVector<int32_t>(ArrayRef<int32_t>)> project,
@@ -406,22 +426,11 @@ LogicalResult replaceWithSourceRegisters(
       !isa_and_nonnull<triton::gpu::DistributedEncodingTrait>(
           resultType.getEncoding()))
     return rewriter.notifyMatchFailure(op, "no distributed layout");
-  StringAttr kRegister = StringAttr::get(op->getContext(), "register");
-  LinearLayout src = triton::gpu::toLinearLayout(srcType);
   LinearLayout result = triton::gpu::toLinearLayout(resultType);
-  if (src.getNumInDims() != result.getNumInDims())
-    return rewriter.notifyMatchFailure(op, "layouts differ in their inputs");
-  for (StringAttr inDim : result.getInDimNames()) {
-    if (inDim == kRegister)
-      continue;
-    int numBits = result.getInDimSizeLog2(inDim);
-    if (!src.hasInDim(inDim) || src.getInDimSizeLog2(inDim) != numBits)
-      return rewriter.notifyMatchFailure(op, "layouts differ in their inputs");
-    for (int i = 0; i < numBits; ++i)
-      if (!llvm::equal(project(result.getBasis(inDim, i)),
-                       src.getBasis(inDim, i)))
-        return rewriter.notifyMatchFailure(op, "element in another thread");
-  }
+  assert(holdsSourceElements(triton::gpu::toLinearLayout(srcType), result,
+                             project) &&
+         "Triton's verifiers require each thread to hold the source elements "
+         "of its result elements");
 
   std::map<SmallVector<int32_t>, int> srcRegisters = registersByPart(srcType);
   SmallVector<Value> elements;
