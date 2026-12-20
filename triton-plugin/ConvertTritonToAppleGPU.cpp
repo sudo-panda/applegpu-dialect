@@ -17,6 +17,8 @@
 #include "triton/Tools/LinearLayout.h"
 #include "llvm/ADT/TypeSwitch.h"
 
+#include <map>
+
 using namespace mlir;
 
 namespace mlir::apple_tt {
@@ -109,15 +111,29 @@ Value emitInputPart(OpBuilder &b, Location loc, const LinearLayout &layout,
   return part;
 }
 
+// The part of each element's coordinates in `layout` that its register gives,
+// whichever thread holds it: parts[register][dimension], the XOR of the bases
+// of the register number's set bits.
+SmallVector<SmallVector<int32_t>> registerParts(MLIRContext *ctx,
+                                                const LinearLayout &layout) {
+  StringAttr kRegister = StringAttr::get(ctx, "register");
+  LinearLayout registers =
+      layout.sublayout({kRegister}, llvm::to_vector(layout.getOutDimNames()));
+  SmallVector<SmallVector<int32_t>> parts;
+  for (int r = 0; r < registers.getInDimSize(kRegister); ++r)
+    parts.push_back(llvm::to_vector(
+        llvm::make_second_range(registers.apply({{kRegister, r}}))));
+  return parts;
+}
+
 // The coordinates of every element this thread holds in `layout`:
 // coordinates[register][dimension], as i32. A LinearLayout is XOR-linear,
-// so each coordinate is a constant per register XOR the part the thread's
-// lane and warp give, which is computed once from gpu.thread_id.
+// so each coordinate is the register's part (registerParts) XOR the part the
+// thread's lane and warp give, which is computed once from gpu.thread_id.
 SmallVector<SmallVector<Value>> emitCoordinates(OpBuilder &b, Location loc,
                                                 const LinearLayout &layout,
                                                 int threadsPerWarp) {
   MLIRContext *ctx = b.getContext();
-  StringAttr kRegister = StringAttr::get(ctx, "register");
   StringAttr kLane = StringAttr::get(ctx, "lane");
   StringAttr kWarp = StringAttr::get(ctx, "warp");
 
@@ -140,20 +156,15 @@ SmallVector<SmallVector<Value>> emitCoordinates(OpBuilder &b, Location loc,
     threadParts.push_back(part ? part : constantI32(b, loc, 0));
   }
 
-  int numRegisters = layout.getInDimSize(kRegister);
-  SmallVector<SmallVector<Value>> coordinates(numRegisters);
-  for (int r = 0; r < numRegisters; ++r) {
-    for (auto [d, dim] : llvm::enumerate(dims)) {
-      int32_t constant = 0;
-      for (int bit = 0; (1 << bit) < numRegisters; ++bit)
-        if (r & (1 << bit))
-          constant ^= layout.getBasis(kRegister, bit, dim);
-      coordinates[r].push_back(
-          constant == 0 ? threadParts[d]
-                        : arith::XOrIOp::create(b, loc, threadParts[d],
+  SmallVector<SmallVector<Value>> coordinates;
+  for (ArrayRef<int32_t> part : registerParts(ctx, layout)) {
+    SmallVector<Value> &element = coordinates.emplace_back();
+    for (auto [threadPart, constant] : llvm::zip_equal(threadParts, part))
+      element.push_back(
+          constant == 0 ? threadPart
+                        : arith::XOrIOp::create(b, loc, threadPart,
                                                 constantI32(b, loc, constant))
                               .getResult());
-    }
   }
   return coordinates;
 }
@@ -995,6 +1006,88 @@ struct ConvertLayoutOpConversion
   const DenseMap<Operation *, int64_t> &scratchOffsets;
 };
 
+// A tt.dot whose result has a #ttg.blocked layout: the dot
+// apple-accelerate-matmul leaves when simdgroup_matrix does not fit, which
+// Triton lowers with FMA (parametricConvertFMADot). Its operands then have
+// that layout's #ttg.dot_op layouts, in which lanes and SIMD-groups move
+// along M in a and along N in b as they do in the result, and each thread
+// holds all of K in registers. So each a[m][k] and b[k][n] a result element
+// needs is in the thread's own registers: the first whose registerParts are
+// the result register's, with k in place of n (a) or of m (b). Each result
+// element is its accumulator element followed by
+// c = math.fma(a[m][k], b[k][n], c) for k from 0 up, in the order Triton's
+// FMA lowering adds the products.
+//
+// a, b and c must have one float type, f32 or f16. The input precision is
+// ignored, as Triton's FMA lowering ignores it: it only allows rounding f32
+// operands (to tf32 or bf16), which FMA does not do. A nonzero
+// maxNumImpreciseAcc, which only fp8 dots use, has no conversion.
+struct DotOpConversion : OpConversionPattern<triton::DotOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::DotOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    RankedTensorType aType = op.getA().getType(), bType = op.getB().getType(),
+                     resultType = op.getType();
+    // Triton's verifier gives operands with layouts the #ttg.dot_op layouts
+    // of the result's.
+    if (!isa_and_nonnull<triton::gpu::BlockedEncodingAttr>(
+            resultType.getEncoding()) ||
+        !aType.getEncoding())
+      return rewriter.notifyMatchFailure(op, "not a dot in a blocked layout");
+    Type element = resultType.getElementType();
+    if (!element.isF32() && !element.isF16())
+      return rewriter.notifyMatchFailure(op, "result is not f32 or f16");
+    if (aType.getElementType() != element || bType.getElementType() != element)
+      return rewriter.notifyMatchFailure(op,
+                                         "operand type is not the result's");
+    if (op.getMaxNumImpreciseAcc() != 0)
+      return rewriter.notifyMatchFailure(op, "maxNumImpreciseAcc is not 0");
+
+    // The first register of each operand with each register part.
+    MLIRContext *ctx = op.getContext();
+    auto registersByPart = [&](RankedTensorType type) {
+      std::map<SmallVector<int32_t>, int> registers;
+      for (auto [reg, part] : llvm::enumerate(
+               registerParts(ctx, triton::gpu::toLinearLayout(type))))
+        registers.try_emplace(part, reg);
+      return registers;
+    };
+    std::map<SmallVector<int32_t>, int> aRegisters = registersByPart(aType),
+                                        bRegisters = registersByPart(bType);
+
+    // The registers of a and b each result element multiplies, k from 0 up.
+    unsigned rank = resultType.getRank();
+    int64_t numK = aType.getShape().back();
+    SmallVector<SmallVector<std::pair<int, int>>> products;
+    for (SmallVector<int32_t> &part :
+         registerParts(ctx, triton::gpu::toLinearLayout(resultType))) {
+      SmallVector<std::pair<int, int>> &terms = products.emplace_back();
+      for (int32_t k = 0; k < numK; ++k) {
+        SmallVector<int32_t> aPart = part, bPart = part;
+        aPart[rank - 1] = k;
+        bPart[rank - 2] = k;
+        auto a = aRegisters.find(aPart), b = bRegisters.find(bPart);
+        if (a == aRegisters.end() || b == bRegisters.end())
+          return rewriter.notifyMatchFailure(op, "operand in another thread");
+        terms.emplace_back(a->second, b->second);
+      }
+    }
+
+    ValueRange as = adaptor.getA(), bs = adaptor.getB(), cs = adaptor.getC();
+    SmallVector<Value> results;
+    for (auto [c, terms] : llvm::zip_equal(cs, products)) {
+      Value sum = c;
+      for (auto [a, b] : terms)
+        sum = math::FmaOp::create(rewriter, op.getLoc(), as[a], bs[b], sum);
+      results.push_back(sum);
+    }
+    rewriter.replaceOpWithMultiple(op, {results});
+    return success();
+  }
+};
+
 struct ConvertTritonToAppleGPUPass
     : impl::ConvertTritonToAppleGPUBase<ConvertTritonToAppleGPUPass> {
   void runOnOperation() override {
@@ -1061,7 +1154,8 @@ struct ConvertTritonToAppleGPUPass
     patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
     patterns.add<SplatOpConversion, AddPtrOpConversion>(converter, ctx);
     patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx, widths);
-    patterns.add<ElementwiseOpConversion, BarrierOpConversion>(converter, ctx);
+    patterns.add<ElementwiseOpConversion, BarrierOpConversion, DotOpConversion>(
+        converter, ctx);
     patterns.add<MakeRangeOpConversion>(converter, ctx, threadsPerWarp);
     patterns.add<ReduceOpConversion, ConvertLayoutOpConversion>(
         converter, ctx, threadsPerWarp, scratchOffsets);
