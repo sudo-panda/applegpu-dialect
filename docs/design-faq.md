@@ -162,11 +162,11 @@ CMake builds it with the same toolchain as the rest of the project, with no Swif
 **Why put LLVM and Triton in `deps/` inside the repository instead of using submodules?**
 Neither is needed by every clone: tier 1 tests and CI do not need Triton, and LLVM can be Triton's prebuilt download or an existing build. A submodule pins the source but not the build, which is the slow part. `utils/setup.sh` and `utils/pins.txt` pin both and set them up in one command.
 
-**Why pin Triton 3.9 rather than 3.8?**
-vLLM's kernels compile with 3.9, and the only API difference that matters (`tl.advance`) is unused by vLLM. 3.9 also has the plugin interfaces for out-of-tree layouts.
+**Why pin the Triton release in `TRITON_TAG` rather than the one before it?**
+vLLM's kernels compile with the pinned release, and the only API difference that matters from the release before it (`tl.advance`) is unused by vLLM. The pinned release also has the plugin interfaces for out-of-tree layouts.
 
-**Why Python 3.13?**
-vllm-metal supports only Python 3.12 and 3.13.
+**Why the Python version in `PYTHON_VERSION`?**
+vllm-metal supports only certain Python versions, and `PYTHON_VERSION` is one of them. Both pins are in `utils/pins.txt`.
 
 **Why are barriers, shuffles and SIMD-group reductions upstream `gpu` ops, not `applegpu` ones?**
 Upstream has them (`gpu.barrier`, `gpu.shuffle`, `gpu.subgroup_reduce`), other frontends already produce them, and NVIDIA's and AMD's MLIR paths use them, lowering each to their own target dialect and keeping only vendor-only ops (`nvgpu`, `amdgpu`) to themselves. Our emitter plays the part of their lowerings. The cost is that upstream's ops are broader than MSL (shuffle widths, clustered reductions, barrier scopes): upstream passes expand what can be expanded, and the emitter reports the rest with `emitError`, later than a stricter verifier would.
