@@ -1,0 +1,28 @@
+//===- Hardware.h - Hardware facts of Apple GPU families --------*- C++ -*-===//
+//
+// This file is licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The hardware facts that passes and emitters depend on, in one place, keyed
+// by Apple GPU family where families differ, so that no pass or emitter keeps
+// a copy of its own. The facts here so far are the same on every family Metal
+// supports, so each is one constant.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef APPLEGPU_HARDWARE_H
+#define APPLEGPU_HARDWARE_H
+
+namespace mlir::applegpu {
+
+/// The threads in a SIMD-group, the lanes that gpu.shuffle and
+/// gpu.subgroup_reduce work across: 32 on every Apple GPU family Metal
+/// supports.
+constexpr unsigned simdgroupWidth = 32;
+
+} // namespace mlir::applegpu
+
+#endif // APPLEGPU_HARDWARE_H
