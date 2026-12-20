@@ -113,6 +113,9 @@ Triton's allocation (`ModuleAllocation`) gives buffers whose lifetimes do not ov
 **Why are elements in threadgroup memory not swizzled?**
 Triton's NVIDIA lowering swizzles the shared memory of each layout conversion against NVIDIA's bank conflicts, and may split a conversion into several passes to use less of it. Our lowering keeps each element at its position in the tensor, flattened: the writes and the reads find it by the same function of the position, and the size is the tensor's element count. A reduction across SIMD-groups keeps there only one partial result for each element of the result and each SIMD-group along the axis. Swizzling is added if measurements show bank conflicts.
 
+**Why do layout conversions within a SIMD-group go through threadgroup memory?**
+Triton's NVIDIA lowering moves elements between the lanes of one warp with shuffles when a few rounds of them suffice (`cvtNeedsWarpShuffle`), and through shared memory otherwise. Ours sends every conversion that moves elements between threads through threadgroup memory: one path, which every such conversion exercises. Our scratch-size function therefore gives conversions within a SIMD-group threadgroup memory, where Triton's gives none. Only a conversion in which each thread keeps its elements takes no code, as in Triton. Shuffles are added if measurements show that conversions within a SIMD-group cost time.
+
 **Why one lowering pass instead of several stages?**
 Intel's Triton backend removed its staged lowering once the single-step path matched its performance. Stages can be added later if they pay off.
 

@@ -76,6 +76,20 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32}
 
 // -----
 
+// A layout conversion that moves elements between threads, which go through
+// threadgroup memory, where MSL cannot keep i1.
+#s = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+#d = #ttg.blocked<{sizePerThread = [4], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @convert_i1_across_threads(%x: tensor<128xi1, #s>) {
+    // expected-error @+1 {{failed to legalize operation 'ttg.convert_layout'}}
+    %y = ttg.convert_layout %x : tensor<128xi1, #s> -> tensor<128xi1, #d>
+    tt.return
+  }
+}
+
+// -----
+
 // A reduction on a tensor without a layout (TTIR): Triton's analyses that
 // run before the conversion leave it alone, and the conversion fails at the
 // first op on such a tensor, here the kernel's argument.

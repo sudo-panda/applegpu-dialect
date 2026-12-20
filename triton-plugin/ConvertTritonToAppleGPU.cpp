@@ -553,6 +553,15 @@ unsigned depositBits(unsigned value, ArrayRef<int> bits) {
   return reg;
 }
 
+// The bits `bits` of `reg`, in order: the inverse of depositBits.
+unsigned extractBits(unsigned reg, ArrayRef<int> bits) {
+  unsigned value = 0;
+  for (auto [i, bit] : llvm::enumerate(bits))
+    if (reg & (1u << bit))
+      value |= 1u << i;
+  return value;
+}
+
 // The number of dimensions a basis moves along.
 int numDimsMoved(ArrayRef<int32_t> basis) {
   return llvm::count_if(basis, [](int32_t x) { return x != 0; });
@@ -656,12 +665,52 @@ unsigned numScratchElements(const LinearLayout &src, const LinearLayout &dst,
   return src.getTotalOutDimSize();
 }
 
+// For a ttg.convert_layout between two layouts in which each thread holds
+// the same elements, the register of `srcType`'s layout that holds the
+// element of each register of `dstType`'s, or std::nullopt when elements
+// move between threads. Each thread holds the same elements when Triton's
+// minimalCvtLayout of the two layouts, without their broadcast registers,
+// involves registers only.
+std::optional<SmallVector<int>>
+getRegisterPermutation(RankedTensorType srcType, RankedTensorType dstType) {
+  StringAttr kRegister = StringAttr::get(srcType.getContext(), "register");
+  LinearLayout src = triton::gpu::toLinearLayout(srcType);
+  LinearLayout dst = triton::gpu::toLinearLayout(dstType);
+  LinearLayout conversion =
+      minimalCvtLayout(src.removeZeroBasesAlongDim(kRegister),
+                       dst.removeZeroBasesAlongDim(kRegister));
+  SmallVector<StringAttr> dims = llvm::to_vector(conversion.getInDimNames());
+  if (!dims.empty() && dims != ArrayRef<StringAttr>{kRegister})
+    return std::nullopt;
+
+  // The register bits whose bases are not zero: minimalCvtLayout numbers the
+  // registers by these bits alone. A conversion without a register
+  // dimension leaves each register's number as it is.
+  auto distinctBits = [&](const LinearLayout &layout) {
+    SmallVector<int> bits;
+    for (int i = 0; i < layout.getInDimSizeLog2(kRegister); ++i)
+      if (numDimsMoved(layout.getBasis(kRegister, i)) != 0)
+        bits.push_back(i);
+    return bits;
+  };
+  SmallVector<int> srcBits = distinctBits(src), dstBits = distinctBits(dst);
+  SmallVector<int> permutation;
+  for (int reg = 0; reg < dst.getInDimSize(kRegister); ++reg) {
+    int distinct = extractBits(reg, dstBits);
+    if (!dims.empty())
+      distinct = conversion.apply({{kRegister, distinct}}).front().second;
+    permutation.push_back(depositBits(distinct, srcBits));
+  }
+  return permutation;
+}
+
 // The bytes of threadgroup memory an op uses while it runs, its scratch
 // buffer in ModuleAllocation: for tt.reduce, the most any of its moves
 // through threadgroup memory keeps there (numScratchElements of each
-// operand); for other ops, Triton's default. Both read the layouts of the
-// op's tensors, so an op on a tensor without a layout, which the conversion
-// rejects, gets none.
+// operand); for ttg.convert_layout, the move between its layouts
+// (numScratchElements), unless each thread keeps its elements; for other
+// ops, Triton's default. All read the layouts of the op's tensors, so an op
+// on a tensor without a layout, which the conversion rejects, gets none.
 unsigned scratchSizeInBytes(Operation *op) {
   auto hasLayout = [](Type type) {
     auto tensor = dyn_cast<RankedTensorType>(type);
@@ -673,25 +722,37 @@ unsigned scratchSizeInBytes(Operation *op) {
     return 0;
   if (auto reduce = dyn_cast<triton::ReduceOp>(op))
     return ReduceOpHelper(reduce).getScratchSizeInBytes(numScratchElements);
+  if (auto convert = dyn_cast<triton::gpu::ConvertLayoutOp>(op)) {
+    auto srcType = cast<RankedTensorType>(convert.getSrc().getType());
+    Type element = srcType.getElementType();
+    // An element MSL cannot keep in threadgroup memory, which the conversion
+    // rejects, gets none.
+    if (!applegpu::PtrType::isValidPointee(element) ||
+        getRegisterPermutation(srcType, convert.getType()))
+      return 0;
+    unsigned bitwidth = element.getIntOrFloatBitWidth();
+    return numScratchElements(triton::gpu::toLinearLayout(srcType),
+                              triton::gpu::toLinearLayout(convert.getType()),
+                              bitwidth) *
+           bitwidth / 8;
+  }
   return triton::defaultAllocationAnalysisScratchSizeFn(op);
 }
 
 // Moves `elements`, one value per operand for each register of `src`, to the
-// layout `dst` through the op's scratch buffer, at `offset` bytes in the
+// layout `dst` through an op's scratch buffer, at `offset` bytes in the
 // kernel's threadgroup memory. Each thread writes its elements, each at its
 // position in the tensor flattened, then, after a barrier, reads those `dst`
 // gives it. Lanes holding the same element write it to the same place. Each
-// operand has its part of the buffer at the offset Triton's getScratchConfig
-// gives it.
+// operand, of type `types[i]`, has its part of the buffer at
+// `operandOffsets[i]` bytes from the buffer's start.
 SmallVector<SmallVector<Value>> emitMoveThroughScratch(
-    OpBuilder &b, Location loc, triton::ReduceOp op, Value threadgroupMemory,
-    int64_t offset, const LinearLayout &src, const LinearLayout &dst,
-    ArrayRef<SmallVector<Value>> elements, int threadsPerWarp) {
-  ReduceOpHelper::ScratchConfig config =
-      ReduceOpHelper(op).getScratchConfig(src, dst, numScratchElements);
+    OpBuilder &b, Location loc, Value threadgroupMemory, int64_t offset,
+    TypeRange types, ArrayRef<unsigned> operandOffsets, const LinearLayout &src,
+    const LinearLayout &dst, ArrayRef<SmallVector<Value>> elements,
+    int threadsPerWarp) {
   SmallVector<Value> buffers;
-  for (auto [type, operandOffset] :
-       llvm::zip(op.getElementTypes(), config.offsets)) {
+  for (auto [type, operandOffset] : llvm::zip_equal(types, operandOffsets)) {
     Value buffer = threadgroupMemory;
     if (offset + operandOffset != 0)
       buffer = applegpu::AddPtrOp::create(
@@ -849,9 +910,12 @@ struct ReduceOpConversion : OpConversionPattern<triton::ReduceOp> {
     for (auto [i, move] : llvm::enumerate(moves)) {
       if (i > 0)
         gpu::BarrierOp::create(rewriter, loc, gpu::AddressSpace::Workgroup);
-      elements = emitMoveThroughScratch(rewriter, loc, op, threadgroupMemory,
-                                        offset, move.first, move.second,
-                                        elements, threadsPerWarp);
+      ReduceOpHelper::ScratchConfig config =
+          ReduceOpHelper(op).getScratchConfig(move.first, move.second,
+                                              numScratchElements);
+      elements = emitMoveThroughScratch(
+          rewriter, loc, threadgroupMemory, offset, op.getElementTypes(),
+          config.offsets, move.first, move.second, elements, threadsPerWarp);
       if (i < numRounds)
         emitLaneReduce(rewriter, loc, combine, move.second, axis,
                        threadsPerWarp, elements);
@@ -861,6 +925,68 @@ struct ReduceOpConversion : OpConversionPattern<triton::ReduceOp> {
     for (ArrayRef<Value> element : elements)
       for (auto [values, value] : llvm::zip(results, element))
         values.push_back(value);
+    rewriter.replaceOpWithMultiple(op, std::move(results));
+    return success();
+  }
+
+  int threadsPerWarp;
+  const DenseMap<Operation *, int64_t> &scratchOffsets;
+};
+
+// A ttg.convert_layout. When each thread holds the same elements in both
+// layouts, only the registers that hold them change
+// (getRegisterPermutation), which takes no code, as in Triton's LLVM
+// lowering. Otherwise every element goes through threadgroup memory: each
+// thread writes its elements to the op's scratch buffer from
+// ModuleAllocation, flattened and not swizzled, and after a barrier reads
+// those of the new layout (emitMoveThroughScratch). Triton moves elements
+// within a SIMD-group with shuffles instead, and swizzles its scratch
+// buffer.
+struct ConvertLayoutOpConversion
+    : OpConversionPattern<triton::gpu::ConvertLayoutOp> {
+  ConvertLayoutOpConversion(
+      const TypeConverter &converter, MLIRContext *ctx, int threadsPerWarp,
+      const DenseMap<Operation *, int64_t> &scratchOffsets)
+      : OpConversionPattern(converter, ctx), threadsPerWarp(threadsPerWarp),
+        scratchOffsets(scratchOffsets) {}
+
+  LogicalResult
+  matchAndRewrite(triton::gpu::ConvertLayoutOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto srcType = cast<RankedTensorType>(op.getSrc().getType());
+    RankedTensorType dstType = op.getType();
+    if (!isa_and_nonnull<triton::gpu::DistributedEncodingTrait>(
+            srcType.getEncoding()) ||
+        !isa_and_nonnull<triton::gpu::DistributedEncodingTrait>(
+            dstType.getEncoding()))
+      return rewriter.notifyMatchFailure(op, "no distributed layout");
+    ValueRange values = adaptor.getSrc();
+    SmallVector<SmallVector<Value>> results(1);
+
+    if (std::optional<SmallVector<int>> permutation =
+            getRegisterPermutation(srcType, dstType)) {
+      for (int reg : *permutation)
+        results.front().push_back(values[reg]);
+      rewriter.replaceOpWithMultiple(op, std::move(results));
+      return success();
+    }
+
+    Type element = srcType.getElementType();
+    if (!applegpu::PtrType::isValidPointee(element))
+      return rewriter.notifyMatchFailure(
+          op, "element cannot be kept in threadgroup memory");
+    Value threadgroupMemory = findThreadgroupMemory(op);
+    if (!threadgroupMemory || !scratchOffsets.contains(op))
+      return rewriter.notifyMatchFailure(op, "no threadgroup memory");
+    SmallVector<SmallVector<Value>> elements = llvm::map_to_vector(
+        values, [](Value value) { return SmallVector<Value>{value}; });
+    elements = emitMoveThroughScratch(
+        rewriter, op.getLoc(), threadgroupMemory, scratchOffsets.lookup(op),
+        element, /* operandOffsets= */ {0},
+        triton::gpu::toLinearLayout(srcType),
+        triton::gpu::toLinearLayout(dstType), elements, threadsPerWarp);
+    for (ArrayRef<Value> moved : elements)
+      results.front().push_back(moved.front());
     rewriter.replaceOpWithMultiple(op, std::move(results));
     return success();
   }
@@ -937,8 +1063,8 @@ struct ConvertTritonToAppleGPUPass
     patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx, widths);
     patterns.add<ElementwiseOpConversion, BarrierOpConversion>(converter, ctx);
     patterns.add<MakeRangeOpConversion>(converter, ctx, threadsPerWarp);
-    patterns.add<ReduceOpConversion>(converter, ctx, threadsPerWarp,
-                                     scratchOffsets);
+    patterns.add<ReduceOpConversion, ConvertLayoutOpConversion>(
+        converter, ctx, threadsPerWarp, scratchOffsets);
     if (failed(applyFullConversion(module, target, std::move(patterns))))
       return signalPassFailure();
   }
