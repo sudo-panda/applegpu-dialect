@@ -1,0 +1,2 @@
+# Each run's raw outputs stay local; results/ holds the summary per machine.
+runs/

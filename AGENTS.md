@@ -114,6 +114,10 @@ test/
   TritonPlugin/            tests of triton-plugin/, in Triton's tools
   Integration/             GPU runs (Triton/ for Triton kernels, .py tests)
   runners/                 run_grid.mm, triton_to_ttgir.py, run_kernel.py (helpers, not tests)
+benchmarks/                Qwen3-0.6B served by vLLM on vllm-metal: run_all.sh, run_arm.sh,
+                           ablate_attention.py, summarize.py (usage in each header)
+  runs/                    each run's raw outputs, <date>-<chip> (ignored by git)
+  results/                 one summary per machine, <chip>-<memory>gb.md
 utils/                     setup.sh, pins.txt and other workflow scripts
 docs/                      plan.md, design-faq.md, applegpu-pipeline.svg
 ```
