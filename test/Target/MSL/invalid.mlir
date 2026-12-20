@@ -253,6 +253,42 @@ module attributes {gpu.container_module} {
 
 // -----
 
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @memref_while(%m: memref<4xf32>, %p: i1) kernel {
+      // expected-error @+1 {{unsupported loop-carried type 'memref<4xf32>'}}
+      %r = scf.while (%a = %m) : (memref<4xf32>) -> memref<4xf32> {
+        scf.condition(%p) %a : memref<4xf32>
+      } do {
+      ^bb0(%b: memref<4xf32>):
+        scf.yield %b : memref<4xf32>
+      }
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// A value scf.condition forwards that is not a before-region argument needs a
+// variable of its own.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @memref_while_result(%m: memref<4xf32>, %p: i1) kernel {
+      // expected-error @+1 {{unsupported result type 'memref<4xf32>'}}
+      %r = scf.while : () -> memref<4xf32> {
+        scf.condition(%p) %m : memref<4xf32>
+      } do {
+      ^bb0(%b: memref<4xf32>):
+        scf.yield
+      }
+      gpu.return
+    }
+  }
+}
+
+// -----
+
 // MSL has no bfloat math functions.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
