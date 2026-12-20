@@ -30,6 +30,7 @@
 
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
+#include "applegpu/Hardware.h"
 #include "applegpu/Target/MSL/MSLEmitter.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
@@ -50,8 +51,7 @@ using namespace mlir;
 
 namespace {
 
-// The threads in a SIMD-group: 32 on every Apple GPU family Metal supports.
-constexpr unsigned simdgroupWidth = 32;
+using applegpu::simdgroupWidth;
 
 // Walks gpu.func kernels and prints them as Metal Shading Language.
 class MSLEmitter {
@@ -782,7 +782,8 @@ private:
   // simd_min, maxui, maxsi and maxnumf simd_max, and and, or and xor
   // simd_and, simd_or and simd_xor.
   // - The reduction covers the whole SIMD-group: no cluster, or a cluster of
-  //   the SIMD-group's width with stride 1. MSL has no smaller clusters.
+  //   the SIMD-group's width with stride 1. MSL has no smaller clusters;
+  //   applegpu-expand-subgroup-reduce expands scalar ones into gpu.shuffle.
   // - Integer reductions wrap in the value's own width, i8 and i16 included
   //   (measured on an Apple M4). minsi and maxsi read the value as signed
   //   with as_type, and the result is converted back to unsigned.
@@ -790,7 +791,7 @@ private:
   //   simd_max skip NaN lanes and give NaN only when every lane is NaN, and
   //   of +0.0 and -0.0 give either: minnumf and maxnumf. minimumf and
   //   maximumf, where any NaN lane gives NaN and -0.0 is below +0.0, have no
-  //   MSL function.
+  //   MSL function; applegpu-expand-subgroup-reduce expands scalar ones too.
   // - The value is an isSimdgroupElement type or a vector of one; the
   //   verifier has checked that the kind takes it. MSL's and, or and xor
   //   take integers only, as these kinds do.

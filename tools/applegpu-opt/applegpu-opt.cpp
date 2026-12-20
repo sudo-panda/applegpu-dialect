@@ -15,11 +15,11 @@
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Tools/mlir-opt/MlirOptMain.h"
 
+#include "applegpu/Conversion/Passes.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
 
 int main(int argc, char **argv) {
-  // No passes are registered yet: the current tests only parse, print and
-  // verify. TODO: Register applegpu passes here.
+  mlir::applegpu::registerAppleGPUConversionPasses();
 
   mlir::DialectRegistry registry;
   registry.insert<mlir::applegpu::AppleGPUDialect,

@@ -9,7 +9,7 @@ An out-of-tree MLIR dialect and backend for Apple GPUs. Frontends are lowered to
 ## Where to find things
 
 - What works today: `README.md`. The plan, step by step, with the findings behind it: `docs/plan.md`. The reason for each design decision: `docs/design-faq.md`.
-- Ops, types, attributes and passes: their TableGen descriptions (`include/applegpu/Dialect/AppleGPU/IR/*.td`, `triton-plugin/AppleTT.td`), rendered by `ninja -C build mlir-doc`.
+- Ops, types, attributes and passes: their TableGen descriptions (`include/applegpu/Dialect/AppleGPU/IR/*.td`, `include/applegpu/Conversion/Passes.td`, `triton-plugin/AppleTT.td`), rendered by `ninja -C build mlir-doc`.
 - The MSL emitter: the header of `lib/Target/MSL/TranslateToMSL.cpp`, and the comments on how it prints each kind of op.
 - How `convert-triton-to-applegpu` lowers each Triton op: the comment on its conversion pattern in `triton-plugin/ConvertTritonToAppleGPU.cpp`.
 - Test helpers: their usage text (`test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py`).
@@ -40,7 +40,7 @@ The reasons are in `docs/design-faq.md`.
 - Everything Apple-specific on the Triton side lives in `triton-plugin/`, never in patches to Triton. The plugin is tied to the exact Triton release and needs Triton built with `TRITON_EXT_ENABLED=1`: rebuild it, and expect small fixes, with every Triton update. It links our `applegpu` libraries but takes MLIR and LLVM from the process that loads it (`libtriton` or `triton-opt`): a second copy of MLIR in one process breaks its global registries.
 - Triton IR is printed, for tests and debugging only, with `--mlir-print-op-generic --mlir-print-local-scope --mlir-print-debuginfo`, so that tools without Triton's dialects read and reprint it unchanged.
 - Launching: never copy data (unified memory), encode on the caller's stream (PyTorch's MPS stream), and never commit or wait per kernel.
-- Hardware facts (SIMD-group width, threadgroup memory, matrix shapes, atomics, `bfloat` support, tile sizes) come from one table keyed by Apple GPU family, never from constants spread across passes.
+- Hardware facts (SIMD-group width, threadgroup memory, matrix shapes, atomics, `bfloat` support, tile sizes) come from one table keyed by Apple GPU family (`include/applegpu/Hardware.h`), never from constants spread across passes.
 - `simdgroup_matrix<T, 8, 8>` fragments are a known layout, measured on the GPU and given in the description of `#apple_tt.simdgroup_mma` (`triton-plugin/AppleTT.td`); a GPU test fails if it ever changes. M5's `cooperative_tensor` fragments (Metal 4 tensor ops) are opaque and device specific and get a separate, opaque layout.
 
 ## Build and test
@@ -91,6 +91,7 @@ ninja -C build applegpu-opt applegpu-translate
 
 ```text
 include/applegpu/
+  Hardware.h               hardware facts by Apple GPU family
   Dialect/AppleGPU/IR/     AppleGPUDialect.td, AppleGPUOps.td, AppleGPUTypes.td
                            and headers
   Conversion/              Passes.td, one folder per pass
