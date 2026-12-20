@@ -116,3 +116,41 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32}
     tt.return
   }
 }
+
+// -----
+
+// A dot converts only when a, b and c have one float type, f32 or f16: f16
+// operands into f32, which tl.dot gives f16 operands by default, have no
+// conversion.
+#blocked = #ttg.blocked<{sizePerThread = [2, 2], threadsPerWarp = [4, 8], warpsPerCTA = [1, 1], order = [1, 0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @dot_f16_into_f32(%a: tensor<8x8xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>, %b: tensor<8x16xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>, %c: tensor<8x16xf32, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.dot'}}
+    %d = tt.dot %a, %b, %c : tensor<8x8xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<8x16xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<8x16xf32, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// Nor do integers: i8 operands into i32.
+#blocked = #ttg.blocked<{sizePerThread = [2, 2], threadsPerWarp = [4, 8], warpsPerCTA = [1, 1], order = [1, 0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @dot_i8(%a: tensor<8x8xi8, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>, %b: tensor<8x16xi8, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>, %c: tensor<8x16xi32, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.dot'}}
+    %d = tt.dot %a, %b, %c : tensor<8x8xi8, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<8x16xi8, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<8x16xi32, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// maxNumImpreciseAcc, which only fp8 dots use, must be 0.
+#blocked = #ttg.blocked<{sizePerThread = [2, 2], threadsPerWarp = [4, 8], warpsPerCTA = [1, 1], order = [1, 0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @dot_max_num_imprecise_acc(%a: tensor<8x8xf32, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>, %b: tensor<8x16xf32, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>, %c: tensor<8x16xf32, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.dot'}}
+    %d = tt.dot %a, %b, %c {maxNumImpreciseAcc = 4 : i32} : tensor<8x8xf32, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<8x16xf32, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<8x16xf32, #blocked>
+    tt.return
+  }
+}
