@@ -126,6 +126,17 @@ SmallVector<SmallVector<int32_t>> registerParts(MLIRContext *ctx,
   return parts;
 }
 
+// The first register of `type`'s layout with each register part
+// (registerParts). Registers whose basis is zero repeat an element, so
+// several registers can have one part.
+std::map<SmallVector<int32_t>, int> registersByPart(RankedTensorType type) {
+  std::map<SmallVector<int32_t>, int> registers;
+  for (auto [reg, part] : llvm::enumerate(
+           registerParts(type.getContext(), triton::gpu::toLinearLayout(type))))
+    registers.try_emplace(part, reg);
+  return registers;
+}
+
 // The coordinates of every element this thread holds in `layout`:
 // coordinates[register][dimension], as i32. A LinearLayout is XOR-linear,
 // so each coordinate is the register's part (registerParts) XOR the part the
@@ -333,6 +344,105 @@ struct SplatOpConversion : OpConversionPattern<triton::SplatOp> {
     SmallVector<Value> elements(types.size(), adaptor.getSrc().front());
     rewriter.replaceOpWithMultiple(op, {elements});
     return success();
+  }
+};
+
+// Replaces `op`, whose result element at coordinates c is the element of its
+// source at project(c), with elements each thread already holds: each
+// register of the result's layout takes the first register of the source's
+// whose part (registerParts) is its own part projected, its values in
+// `srcValues`. `project` removes or zeroes dimensions, so it is linear, and
+// the thread holds that element when `project` maps each basis of the
+// result's layout along the other inputs (lane, warp and block) to the
+// source's. Triton's verifiers require this of tt.expand_dims and
+// tt.broadcast; it is checked here all the same. Fails when a basis is not
+// mapped so, or when a projected part has no source register.
+LogicalResult replaceWithSourceRegisters(
+    Operation *op, RankedTensorType srcType, ValueRange srcValues,
+    function_ref<SmallVector<int32_t>(ArrayRef<int32_t>)> project,
+    ConversionPatternRewriter &rewriter) {
+  auto resultType = cast<RankedTensorType>(op->getResult(0).getType());
+  if (!isa_and_nonnull<triton::gpu::DistributedEncodingTrait>(
+          srcType.getEncoding()) ||
+      !isa_and_nonnull<triton::gpu::DistributedEncodingTrait>(
+          resultType.getEncoding()))
+    return rewriter.notifyMatchFailure(op, "no distributed layout");
+  StringAttr kRegister = StringAttr::get(op->getContext(), "register");
+  LinearLayout src = triton::gpu::toLinearLayout(srcType);
+  LinearLayout result = triton::gpu::toLinearLayout(resultType);
+  if (src.getNumInDims() != result.getNumInDims())
+    return rewriter.notifyMatchFailure(op, "layouts differ in their inputs");
+  for (StringAttr inDim : result.getInDimNames()) {
+    if (inDim == kRegister)
+      continue;
+    int numBits = result.getInDimSizeLog2(inDim);
+    if (!src.hasInDim(inDim) || src.getInDimSizeLog2(inDim) != numBits)
+      return rewriter.notifyMatchFailure(op, "layouts differ in their inputs");
+    for (int i = 0; i < numBits; ++i)
+      if (!llvm::equal(project(result.getBasis(inDim, i)),
+                       src.getBasis(inDim, i)))
+        return rewriter.notifyMatchFailure(op, "element in another thread");
+  }
+
+  std::map<SmallVector<int32_t>, int> srcRegisters = registersByPart(srcType);
+  SmallVector<Value> elements;
+  for (ArrayRef<int32_t> part : registerParts(op->getContext(), result)) {
+    auto reg = srcRegisters.find(project(part));
+    if (reg == srcRegisters.end())
+      return rewriter.notifyMatchFailure(op, "element in no source register");
+    elements.push_back(srcValues[reg->second]);
+  }
+  rewriter.replaceOpWithMultiple(op, {elements});
+  return success();
+}
+
+// A tt.expand_dims moves no data: each register of the result takes the
+// source register that holds the element at its coordinates without the new
+// axis (replaceWithSourceRegisters). The source's layout is a #ttg.slice of
+// the result's, and Triton's LLVM lowering keeps the source's registers as
+// they are; finding each element by its coordinates also holds when the
+// result has registers that repeat an element, which the #ttg.slice drops.
+struct ExpandDimsOpConversion : OpConversionPattern<triton::ExpandDimsOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::ExpandDimsOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    unsigned axis = op.getAxis();
+    return replaceWithSourceRegisters(
+        op, cast<RankedTensorType>(op.getSrc().getType()), adaptor.getSrc(),
+        [&](ArrayRef<int32_t> coordinates) {
+          SmallVector<int32_t> projected(coordinates);
+          projected.erase(projected.begin() + axis);
+          return projected;
+        },
+        rewriter);
+  }
+};
+
+// A tt.broadcast moves no data: each register of the result takes the source
+// register that holds the element at its coordinates with every dimension
+// where the source has size 1 set to 0 (replaceWithSourceRegisters), as in
+// Triton's LLVM lowering. A thread that holds several result elements along
+// such a dimension holds one source element for all of them.
+struct BroadcastOpConversion : OpConversionPattern<triton::BroadcastOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::BroadcastOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto srcType = cast<RankedTensorType>(op.getSrc().getType());
+    ArrayRef<int64_t> srcShape = srcType.getShape();
+    return replaceWithSourceRegisters(
+        op, srcType, adaptor.getSrc(),
+        [&](ArrayRef<int32_t> coordinates) {
+          SmallVector<int32_t> projected(coordinates);
+          for (auto [coordinate, size] : llvm::zip_equal(projected, srcShape))
+            if (size == 1)
+              coordinate = 0;
+          return projected;
+        },
+        rewriter);
   }
 };
 
@@ -1045,15 +1155,6 @@ struct DotOpConversion : OpConversionPattern<triton::DotOp> {
     if (op.getMaxNumImpreciseAcc() != 0)
       return rewriter.notifyMatchFailure(op, "maxNumImpreciseAcc is not 0");
 
-    // The first register of each operand with each register part.
-    MLIRContext *ctx = op.getContext();
-    auto registersByPart = [&](RankedTensorType type) {
-      std::map<SmallVector<int32_t>, int> registers;
-      for (auto [reg, part] : llvm::enumerate(
-               registerParts(ctx, triton::gpu::toLinearLayout(type))))
-        registers.try_emplace(part, reg);
-      return registers;
-    };
     std::map<SmallVector<int32_t>, int> aRegisters = registersByPart(aType),
                                         bRegisters = registersByPart(bType);
 
@@ -1061,8 +1162,8 @@ struct DotOpConversion : OpConversionPattern<triton::DotOp> {
     unsigned rank = resultType.getRank();
     int64_t numK = aType.getShape().back();
     SmallVector<SmallVector<std::pair<int, int>>> products;
-    for (SmallVector<int32_t> &part :
-         registerParts(ctx, triton::gpu::toLinearLayout(resultType))) {
+    for (SmallVector<int32_t> &part : registerParts(
+             op.getContext(), triton::gpu::toLinearLayout(resultType))) {
       SmallVector<std::pair<int, int>> &terms = products.emplace_back();
       for (int32_t k = 0; k < numK; ++k) {
         SmallVector<int32_t> aPart = part, bPart = part;
@@ -1152,7 +1253,8 @@ struct ConvertTritonToAppleGPUPass
     patterns.add<FuncOpConversion>(converter, ctx, gpuModule, threadsPerProgram,
                                    threadgroupSizes);
     patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
-    patterns.add<SplatOpConversion, AddPtrOpConversion>(converter, ctx);
+    patterns.add<SplatOpConversion, ExpandDimsOpConversion,
+                 BroadcastOpConversion, AddPtrOpConversion>(converter, ctx);
     patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx, widths);
     patterns.add<ElementwiseOpConversion, BarrierOpConversion, DotOpConversion>(
         converter, ctx);
