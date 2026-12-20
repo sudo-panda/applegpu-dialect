@@ -367,6 +367,45 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// MSL has no bfloat fmax or fmin.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bfloat_maxnumf(%g: bf16) kernel {
+      // expected-error @+1 {{unsupported float type 'bf16'}}
+      %m = arith.maxnumf %g, %g : bf16
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL has no maximum that propagates NaN and puts -0.0 below +0.0.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @maximumf(%a: f32, %b: f32) kernel {
+      // expected-error @+1 {{MSL emitter does not support this operation yet}}
+      %m = arith.maximumf %a, %b : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// Nor such a minimum.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @minimumf(%a: f32, %b: f32) kernel {
+      // expected-error @+1 {{MSL emitter does not support this operation yet}}
+      %m = arith.minimumf %a, %b : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
 // MSL shuffles across the whole SIMD-group, 32 lanes.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
