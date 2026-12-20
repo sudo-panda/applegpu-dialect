@@ -504,9 +504,11 @@ private:
       if (failed(mslName))
         return op.emitError()
                << "unsupported loop-carried type " << iterArg.getType();
-      os << *mslName << " " << newName(iterArg) << " = " << names[init]
-         << ";\n";
-      names[result] = names[iterArg];
+      std::string name = newName(iterArg);
+      os << *mslName << " " << name << " = " << names[init] << ";\n";
+      // The name, not a reference into `names`, which the insert below can
+      // reallocate.
+      names[result] = name;
     }
     std::string iv = newName(op.getInductionVar());
     auto bound = [&](const std::string &name) {
