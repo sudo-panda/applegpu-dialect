@@ -211,10 +211,19 @@ private:
     return t.isSignlessInteger(32) || t.isSignlessInteger(64) || t.isIndex();
   }
 
-  // MSL's signed type with the bits of `t`, an isArithmeticInteger type, for
-  // operations that read an integer as signed.
+  // MSL's signed type with the bits of `t`, an integer of 8 to 64 bits or
+  // index, for operations that read an integer as signed.
   static StringRef signedType(Type t) {
-    return t.isSignlessInteger(64) ? "long" : "int";
+    switch (bitWidth(t)) {
+    case 8:
+      return "char";
+    case 16:
+      return "short";
+    case 64:
+      return "long";
+    default:
+      return "int";
+    }
   }
 
   // The bits of an integer type in MSL, where index is 32 bits wide.
@@ -673,6 +682,14 @@ private:
     return success();
   }
 
+  // Whether MSL's SIMD-group shuffles and reductions take `t`, as a value or
+  // as a vector's element: float, half and integers of at most 32 bits, but
+  // no bool, bfloat or long.
+  static bool isSimdgroupElement(Type t) {
+    return t.isF32() || t.isF16() || t.isSignlessInteger(8) ||
+           t.isSignlessInteger(16) || t.isSignlessInteger(32);
+  }
+
   // gpu.shuffle as MSL's shuffle across the SIMD-group: xor is
   // simd_shuffle_xor, down simd_shuffle_down, up simd_shuffle_up and idx
   // simd_shuffle, each given the offset's variable as its ushort mask, delta
@@ -685,10 +702,9 @@ private:
   //   where gpu.shuffle's value is poison.
   // - The valid result would need the lane's index, which kernels do not
   //   declare, so it must be unused.
-  // - The value is float, half or an integer of at most 32 bits, or a vector
-  //   of them: MSL shuffles no bool, bfloat or long. Its specification lists
-  //   simd_shuffle_xor for integers only, but <metal_simdgroup> declares it
-  //   for the same types as the other shuffles.
+  // - The value is an isSimdgroupElement type or a vector of one. MSL's
+  //   specification lists simd_shuffle_xor for integers only, but
+  //   <metal_simdgroup> declares it for the same types as the other shuffles.
   LogicalResult emitShuffle(gpu::ShuffleOp op) {
     APInt width, offset;
     if (!matchPattern(op.getWidth(), m_ConstantInt(&width)) ||
@@ -702,9 +718,7 @@ private:
                             << simdgroupWidth - 1 << " are supported";
     if (!op.getValid().use_empty())
       return op.emitError("unsupported use of the shuffle's valid result");
-    Type element = getElementTypeOrSelf(op.getValue().getType());
-    if (!element.isF32() && !element.isF16() && !element.isSignlessInteger(8) &&
-        !element.isSignlessInteger(16) && !element.isSignlessInteger(32))
+    if (!isSimdgroupElement(getElementTypeOrSelf(op.getValue().getType())))
       return op.emitError()
              << "unsupported shuffle type " << op.getValue().getType();
     StringRef function;
@@ -726,6 +740,91 @@ private:
       return failure();
     os << function << "(" << names[op.getValue()] << ", "
        << names[op.getOffset()] << ");\n";
+    return success();
+  }
+
+  // gpu.subgroup_reduce as MSL's reduction across the SIMD-group for its
+  // kind: add is simd_sum, mul simd_product, minui, minsi and minnumf
+  // simd_min, maxui, maxsi and maxnumf simd_max, and and, or and xor
+  // simd_and, simd_or and simd_xor.
+  // - The reduction covers the whole SIMD-group: no cluster, or a cluster of
+  //   the SIMD-group's width with stride 1. MSL has no smaller clusters.
+  // - Integer reductions wrap in the value's own width, i8 and i16 included
+  //   (measured on an Apple M4). minsi and maxsi read the value as signed
+  //   with as_type, and the result is converted back to unsigned.
+  // - On an Apple M4, in every math mode of the MSL compiler, simd_min and
+  //   simd_max skip NaN lanes and give NaN only when every lane is NaN, and
+  //   of +0.0 and -0.0 give either: minnumf and maxnumf. minimumf and
+  //   maximumf, where any NaN lane gives NaN and -0.0 is below +0.0, have no
+  //   MSL function.
+  // - The value is an isSimdgroupElement type or a vector of one; the
+  //   verifier has checked that the kind takes it. MSL's and, or and xor
+  //   take integers only, as these kinds do.
+  // - The uniform attribute is a hint, and is ignored.
+  LogicalResult emitSubgroupReduce(gpu::SubgroupReduceOp op) {
+    std::optional<uint32_t> size = op.getClusterSize();
+    if ((size && *size != simdgroupWidth) || op.getClusterStride() != 1)
+      return op.emitError()
+             << "only reductions over the whole SIMD-group, without a cluster "
+                "or with a cluster of size "
+             << simdgroupWidth << " and stride 1, are supported";
+    using Kind = gpu::AllReduceOperation;
+    StringRef function;
+    bool isSigned = false;
+    switch (op.getOp()) {
+    case Kind::ADD:
+      function = "simd_sum";
+      break;
+    case Kind::MUL:
+      function = "simd_product";
+      break;
+    case Kind::MINSI:
+      isSigned = true;
+      function = "simd_min";
+      break;
+    case Kind::MINUI:
+    case Kind::MINNUMF:
+      function = "simd_min";
+      break;
+    case Kind::MAXSI:
+      isSigned = true;
+      function = "simd_max";
+      break;
+    case Kind::MAXUI:
+    case Kind::MAXNUMF:
+      function = "simd_max";
+      break;
+    case Kind::AND:
+      function = "simd_and";
+      break;
+    case Kind::OR:
+      function = "simd_or";
+      break;
+    case Kind::XOR:
+      function = "simd_xor";
+      break;
+    default:
+      return op.emitError()
+             << "unsupported reduction kind '"
+             << gpu::stringifyAllReduceOperation(op.getOp()) << "'";
+    }
+    Type type = op.getValue().getType();
+    Type element = getElementTypeOrSelf(type);
+    FailureOr<std::string> mslName = mslType(type);
+    if (failed(mslName) || !isSimdgroupElement(element))
+      return op.emitError() << "unsupported subgroup_reduce type " << type;
+    if (failed(emitDeclaration(op)))
+      return failure();
+    std::string value = names[op.getValue()];
+    if (!isSigned) {
+      os << function << "(" << value << ");\n";
+      return success();
+    }
+    std::string signedName = signedType(element).str();
+    if (auto vec = dyn_cast<VectorType>(type))
+      signedName += std::to_string(vec.getDimSize(0));
+    os << "as_type<" << *mslName << ">(" << function << "(as_type<"
+       << signedName << ">(" << value << ")));\n";
     return success();
   }
 
@@ -761,6 +860,7 @@ private:
         })
         .Case([&](gpu::BarrierOp op) { return emitBarrier(op); })
         .Case([&](gpu::ShuffleOp op) { return emitShuffle(op); })
+        .Case([&](gpu::SubgroupReduceOp op) { return emitSubgroupReduce(op); })
         .Case([&](arith::ConstantOp op) -> LogicalResult {
           if (auto attr = dyn_cast<IntegerAttr>(op.getValue()))
             return emitIntegerConstant(op, attr);

@@ -3,8 +3,9 @@
 // kernel's threadgroup memory. Lanes combine through gpu.subgroup_reduce
 // when the combine region is one operation it has, otherwise through
 // gpu.shuffle. Only the per-thread IR is checked: the MSL emitter prints
-// none of gpu.subgroup_reduce, gpu.shuffle, threadgroup_alloc, ptr_cast or
-// gpu.barrier.
+// gpu.shuffle and gpu.subgroup_reduce without a cluster, but neither the
+// clustered gpu.subgroup_reduce nor arith.maxnumf and arith.maxsi, which
+// some of these kernels use.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file --convert-triton-to-applegpu > %t.mlir
 // RUN: FileCheck %s < %t.mlir
