@@ -106,6 +106,12 @@ def ConvertTritonToAppleGPU
     value per register of its LinearLayout. A kernel's threadgroup memory
     is one i8 applegpu.threadgroup_alloc at the start of its body.
 
+    A tt.func with several blocks, as Triton gives a kernel that returns
+    early, is first lifted to scf.if with upstream's transformCFGToSCF, so
+    Triton's analyses and the patterns see scf only. An early return inside
+    an if whose other path goes on gives ub.poison, which has no
+    conversion, or scf.index_switch, which the emitter does not print.
+
     A masked-off load gives `other`, or zero without it, and cache policies
     are dropped. Any op it does not convert, such as a volatile load, makes
     the pass fail, naming the op. The comment on each conversion pattern
@@ -115,6 +121,7 @@ def ConvertTritonToAppleGPU
                            "::mlir::applegpu::AppleGPUDialect",
                            "::mlir::arith::ArithDialect",
                            "::mlir::scf::SCFDialect",
+                           "::mlir::ub::UBDialect",
                            "::mlir::vector::VectorDialect"];
 }
 

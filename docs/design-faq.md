@@ -85,7 +85,7 @@ Attention needs the matrix layout to flow through softmax, reductions and loops.
 Triton must be built with `TRITON_EXT_ENABLED=1`. The plugin must be rebuilt for every Triton release, with small source fixes most of the time. The tier 2 tests catch breakage after an upgrade.
 
 **Why must the plugin not contain its own copy of MLIR?**
-Triton's process already has MLIR, and MLIR keeps global registries of dialects, passes and options. A second copy in the same process registers everything twice and crashes. The plugin links our code and takes MLIR from the process that loads it. The one piece of upstream MLIR it links, the `SubgroupReduceLowering` patterns, is code Triton's process does not contain, so it is no second copy, and its symbols are hidden.
+Triton's process already has MLIR, and MLIR keeps global registries of dialects, passes and options. A second copy in the same process registers everything twice and crashes. The plugin links our code and takes MLIR from the process that loads it. The pieces of upstream MLIR it links, the `SubgroupReduceLowering` patterns and the CFG-to-SCF lift (`ControlFlowToSCF` and `transformCFGToSCF`), are code Triton's process does not contain, so they are no second copy, and their symbols are hidden.
 
 **Does anything cross as text?**
 Not when compiling a Triton kernel. The plugin runs everything from Triton's passes to the MSL emitter in Triton's process and hands back the MSL as a string attribute on the module, as Triton's NVIDIA backend hands back PTX. Text is for tests, debugging and other frontends: the plugin can print its per-thread IR, which our tools parse and verify, and we control that syntax, so Triton changes do not reach it.
@@ -115,6 +115,9 @@ Triton's NVIDIA lowering swizzles the shared memory of each layout conversion ag
 
 **Why do layout conversions within a SIMD-group go through threadgroup memory?**
 Triton's NVIDIA lowering moves elements between the lanes of one warp with shuffles when a few rounds of them suffice (`cvtNeedsWarpShuffle`), and through shared memory otherwise. Ours sends every conversion that moves elements between threads through threadgroup memory: one path, which every such conversion exercises. Our scratch-size function therefore gives conversions within a SIMD-group threadgroup memory, where Triton's gives none. Only a conversion in which each thread keeps its elements takes no code, as in Triton. Shuffles are added if measurements show that conversions within a SIMD-group cost time.
+
+**Why does the lowering lift early returns to `scf.if` before it converts the kernel?**
+Triton's front end ends a kernel early with a `cf.cond_br` to a block that returns. Triton's own backends keep the blocks, because LLVM IR has branches, but MSL has no `goto`, so the emitter needs `scf`. Upstream's `transformCFGToSCF` lifts the `tt.func` first, so Triton's analyses and our patterns see only the `scf.if` that they already handle, tensors in its results included. Lifting the `gpu.func` after the lowering instead would need conversions of block arguments that carry tensors. The pinned LLVM's `lift-cf-to-scf` pass lifts only `func.func`, so the lowering calls `transformCFGToSCF` itself.
 
 **Why one lowering pass instead of several stages?**
 Intel's Triton backend removed its staged lowering once the single-step path matched its performance. Stages can be added later if they pay off.
