@@ -91,18 +91,38 @@ target_compile_definitions(AppleTritonPlugin PRIVATE
 # the process that loads the plugin (libtriton or triton-opt).
 target_link_libraries(AppleTritonPlugin PRIVATE
   "${APPLEGPU_EXPAND_SUBGROUP_REDUCE_LIB}" "${APPLEGPU_MSL_LIB}" "${APPLEGPU_DIALECT_LIB}")
-# Except upstream's SubgroupReduceLowering patterns, which Triton does not
-# contain: the archive's file alone adds only the object that defines them,
-# and hidden, so the plugin exports no MLIR symbol. The imported target would
-# also link its dependencies, a second, static copy of MLIR.
-# Dead stripping drops that object's AMD patterns, which we never use, so the
-# plugin needs no AMD op from the process (symbols.mlir).
+# Except upstream code that Triton does not contain, linked hidden, so that
+# the plugin exports no MLIR symbol (symbols.mlir):
+# - SubgroupReduceLowering's patterns, in MLIRGPUTransforms;
+# - the CFG-to-SCF lift: ControlFlowToSCF, in MLIRControlFlowToSCF, and
+#   transformCFGToSCF, in the object CFGToSCF.cpp.o of MLIRTransformUtils.
+# The archive's file alone adds only the objects that define what the plugin
+# calls. The imported target would also link its dependencies, a second,
+# static copy of MLIR. All of MLIRTransformUtils would also add its
+# conversion driver, which the plugin calls and Triton contains, as a hidden
+# second copy, so that one object is copied into an archive of its own.
+# Dead stripping drops the AMD patterns of MLIRGPUTransforms' object, which
+# we never use, so the plugin needs no AMD op from the process.
 set(_gpu_transforms "$<TARGET_FILE:MLIRGPUTransforms>")
+set(_cf_to_scf "$<TARGET_FILE:MLIRControlFlowToSCF>")
+set(_cfg_to_scf "${CMAKE_CURRENT_BINARY_DIR}/libCFGToSCF.a")
+add_custom_command(OUTPUT "${_cfg_to_scf}"
+  COMMAND "${CMAKE_AR}" x "$<TARGET_FILE:MLIRTransformUtils>" CFGToSCF.cpp.o
+  COMMAND "${CMAKE_AR}" crs "${_cfg_to_scf}" CFGToSCF.cpp.o
+  DEPENDS "$<TARGET_FILE:MLIRTransformUtils>"
+  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+  VERBATIM)
+add_custom_target(CFGToSCFArchive DEPENDS "${_cfg_to_scf}")
+add_dependencies(AppleTritonPlugin CFGToSCFArchive)
+set_property(TARGET AppleTritonPlugin APPEND PROPERTY LINK_DEPENDS "${_cfg_to_scf}")
 if(APPLE)
   target_link_options(AppleTritonPlugin PRIVATE -undefined dynamic_lookup
-    "LINKER:-load_hidden,${_gpu_transforms}" "LINKER:-dead_strip")
+    "LINKER:-load_hidden,${_gpu_transforms}" "LINKER:-load_hidden,${_cf_to_scf}"
+    "LINKER:-load_hidden,${_cfg_to_scf}" "LINKER:-dead_strip")
 else()
-  target_link_libraries(AppleTritonPlugin PRIVATE "${_gpu_transforms}")
+  target_link_libraries(AppleTritonPlugin PRIVATE
+    "${_gpu_transforms}" "${_cf_to_scf}" "${_cfg_to_scf}")
   target_link_options(AppleTritonPlugin PRIVATE
-    "LINKER:--exclude-libs,libMLIRGPUTransforms.a" "LINKER:--gc-sections")
+    "LINKER:--exclude-libs,libMLIRGPUTransforms.a:libMLIRControlFlowToSCF.a:libCFGToSCF.a"
+    "LINKER:--gc-sections")
 endif()

@@ -2,10 +2,12 @@
 
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
 #include "applegpu/Hardware.h"
+#include "mlir/Conversion/ControlFlowToSCF/ControlFlowToSCF.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "triton/Analysis/Allocation.h"
@@ -1508,6 +1510,24 @@ struct ConvertTritonToAppleGPUPass
         triton::gpu::TritonGPUDialect::getThreadsPerWarp(module);
     int threadsPerProgram =
         triton::gpu::lookupNumWarps(module) * threadsPerWarp;
+
+    // Lifts the blocks of each tt.func to scf ops with upstream's
+    // transformCFGToSCF, before Triton's analyses below, since MSL has no
+    // goto. Triton ends a kernel early with a cf.cond_br to a block that
+    // holds only tt.return. Each becomes an scf.if, with the rest of the
+    // kernel on its other side. Early returns that share one tt.return block
+    // also leave an empty scf.index_switch, which the canonicalizer after the
+    // conversion removes.
+    //
+    // An early return inside an if whose other path goes on leaves an
+    // scf.index_switch, which the emitter does not print. A loop of blocks
+    // with no exit fails in the lift; Triton's loops are scf ops.
+    ControlFlowToSCFTransformation transformation;
+    for (auto func : module.getOps<triton::FuncOp>()) {
+      DominanceInfo dominance(func);
+      if (failed(transformCFGToSCF(func.getBody(), transformation, dominance)))
+        return signalPassFailure();
+    }
 
     // Triton's AxisInfo finds a value's results through its tt.func, so the
     // vector width of each load and store is computed before the conversion
