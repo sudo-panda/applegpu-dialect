@@ -4,9 +4,8 @@
 // lanes 1, 9, 17 and 25, the others giving 1. minnumf and maxnumf reduce
 // the values; then the same with NaN in every lane but 5 and 21, whose
 // values they give since they skip NaN lanes; then with NaN in every lane,
-// which gives NaN. The integer kinds are checked only in
-// test/Target/MSL/gpu_subgroup_reduce.mlir: the emitter prints no conversion
-// from integer to float, and %run_grid prints only float buffers.
+// which gives NaN. The integer kinds are checked only as printed MSL, in
+// test/Target/MSL/gpu_subgroup_reduce.mlir.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: xcrun -sdk macosx metal -c %t.metal -o %t.air
 // RUN: xcrun -sdk macosx metallib %t.air -o %t.metallib
