@@ -1,61 +1,214 @@
 # AGENTS.md
 
-Guidance for coding agents, and for people, working in this repository: what the project is, its rules, how to build and test it, and where everything else is. Paths are relative to the repository root.
+This file is for coding agents and for people who work in this repository. It tells you what the project is, which rules to follow, and how to build and test the project. It also tells you where to find other information. All paths are relative to the root of the repository.
 
-## AppleGPU
+## The project
 
-An out-of-tree MLIR dialect and backend for Apple GPUs. Frontends are lowered to per-thread IR in the `gpu`, `applegpu` and standard dialects (standard MLIR by `applegpu-opt`, Triton kernels by our Triton plugin inside Triton's process), which an emitter prints as Metal Shading Language (MSL). Triton support is optional: without it, nothing of Triton is fetched, built or tested. MSL is the main output; AIR comes later, as a learning exercise checked against the MSL path. The first goal is vLLM's own Triton attention running on this backend for a small LLM, measured against vllm-metal. Overview: `README.md` and `docs/applegpu-pipeline.svg`.
+AppleGPU is an MLIR dialect and a compiler backend for Apple GPUs. It is "out of tree": it builds against LLVM, but it is not part of the LLVM repository.
 
-## Where to find things
+How a kernel goes through the project:
 
-- What works today: `README.md`. The plan, step by step, with the findings behind it: `docs/plan.md`. The reason for each design decision: `docs/design-faq.md`.
-- Ops, types, attributes and passes: their TableGen descriptions (`include/applegpu/Dialect/AppleGPU/IR/*.td`, `include/applegpu/Conversion/Passes.td`, `triton-plugin/AppleTT.td`), rendered by `ninja -C build mlir-doc`.
-- The MSL emitter: the header of `lib/Target/MSL/TranslateToMSL.cpp`, and the comments on how it prints each kind of op.
-- How `convert-triton-to-applegpu` lowers each Triton op: the comment on its conversion pattern in `triton-plugin/ConvertTritonToAppleGPU.cpp`.
-- Test helpers: their usage text (`test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py`).
-- Tests: each file's header says what it checks. `test/Target/MSL/` shows what the emitter prints, `test/TritonPlugin/convert_*.mlir` what `convert-triton-to-applegpu` converts.
+1. A frontend gives the kernel. Today there are two frontends: standard MLIR and Triton.
+2. The kernel is lowered to per-thread IR in the `gpu`, `applegpu` and standard MLIR dialects.
+   - `applegpu-opt` lowers standard MLIR.
+   - Our Triton plugin lowers Triton kernels, inside Triton's process.
+3. An emitter prints the per-thread IR as Metal Shading Language (MSL).
+
+More facts:
+
+- Triton support is optional. Without it, the build does not fetch, build or test any part of Triton.
+- MSL is the main output. An AIR emitter comes later, as a learning exercise. We will check it against the MSL path.
+- The first goal: vLLM's own Triton attention runs on this backend for a small LLM, and we measure it against vllm-metal.
+- For an overview, read `README.md` and look at `docs/applegpu-pipeline.svg`.
+
+## Terms
+
+Each term has one meaning in this file.
+
+- **MLIR**: a framework in LLVM that builds compilers from reusable parts.
+- **Dialect**: a named set of MLIR operations and types, for example `arith` or `gpu`.
+- **IR** (intermediate representation): the program as the compiler holds it, between the input and the output.
+- **Pass**: one step of the compiler that reads IR and changes it.
+- **Lower**: to change IR into a form that is closer to the hardware.
+- **Kernel**: a function that runs on the GPU, in many threads at the same time.
+- **Per-thread IR**: IR that says what one GPU thread does.
+- **Frontend**: a source of kernels for this project, for example Triton.
+- **Backend**: the part of a compiler that makes code for one kind of hardware.
+- **Emitter**: code that prints lowered IR as text in another language.
+- **MSL** (Metal Shading Language): Apple's C++-based language for GPU programs.
+- **AIR**: the LLVM-based IR that Apple's Metal compiler makes from MSL.
+- **Upstream**: the official LLVM, MLIR or Triton code, without our changes.
+- **TableGen**: an LLVM tool that makes C++ code and documents from `.td` files.
+- **Triton**: a Python language for GPU kernels, and its compiler.
+- **TTIR and TTGIR**: Triton's IR before and after Triton gives each tensor a layout.
+- **Layout**: the rule that says which thread holds which element of a tensor.
+- **Plugin**: our library in `triton-plugin/`, which Triton loads when it runs.
+- **SIMD-group**: 32 threads that run the same instruction together. Triton calls it a warp.
+- **Threadgroup**: a group of threads that share fast threadgroup memory. Triton calls it a program.
+- **`simdgroup_matrix`**: an MSL type for an 8x8 matrix that one SIMD-group holds and multiplies.
+- **Fragment**: the part of a `simdgroup_matrix` that one thread holds.
+- **Opaque layout**: a layout that the program cannot see. Only the hardware knows which thread holds which element.
+- **`coalesce`**: a Triton pass that gives each thread adjacent elements, so that the thread can load them together.
+- **Unified memory**: the CPU and the GPU use the same memory.
+- **Command buffer**: a list of GPU work that Metal sends to the GPU as one unit.
+- **MPS**: PyTorch's backend for Apple GPUs. Its stream is the queue of GPU work that PyTorch uses.
+- **lit and FileCheck**: LLVM's test runner, and its tool that compares output with expected text.
+- **Lit feature**: a name that lit sets when a tool is available. A test that needs a missing feature is reported as unsupported.
+- **Lit substitution**: a name such as `%triton_opt` that lit replaces with a command or a path in a test.
+- **Pin**: a fixed version of a dependency, written in `utils/pins.txt`.
+- **venv**: the Python environment in `.venv/`.
+- **Refactor**: a change to the structure of code that does not change what the code does.
+
+## Where to find information
+
+| What you need | Where it is |
+|---|---|
+| What works today | `README.md` |
+| The plan, step by step, with the findings behind each step | `docs/plan.md` |
+| The reason for each design decision | `docs/design-faq.md` |
+| Operations, types, attributes and passes | Their TableGen descriptions: `include/applegpu/Dialect/AppleGPU/IR/*.td`, `include/applegpu/Conversion/Passes.td` and `triton-plugin/AppleTT.td`. `ninja -C build mlir-doc` makes documents from them. |
+| How the emitter prints each kind of operation | The header and the comments of `lib/Target/MSL/TranslateToMSL.cpp` |
+| How `convert-triton-to-applegpu` lowers each Triton operation | The comment on each conversion pattern in `triton-plugin/ConvertTritonToAppleGPU.cpp` |
+| How to use a test helper | Its usage text: `test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py` |
+| What a test checks | The header of the test file. `test/Target/MSL/` shows what the emitter prints. `test/TritonPlugin/convert_*.mlir` shows what `convert-triton-to-applegpu` converts. |
 
 ## Rules
 
-- Never edit `deps/`: it holds LLVM and Triton as set up by `utils/setup.sh`.
-- Use `git mv` for every move or rename, so history is kept.
-- A refactor must not change behavior. The same tests must pass before and after, except tests deleted together with the code they cover.
-- Every commit that adds or changes behavior includes its test, or the test lands in an earlier commit (test first, then the feature). Never a feature in one commit and its test in a later one; when a feature cannot be tested before other wiring exists, they go in one commit.
-- Try to keep the feature added in a commit as tiny as possible without adding too much scaffolding. And only one feature per new commit.
-- Document a change where it is read: an op's or pass's behavior in its TableGen description (how a conversion lowers each op at its pattern, not in the pass's description), a tool's in its usage text, a test's in its header, a finished or changed step in `docs/plan.md`, a new reason in `docs/design-faq.md`, and what a user would notice in `README.md`'s "What works today". Change this file only when a rule, a command or a folder changes.
+### Changes and commits
 
-## Design rules
+- Do not edit `deps/`. `utils/setup.sh` puts LLVM, Triton and vllm-metal there.
+- Use `git mv` to move or rename a file. Then git keeps the history of the file.
+- A refactor must not change behavior. The same tests must pass before and after the refactor. Exception: you can delete tests together with the code that they test.
+- A commit that adds or changes behavior must include its test. Or the test can come in an earlier commit: first the test, then the feature.
+- Do not put a feature in one commit and its test in a later commit.
+- Sometimes a feature cannot have a test before other code exists. Then put the feature, the other code and the test in one commit.
+- Put only one feature in each commit. Make the feature as small as possible, but do not add much temporary support code to do this.
+- Document each change where people read about it:
+  - The behavior of an operation or a pass: in its TableGen description.
+  - How a conversion lowers each operation: at the conversion pattern, not in the description of the pass.
+  - How a tool works: in its usage text.
+  - What a test checks: in its header.
+  - A step that is complete or that changed: in `docs/plan.md`.
+  - A new reason for a design decision: in `docs/design-faq.md`.
+  - A change that users can see: in "What works today" in `README.md`.
+- Change this file only when a rule, a command or a folder changes.
 
-The reasons are in `docs/design-faq.md`.
+### Design rules
 
-- The backend never depends on a frontend: `include/`, `lib/` and `tools/` never include, link or mention Triton. Triton code may depend on the `applegpu` dialect, never the other way round.
-- Triton is optional. The CMake option `APPLEGPU_ENABLE_TRITON` (off by default; `utils/setup.sh` turns it on unless `--no-triton`) decides whether `triton-plugin/` is built and whether lit sees the Triton tests at all. With it off, Triton affects a user only through the LLVM version.
-- One LLVM: Triton's, the `llvm_hash` in Triton's `cmake/llvm-info.json` at `TRITON_TAG`, never pinned separately. Use only APIs that this LLVM has; where newer LLVMs renamed something, use the name both have (`mlir/Dialect/Arith/IR/Arith.h`, `mlir/Dialect/Func/IR/FuncOps.h`).
-- All decisions, including performance ones, happen in passes. For Triton kernels, Triton's reused passes and our plugin choose layouts, the plugin's `convert-triton-to-applegpu` lowers them to per-thread IR with Triton's own analyses, and `applegpu` passes do the rest. Emitters only print already-lowered IR.
-- An emitter reports unsupported operations with `emitError`. It never prints a guess.
-- Per-thread IR uses upstream MLIR's ops wherever they exist: `gpu` for threads, barriers, shuffles and SIMD-group reductions, and `arith`, `math`, `scf` and `vector`. The `applegpu` dialect holds only what is Apple-specific (pointers in MSL's address spaces and their ops, threadgroup allocation, `simdgroup_matrix`, MSL SIMD-group operations upstream lacks), as `nvgpu` and `amdgpu` do beside `gpu`. Variants MSL has no single operation for are expanded by upstream passes before the emitter (`SubgroupReduceLowering` for clustered reductions).
-- `applegpu-opt` and `applegpu-translate` never link Triton. A Triton kernel compiles entirely inside Triton's process: the plugin runs Triton's passes, our lowering, our passes and the MSL emitter, and stores the MSL and the kernel's metadata on the module as string attributes. Nothing crosses as text; text is for tests, debugging and other frontends.
-- Reuse Triton's passes instead of rewriting them: the TTIR and TTGIR passes in `make_ttir` and `make_ttgir` of `test/runners/triton_to_ttgir.py`, run in Triton's process with target `apple:<family>` and 32 threads per warp. Never use NVIDIA's or AMD's `accelerate_matmul` (it asserts with an Apple target), pipelining (it emits async copies), `prefetch`, or the cluster, TMA, tensor-memory and warp-specialization passes.
-- Pointer arguments need `tt.divisibility = 16`, and unit strides specialized to a constexpr 1; otherwise `coalesce` keeps one element per thread.
-- Everything Apple-specific on the Triton side lives in `triton-plugin/`, never in patches to Triton. The plugin is tied to the exact Triton release and needs Triton built with `TRITON_EXT_ENABLED=1`: rebuild it, and expect small fixes, with every Triton update. It links our `applegpu` libraries but takes MLIR and LLVM from the process that loads it (`libtriton` or `triton-opt`): a second copy of MLIR in one process breaks its global registries.
-- Triton IR is printed, for tests and debugging only, with `--mlir-print-op-generic --mlir-print-local-scope --mlir-print-debuginfo`, so that tools without Triton's dialects read and reprint it unchanged.
-- Launching: never copy data (unified memory), encode on the caller's stream (PyTorch's MPS stream), and never commit or wait per kernel.
-- Hardware facts (SIMD-group width, threadgroup memory, matrix shapes, atomics, `bfloat` support, tile sizes) come from one table keyed by Apple GPU family (`include/applegpu/Hardware.h`), never from constants spread across passes.
-- `simdgroup_matrix<T, 8, 8>` fragments are a known layout, measured on the GPU and given in the description of `#apple_tt.simdgroup_mma` (`triton-plugin/AppleTT.td`); a GPU test fails if it ever changes. M5's `cooperative_tensor` fragments (Metal 4 tensor ops) are opaque and device specific and get a separate, opaque layout.
+`docs/design-faq.md` gives the reason for each design rule.
+
+Some rules state facts. A label shows the status of a fact:
+
+- **Tested**: a test or a measurement shows it.
+- **Not tested**: it still needs a test.
+- **Expected**: a guess, not yet shown.
+
+#### Dependencies
+
+- The backend does not depend on a frontend. Code in `include/`, `lib/` and `tools/` must not include, link or name Triton.
+- Triton code can depend on the `applegpu` dialect. The `applegpu` dialect must not depend on Triton code.
+- Triton is optional. The CMake option `APPLEGPU_ENABLE_TRITON` controls it:
+  - The option is off by default. `utils/setup.sh` turns it on, unless you give `--no-triton`.
+  - The option decides if CMake builds `triton-plugin/`, and if lit sees the Triton tests.
+  - When the option is off, the only effect of Triton on a user is the LLVM version.
+- The project uses one LLVM: the LLVM of Triton. This is the `llvm_hash` in Triton's `cmake/llvm-info.json` at the `TRITON_TAG` pin. Do not pin LLVM separately.
+- Use only the APIs that this LLVM has. Newer LLVM versions renamed some of them. In those cases, use the name that both versions have, for example `mlir/Dialect/Arith/IR/Arith.h` and `mlir/Dialect/Func/IR/FuncOps.h`.
+
+#### Where decisions happen
+
+- Passes make all decisions, including decisions about performance.
+- Emitters only print IR that passes lowered.
+- For Triton kernels:
+  1. Triton's own passes and our plugin choose the layouts.
+  2. The pass `convert-triton-to-applegpu` in the plugin lowers the kernel to per-thread IR. It uses Triton's own analyses.
+  3. The `applegpu` passes do the rest.
+- An emitter reports each operation that it cannot print, with `emitError`. It never prints a guess.
+
+#### Which operations to use
+
+- Per-thread IR uses upstream MLIR operations wherever they exist:
+  - `gpu` for threads, barriers, shuffles and SIMD-group reductions;
+  - `arith`, `math`, `scf` and `vector` for the rest.
+- The `applegpu` dialect holds only what is specific to Apple GPUs:
+  - pointers in the MSL address spaces, and their operations;
+  - threadgroup memory allocation;
+  - `simdgroup_matrix`;
+  - MSL SIMD-group operations that upstream MLIR does not have.
+- The `nvgpu` and `amdgpu` dialects have the same role next to `gpu`.
+- Some operations have variants that MSL cannot do in one operation. Upstream passes expand these variants before the emitter. Example: `SubgroupReduceLowering` expands clustered reductions.
+
+#### Triton
+
+- `applegpu-opt` and `applegpu-translate` do not link Triton.
+- A Triton kernel compiles fully inside Triton's process. The plugin runs these parts, in this order: Triton's passes, our lowering, our passes and the MSL emitter.
+- The plugin stores the MSL and the kernel metadata on the module, as string attributes. Nothing goes from one process to another as text. Text is only for tests, debugging and other frontends.
+- Use Triton's passes. Do not write them again. The passes are the TTIR and TTGIR passes in `make_ttir` and `make_ttgir` in `test/runners/triton_to_ttgir.py`. They run in Triton's process, with the target `apple:<family>` and 32 threads per warp.
+- Do not use these Triton passes:
+  - NVIDIA's or AMD's `accelerate_matmul`: it fails an assertion with an Apple target;
+  - pipelining: it makes asynchronous copies;
+  - `prefetch`;
+  - the cluster, TMA, tensor-memory and warp-specialization passes.
+- Give each pointer argument `tt.divisibility = 16`. Make each unit stride a constant 1 (a constexpr). If you do not, `coalesce` gives each thread only one element.
+- Put all Apple-specific Triton code in `triton-plugin/`. Do not patch Triton.
+- The plugin works only with the exact Triton release that it was built for. It needs a Triton that was built with `TRITON_EXT_ENABLED=1`.
+- Rebuild the plugin after each Triton update. **Expected**: each update needs small fixes.
+- The plugin links our `applegpu` libraries. It takes MLIR and LLVM from the process that loads it (`libtriton` or `triton-opt`). The reason: two copies of MLIR in one process break the global registries of MLIR.
+- Print Triton IR only for tests and debugging. Use `--mlir-print-op-generic --mlir-print-local-scope --mlir-print-debuginfo`. Then tools without Triton's dialects can read the IR and print it again without changes.
+
+#### Launching kernels
+
+- Do not copy data. Apple GPUs have unified memory.
+- Encode each kernel on the stream of the caller, which is PyTorch's MPS stream.
+- Do not commit the command buffer, or wait for it, after each kernel.
+
+#### Hardware facts
+
+- Hardware facts come from one table in `include/applegpu/Hardware.h`. The table has one entry for each Apple GPU family.
+- Examples of hardware facts: the SIMD-group width, threadgroup memory, matrix shapes, atomics, `bfloat` support and tile sizes.
+- Do not put these values as constants in passes.
+- The fragments of `simdgroup_matrix<T, 8, 8>` have a known layout. The description of `#apple_tt.simdgroup_mma` in `triton-plugin/AppleTT.td` gives it.
+  - **Tested** on M4, for `float`, `half` and `bfloat`. `test/TritonPlugin/simdgroup_mma_hardware.metal` checks the layout on the GPU, and fails if it changes.
+  - **Not tested** on M1, M2, M3 and M5 (plan step 1.7).
+- M5's `cooperative_tensor` fragments (Metal 4 tensor operations) are opaque and specific to the device. They get a separate, opaque layout. **Not tested**: no M5 has run the tests.
 
 ## Build and test
 
-`utils/setup.sh` sets up LLVM, Triton and this project, then runs the tests. Versions come from `utils/pins.txt`; LLVM is the prebuilt one Triton's `TRITON_TAG` names in its `cmake/llvm-info.json`, reused from Triton's own copy in `~/.triton/llvm/` or downloaded and checked against that file's checksum. With `--no-triton` only that one file of Triton is fetched. Every step is skipped or incremental when already done, so rerunning it after changing a pin updates only what changed. Options: `--no-triton`, `--with-vllm` (PyTorch, vLLM and vllm-metal in `.venv`; macOS only), `--llvm-build DIR` (an LLVM/MLIR build of your own, which must be from that commit; the script reads `include/llvm/Support/VCSRevision.h`), `--jobs N`, and `PYTHON=<python3.13>` for the venv.
+### Setup
+
+`utils/setup.sh` installs LLVM, Triton and this project. Then it runs the tests.
+
+- The versions come from `utils/pins.txt`.
+- LLVM is the prebuilt LLVM that Triton's `TRITON_TAG` names in its `cmake/llvm-info.json`.
+  - The script uses Triton's own copy in `~/.triton/llvm/`.
+  - If there is no copy, the script downloads LLVM. It checks the download against the checksum in that file.
+- With `--no-triton`, the script fetches only that one file of Triton.
+- The script skips each step that is already done, or it does only the part that changed. So after you change a pin, a new run updates only what changed.
+
+| Option | What it does |
+|---|---|
+| `--no-triton` | Builds without Triton. |
+| `--with-vllm` | Also installs PyTorch, vLLM and vllm-metal in `.venv`. macOS only. |
+| `--llvm-build DIR` | Uses your own LLVM and MLIR build. It must be from the same LLVM commit. The script reads the commit from `include/llvm/Support/VCSRevision.h`. |
+| `--jobs N` | Builds with N jobs at the same time. |
+| `PYTHON=<python3.13>` | An environment variable: the Python for the venv. |
+
+With 16 GB of memory or less, use `--jobs 4`. Triton's default (2 × the number of cores) can use all the memory.
+
+The script makes these folders:
 
 ```text
-build/              this project's build (ignored by git)
+build/              the build of this project (git ignores it)
 deps/llvm-<hash>-<platform>-<build>/  Triton's prebuilt LLVM and MLIR, when ~/.triton/llvm has no copy
-deps/triton/        Triton sources and build at the pinned tag
-deps/vllm-metal/    vllm-metal sources at the pinned tag (--with-vllm)
-.venv/              Python venv: lit (requirements.txt), and Triton (editable) unless --no-triton
+deps/triton/        Triton sources and build, at the pinned tag
+deps/vllm-metal/    vllm-metal sources, at the pinned tag (--with-vllm)
+.venv/              the venv: lit (requirements.txt), and Triton (editable) unless --no-triton
 ```
 
-After setup, rebuild and test with `ninja -C build check-applegpu`. By hand:
+### Build and run the tests
+
+After the setup, rebuild and test with `ninja -C build check-applegpu`.
+
+To build by hand:
 
 ```sh
 cmake -G Ninja -S . -B build \
@@ -65,74 +218,170 @@ cmake -G Ninja -S . -B build \
 ninja -C build check-applegpu
 ```
 
-Run one test (build the tools first):
+To run one test, build the tools first:
 
 ```sh
 ninja -C build applegpu-opt applegpu-translate
 .venv/bin/lit -v build/test/Target/MSL/msl_emit.mlir
 ```
 
-- Without `-DMLIR_INCLUDE_TESTS=ON` the `check-applegpu` target does not exist.
-- Triton support is off by default: add `-DAPPLEGPU_ENABLE_TRITON=ON` to build the Triton plugin and run the Triton tests. It needs a Triton build, in `deps/triton/build/*` or given as `APPLEGPU_TRITON_BUILD_DIR`, and `cmake` fails without one. With it off, nothing of Triton is looked for or built, and lit lists no test in `test/Triton`, `test/TritonPlugin` or `test/Integration/Triton` (`test/triton_support.mlir` checks both cases with `lit --show-tests`; `lit -D applegpu_enable_triton=0|1` overrides the build's setting).
-- With Triton support on, the top-level `CMakeLists.txt` builds `triton-plugin/` as an `ExternalProject` into `build/triton-plugin/` (ninja target `apple-triton-plugin`), with Triton's LLVM and compiler, and `check-applegpu` rebuilds it.
-- Re-run `cmake` after moving files or changing any `CMakeLists.txt`.
-- Removing a target leaves its old binary in `build/bin`. Delete `build/` and re-run `cmake` when that matters.
-- `ninja -C build mlir-doc` builds the dialect docs from TableGen.
-- The top-level `CMakeLists.txt` has an untested branch for monolithic LLVM builds (`LLVM_EXTERNAL_PROJECTS`), inherited from MLIR's `standalone` example. It is not documented or supported, and may be removed.
-- `docs/applegpu-pipeline.svg` is the pipeline diagram used by `README.md`, and `docs/design-faq.md` gives the reason for each design decision in short answers. Keep both in step with the design rules and `docs/plan.md`.
-- Tests use only `FileCheck` and `not` of LLVM's tools: Triton's LLVM ships no `count`, and no `lit`, which comes from `requirements.txt`.
-- `test/Target/MSL/` tests also compile the emitter's output with `xcrun metal` when lit has the `metal` feature. `test/Integration/` runs kernels on the GPU: `applegpu-translate`, `xcrun metal` and `metallib`, then `%run_grid`, checked with FileCheck or `diff`. It needs full Xcode and the Metal toolchain, and is reported as unsupported otherwise.
-- With Triton support on, the Triton tests use two optional CMake cache variables, `APPLEGPU_TRITON_PYTHON` (a Python that can `import triton`) and `APPLEGPU_TRITON_OPT` (`triton-opt` from the same build). When unset, `test/CMakeLists.txt` looks for `.venv/bin/python` and `triton-opt` in `APPLEGPU_TRITON_BUILD_DIR`. The `cmake` output prints the paths it found (`Triton build: ...`, `Triton for tests: ...`). Lit features: `metal` (the Metal toolchain works), `triton`, `apple-triton-plugin` and `vllm` (the Triton Python finds `vllm`); substitutions `%triton_python`, `%triton_opt`, `%triton_tensor_layout`, `%triton_to_ttgir`, `%apple_triton_plugin` and `%vllm_dir`. Without them, the Triton tests are unsupported. With them, `test/Triton/plugin_extend_with.py` fails if Triton was built without `TRITON_EXT_ENABLED=1`. The Triton test folders also take `.py` tests.
-- The venv uses Python 3.13, because vllm-metal requires `>=3.12,<3.14`. Triton's build is tied to one Python version (`build/cmake.<platform>-cpython-3.13`), so changing Python means a new `.venv` and a full Triton rebuild. Keep only one build folder in `deps/triton/build/`: the tests take the first `build/*/bin/triton-opt`.
-- With 16 GB of memory or less, pass `--jobs 4`: Triton's default (2 × cores) can run the machine out of memory.
-- `git clean -fdx` deletes `deps/` and `.venv/` with it; use `git clean -fdx -e deps/ -e .venv/`.
+### CMake
+
+- Without `-DMLIR_INCLUDE_TESTS=ON`, there is no `check-applegpu` target.
+- Run `cmake` again after you move files or change a `CMakeLists.txt`.
+- When you remove a target, its old binary stays in `build/bin`. If that causes a problem, delete `build/` and run `cmake` again.
+- `ninja -C build mlir-doc` makes the documents of the dialect from TableGen.
+- The top-level `CMakeLists.txt` has a branch for monolithic LLVM builds (`LLVM_EXTERNAL_PROJECTS`). A monolithic build builds LLVM and this project together. The branch comes from MLIR's `standalone` example. **Not tested.** It is not documented or supported, and we can remove it.
+- `git clean -fdx` also deletes `deps/` and `.venv/`. To keep them, use `git clean -fdx -e deps/ -e .venv/`.
+
+### Triton support
+
+- Triton support is off by default. To build the Triton plugin and run the Triton tests, add `-DAPPLEGPU_ENABLE_TRITON=ON`.
+- Triton support needs a Triton build, in `deps/triton/build/*` or in the folder that `APPLEGPU_TRITON_BUILD_DIR` gives. Without one, `cmake` fails.
+- When Triton support is off:
+  - The build does not look for any part of Triton, and does not build any.
+  - lit lists no tests in `test/Triton`, `test/TritonPlugin` or `test/Integration/Triton`.
+- `test/triton_support.mlir` checks both cases with `lit --show-tests`. `lit -D applegpu_enable_triton=0` (or `=1`) overrides the setting of the build.
+- When Triton support is on, the top-level `CMakeLists.txt` builds `triton-plugin/` as an `ExternalProject` into `build/triton-plugin/`.
+  - An `ExternalProject` is a CMake feature that builds a separate project as one step of this build.
+  - The ninja target is `apple-triton-plugin`.
+  - It uses Triton's LLVM and compiler.
+  - `check-applegpu` rebuilds it.
+- The Triton tests use two optional CMake cache variables:
+  - `APPLEGPU_TRITON_PYTHON`: a Python that can `import triton`;
+  - `APPLEGPU_TRITON_OPT`: `triton-opt` from the same Triton build.
+- If you do not set them, `test/CMakeLists.txt` looks for `.venv/bin/python`, and for `triton-opt` in `APPLEGPU_TRITON_BUILD_DIR`.
+- The output of `cmake` shows the paths that it found: `Triton build: ...` and `Triton for tests: ...`.
+- Without that Python and `triton-opt`, lit reports the Triton tests as unsupported.
+- With them, `test/Triton/plugin_extend_with.py` fails if Triton was built without `TRITON_EXT_ENABLED=1`.
+- The Triton test folders also accept `.py` tests.
+
+Lit features:
+
+| Feature | lit sets it when |
+|---|---|
+| `metal` | the Metal toolchain works |
+| `triton` | Triton support is on, and the Triton Python and `triton-opt` work |
+| `apple-triton-plugin` | the build has the Triton plugin |
+| `vllm` | the Triton Python can find `vllm` |
+
+Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%triton_tensor_layout`, `%triton_to_ttgir`, `%apple_triton_plugin` and `%vllm_dir`.
+
+### Tests
+
+- Tests use only `FileCheck` and `not` from the LLVM tools. The reason: Triton's LLVM does not include `count` or `lit`. lit comes from `requirements.txt`.
+- When lit has the `metal` feature, the tests in `test/Target/MSL/` also compile the output of the emitter with `xcrun metal`.
+- `test/Integration/` runs kernels on the GPU:
+  1. `applegpu-translate` prints the MSL.
+  2. `xcrun metal` and `metallib` compile it.
+  3. `%run_grid` runs it.
+  4. FileCheck or `diff` checks the output.
+- `test/Integration/` needs the full Xcode and the Metal toolchain. Without them, lit reports these tests as unsupported, not as failed.
+
+### Python and the Triton build
+
+- The venv uses Python 3.13, because vllm-metal needs a Python from 3.12 up to, but not including, 3.14.
+- Each Triton build works with only one Python version (`build/cmake.<platform>-cpython-3.13`). So if you change the Python version, you need a new `.venv` and a full Triton rebuild.
+- Keep only one build folder in `deps/triton/build/`. The tests use the first `build/*/bin/triton-opt`.
+
+### Documents
+
+- `docs/applegpu-pipeline.svg` is the pipeline diagram in `README.md`.
+- `docs/design-faq.md` gives the reason for each design decision, in short answers.
+- Keep both up to date with the design rules and `docs/plan.md`.
 
 ## Layout
 
 ```text
 include/applegpu/
-  Hardware.h               hardware facts by Apple GPU family
+  Hardware.h               hardware facts for each Apple GPU family
   Dialect/AppleGPU/IR/     AppleGPUDialect.td, AppleGPUOps.td, AppleGPUTypes.td
                            and headers
-  Conversion/              Passes.td, one folder per pass
+  Conversion/              Passes.td, and one folder for each pass
   Target/MSL/              MSLEmitter.h
-lib/                       mirrors include/
+lib/                       the same structure as include/
   Dialect/AppleGPU/IR/
   Conversion/
   Target/MSL/
 tools/
   applegpu-opt/
-  applegpu-translate/      only main(): registers translations
-runtime/                   later: Metal runtime library (C interface, applegpu_* functions)
-triton-plugin/             Triton plugin (only with APPLEGPU_ENABLE_TRITON): Apple matrix layout,
-                           apple-accelerate-matmul and convert-triton-to-applegpu; links the
-                           applegpu libraries, never linked into applegpu-opt
+  applegpu-translate/      only main(): registers the translations
+triton-plugin/             the Triton plugin (only with APPLEGPU_ENABLE_TRITON): the Apple
+                           matrix layout, apple-accelerate-matmul and convert-triton-to-applegpu.
+                           It links the applegpu libraries. applegpu-opt never links it.
 test/
   Dialect/AppleGPU/        ops.mlir, invalid.mlir, commandline.mlir
-  Conversion/              one folder per pass
-  Target/MSL/              emitter output tests
+  Conversion/              one folder for each pass
+  Target/MSL/              tests of the emitter output
   Triton/                  needs Triton, no GPU (plugin loading, TTGIR capture)
   TritonPlugin/            tests of triton-plugin/, in Triton's tools
-  Integration/             GPU runs (Triton/ for Triton kernels, .py tests)
-  runners/                 run_grid.mm, triton_to_ttgir.py, run_kernel.py (helpers, not tests)
-benchmarks/                Qwen3-0.6B served by vLLM on vllm-metal: run_all.sh, run_arm.sh,
+  Integration/             runs on the GPU (Triton/ for Triton kernels, .py tests)
+  runners/                 run_grid.mm and triton_to_ttgir.py (helpers, not tests)
+benchmarks/                vLLM serves Qwen3-0.6B on vllm-metal: run_all.sh, run_arm.sh,
                            ablate_attention.py, summarize.py (usage in each header)
-  runs/                    each run's raw outputs, <date>-<chip> (ignored by git)
-  results/                 one summary per machine, <chip>-<memory>gb.md
+  runs/                    the raw outputs of each run, <date>-<chip> (git ignores it)
+  results/                 one summary for each machine, <chip>-<memory>gb.md
 utils/                     setup.sh, pins.txt and other workflow scripts
 docs/                      plan.md, design-faq.md, applegpu-pipeline.svg
 ```
 
-Conventions:
+Planned, not in the repository yet:
 
-- C++ is formatted with `clang-format` in LLVM style (`.clang-format` at the root), as MLIR and Triton are.
-- A literal argument (a number, `true`/`false`, `nullptr`) gets its parameter's name, LLVM style; variables and named constants need none, since their names already say what they are: `getMatrixOrder(rank, /* rowMajor= */ true)`, `DotOperandEncodingAttr::get(ctx, /* opIdx= */ 0, mma, /* kWidth= */ 0)`, with a space inside each side of the comment.
-- Includes use the full path, for example `#include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"`.
-- The C++ namespace is `mlir::applegpu`. Library names are `MLIRAppleGPU...`.
-- Dialect libraries use `add_mlir_dialect_library`, passes `add_mlir_conversion_library` and emitters `add_mlir_translation_library`.
-- Capitalized test folders mirror code layers. Lowercase folders hold helpers, not tests.
-- The `--show-dialects` check lives in `test/Dialect/AppleGPU/commandline.mlir`, named after upstream's `mlir/test/mlir-opt/commandline.mlir`.
-- Version numbers live only in `utils/pins.txt`. Scripts read the pins, and whatever a pinned project names (vllm-metal names its vLLM and torch) is derived from it, not pinned again. Comments, `README.md` and the FAQ name a pin (`TRITON_TAG`, `PYTHON_VERSION`) instead of its value, so that changing a pin changes no text. This file and `docs/plan.md`, which record what was checked with which version, are the exception.
-- Comments, docstrings and test headers describe what exists now: no future steps, plan step numbers or names of things not yet written. Make the code general enough that a later step needs only a small edit instead.
+- `runtime/`: a Metal runtime library, with a C interface of `applegpu_*` functions.
+- `test/runners/run_kernel.py`: a test helper (plan step 1.12).
 
-Upstream MLIR (`mlir/` in LLVM) is the reference for structure: `lib/Target/Cpp` for the emitter, and `NVGPU`, `GPUToNVVM` and `test/Integration/GPU/CUDA` for the NVIDIA equivalents of each layer.
+## Conventions
+
+- Format C++ with `clang-format` in LLVM style. The settings are in `.clang-format` at the root. MLIR and Triton use the same style.
+- Give each literal argument the name of its parameter, in LLVM style. A literal is a number, `true`, `false` or `nullptr`. Put a space inside each side of the comment. Example: `getMatrixOrder(rank, /* rowMajor= */ true)`.
+- Variables and named constants do not need a parameter name, because their own names already say what they are. Example: `DotOperandEncodingAttr::get(ctx, /* opIdx= */ 0, mma, /* kWidth= */ 0)`.
+- Write each include with the full path, for example `#include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"`.
+- The C++ namespace is `mlir::applegpu`. Library names start with `MLIRAppleGPU`.
+- Use `add_mlir_dialect_library` for dialect libraries, `add_mlir_conversion_library` for passes and `add_mlir_translation_library` for emitters.
+- A test folder with a capital letter mirrors a layer of the code. A folder with a lowercase name holds helpers, not tests.
+- The `--show-dialects` check is in `test/Dialect/AppleGPU/commandline.mlir`. The name comes from upstream's `mlir/test/mlir-opt/commandline.mlir`.
+- Version numbers are only in `utils/pins.txt`:
+  - Scripts read the pins.
+  - A pinned project can name other versions. For example, vllm-metal names its vLLM and torch versions. Scripts get these versions from the pinned project. Do not pin them again.
+  - Comments, `README.md` and the FAQ use the name of a pin (`TRITON_TAG`, `PYTHON_VERSION`), not its value. Then a change to a pin changes no text.
+  - Exception: this file and `docs/plan.md` give values, because they record which version we checked.
+- Write comments as "Comments" below says.
+- Use upstream MLIR (`mlir/` in LLVM) as the model for the structure:
+  - `lib/Target/Cpp` for the emitter;
+  - `NVGPU`, `GPUToNVVM` and `test/Integration/GPU/CUDA` for the NVIDIA version of each layer.
+
+## Comments
+
+This section is the only place where the comment style is written. It applies to code comments, docstrings, TableGen descriptions and test headers. People read them with the code in front of them.
+
+Write each comment in this order:
+
+1. What the code does, in plain words. Start with a verb: "Prints an `arith.constant`.", "Finds, for each 8x8 fragment ...". Start a test header with "Checks ...".
+2. The rule that the code follows, in concrete terms. Example: "its position in thread 0 rounded down to multiples of 8". Do not give the derivation. In a test header, say why the expected values are correct. A small table of registers or coordinates is fine.
+3. The limits, and what the code rejects. Give the reason for each in a clause.
+
+Also:
+
+- Show the output when there is one, for example the MSL that the code prints: `float4(1.5f)`, not `float4(...)`.
+- Define each term that a comment introduces, for example "8x8 fragment (one `simdgroup_matrix`)" or "top-left corner".
+- Write one idea in each sentence.
+- Use "it", "which" and "each" only when the noun that they refer to is clear.
+- Keep comments to a few lines. Put measurements in the header of the GPU test and in `docs/plan.md`.
+- Describe only what exists now. Do not name future steps, plan step numbers or things that do not exist yet. Make the code general enough that a later step needs only a small edit.
+- When you change a comment, rewrite all of it in this style, even for a small addition.
+
+Example: `fragmentRegisters` in `triton-plugin/ConvertTritonToAppleGPU.cpp`.
+
+```cpp
+// Finds, for each 8x8 fragment of `type` (one simdgroup_matrix), the two
+// registers this thread holds in it: fragments[top-left corner of the
+// fragment] = {left element, right element}.
+//
+// Each thread holds two side-by-side elements of every fragment. So a
+// register's fragment is its position in thread 0 rounded down to
+// multiples of 8, and an odd column means the right element.
+//
+// Correct only when both sizes of `type` are multiples of 8, as
+// SimdgroupDotOpConversion checks: below 8, toLinearLayout gives some lanes
+// a zero basis, and a fragment repeats elements.
+```
