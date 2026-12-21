@@ -366,7 +366,7 @@ This section is the only place where the comment style is written. It applies to
 Write each comment in this order:
 
 1. What the code does, in plain words. Start with a verb: "Prints an `arith.constant`.", "Finds, for each 8x8 fragment ...". Start a test header with "Checks ...".
-2. The rule that the code follows, in concrete terms. Example: "its position in thread 0 rounded down to multiples of 8". Do not give the derivation. In a test header, say why the expected values are correct. A small table of registers or coordinates is fine.
+2. The rule that the code follows, in concrete terms. Example: "its position in thread 0 rounded down to multiples of 8". Do not give the derivation. In a test, say why the expected values are correct. A small table of registers or coordinates is fine.
 3. The limits, and what the code rejects. Give the reason for each in a clause.
 
 Also:
@@ -375,7 +375,11 @@ Also:
 - Define each term that a comment introduces, for example "8x8 fragment (one `simdgroup_matrix`)" or "top-left corner".
 - Write one idea in each sentence.
 - Use "it", "which" and "each" only when the noun that they refer to is clear.
-- Keep comments to a few lines. Put measurements in the header of the GPU test and in `docs/plan.md`.
+- Keep comments to a few lines.
+- Do not name a chip, such as M4, in a comment. State what you expect on every Apple GPU, with the reason in one clause.
+  - Example: "Every Apple GPU is expected to round to nearest, since Apple's compiler fixes the rounding in AIR."
+  - Put the evidence in `docs/plan.md`: measurements on one chip, and sources such as Mesa.
+- When a test has several cases, put the reason for each case just above its code. Put its CHECK lines just below that code. Keep only the general rule in the header.
 - Describe only what exists now. Do not name future steps, plan step numbers or things that do not exist yet. Make the code general enough that a later step needs only a small edit.
 - When you change a comment, rewrite all of it in this style, even for a small addition.
 

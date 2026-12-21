@@ -840,14 +840,14 @@ private:
   // - The reduction covers the whole SIMD-group: no cluster, or a cluster of
   //   the SIMD-group's width with stride 1. MSL has no smaller clusters;
   //   applegpu-expand-subgroup-reduce expands scalar ones into gpu.shuffle.
-  // - Integer reductions wrap in the value's own width, i8 and i16 included
-  //   (measured on an Apple M4). minsi and maxsi read the value as signed
-  //   with as_type, and the result is converted back to unsigned.
-  // - On an Apple M4, in every math mode of the MSL compiler, simd_min and
-  //   simd_max skip NaN lanes and give NaN only when every lane is NaN, and
-  //   of +0.0 and -0.0 give either: minnumf and maxnumf. minimumf and
-  //   maximumf, where any NaN lane gives NaN and -0.0 is below +0.0, have no
-  //   MSL function; applegpu-expand-subgroup-reduce expands scalar ones too.
+  // - Integer reductions wrap in the value's own width, i8 and i16 included,
+  //   since the values are unsigned. minsi and maxsi read the value as
+  //   signed with as_type, and convert the result back to unsigned.
+  // - simd_min and simd_max are expected to skip NaN lanes and to order
+  //   +0.0 and -0.0 either way, as minnumf and maxnumf do, since the
+  //   hardware's min and max skip a NaN operand (Mesa's agx_fminmax_to).
+  //   minimumf and maximumf have no MSL function;
+  //   applegpu-expand-subgroup-reduce expands scalar ones too.
   // - The value is an isSimdgroupElement type or a vector of one; the
   //   verifier has checked that the kind takes it. MSL's and, or and xor
   //   take integers only, as these kinds do.
@@ -1005,8 +1005,8 @@ private:
   //
   // MSL widens exactly and narrows by rounding to nearest, ties to even, in
   // every math mode, which is truncf's default rounding (unless compiled
-  // with -fmetal-rtz-fp-conversion). On M4 a NaN stays NaN and overflow
-  // gives infinity (test/Integration/arith_float_cast_run.mlir).
+  // with -fmetal-rtz-fp-conversion). A NaN is expected to stay NaN, and
+  // overflow to give infinity, as in IEEE 754.
   //
   // truncf's other rounding modes fail. Fast-math flags only relax the op,
   // so the exact conversion is printed without them.
