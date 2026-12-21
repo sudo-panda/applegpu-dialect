@@ -1,7 +1,7 @@
-// apple-accelerate-matmul on hand-written TTGIR, in the style of Triton's
-// test/TritonGPU/accelerate-matmul.mlir: which dots take the
+// Checks apple-accelerate-matmul on hand-written TTGIR, in the style of
+// Triton's test/TritonGPU/accelerate-matmul.mlir: which dots take the
 // #apple_tt.simdgroup_mma layout, with which SIMD-group grid, and which stay
-// FMA dots.
+// FMA dots, with which inputs extended to f32.
 //
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file -apple-accelerate-matmul | FileCheck %s
@@ -89,17 +89,33 @@ module attributes {"ttg.target" = "apple:m1", "ttg.num-ctas" = 1 : i32, "ttg.num
 
 // -----
 
-// Dots that stay FMA dots: an f16 accumulator, fp8 inputs, M not a multiple
-// of 8, and a batched 3-D dot.
+// Checks the dots that stay FMA dots: an f16 accumulator, f32 or fp8 inputs,
+// M or N not a multiple of 8, and a batched 3-D dot. When the inputs are f16
+// or bf16 and the accumulator is f32, each input gets an arith.extf to f32
+// in its own #ttg.dot_op layout, and the dot takes the extended inputs.
+// Inputs of the accumulator's type, and fp8 inputs, stay as they are.
 // CHECK-NOT: apple_tt
 // CHECK-LABEL: @f16_accumulator
-// CHECK: tt.dot {{.*}} -> tensor<64x64xf16, #blocked>
+// CHECK-NOT: arith.extf
+// CHECK: tt.dot %arg0, %arg1, %arg2 : {{.*}} -> tensor<64x64xf16, #blocked>
+// CHECK-LABEL: @f32_inputs
+// CHECK-NOT: arith.extf
+// CHECK: tt.dot %arg0, %arg1, %arg2 : {{.*}} -> tensor<4x64xf32, #blocked>
 // CHECK-LABEL: @fp8_inputs
-// CHECK: tt.dot {{.*}} -> tensor<64x64xf32, #blocked>
+// CHECK-NOT: arith.extf
+// CHECK: tt.dot %arg0, %arg1, %arg2 : {{.*}} -> tensor<64x64xf32, #blocked>
 // CHECK-LABEL: @m_not_multiple_of_8
-// CHECK: tt.dot {{.*}} -> tensor<4x64xf32, #blocked>
+// CHECK: %[[A:.+]] = arith.extf %arg0 : tensor<4x32xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> to tensor<4x32xf32, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>
+// CHECK: %[[B:.+]] = arith.extf %arg1 : tensor<32x64xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> to tensor<32x64xf32, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>
+// CHECK: tt.dot %[[A]], %[[B]], %arg2 : {{.*}} -> tensor<4x64xf32, #blocked>
+// CHECK-LABEL: @bf16_n_not_multiple_of_8
+// CHECK: %[[A:.+]] = arith.extf %arg0 : tensor<64x32xbf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> to tensor<64x32xf32, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>
+// CHECK: %[[B:.+]] = arith.extf %arg1 : tensor<32x4xbf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> to tensor<32x4xf32, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>
+// CHECK: tt.dot %[[A]], %[[B]], %arg2 : {{.*}} -> tensor<64x4xf32, #blocked>
 // CHECK-LABEL: @batched
-// CHECK: tt.dot {{.*}} -> tensor<2x16x16xf32, #blocked1>
+// CHECK: %[[A:.+]] = arith.extf %arg0 : tensor<2x16x16xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked1}>> to tensor<2x16x16xf32, #ttg.dot_op<{opIdx = 0, parent = #blocked1}>>
+// CHECK: %[[B:.+]] = arith.extf %arg1 : tensor<2x16x16xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked1}>> to tensor<2x16x16xf32, #ttg.dot_op<{opIdx = 1, parent = #blocked1}>>
+// CHECK: tt.dot %[[A]], %[[B]], %arg2 : {{.*}} -> tensor<2x16x16xf32, #blocked1>
 // CHECK-NOT: apple_tt
 #blocked = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [4, 8], warpsPerCTA = [4, 1], order = [1, 0]}>
 #blocked1 = #ttg.blocked<{sizePerThread = [1, 1, 4], threadsPerWarp = [1, 4, 8], warpsPerCTA = [1, 4, 1], order = [2, 1, 0]}>
@@ -109,6 +125,12 @@ module attributes {"ttg.target" = "apple:m1", "ttg.num-ctas" = 1 : i32, "ttg.num
                            %c: tensor<64x64xf16, #blocked>) -> tensor<64x64xf16, #blocked> {
     %d = tt.dot %a, %b, %c : tensor<64x32xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<32x64xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<64x64xf16, #blocked>
     tt.return %d : tensor<64x64xf16, #blocked>
+  }
+  tt.func @f32_inputs(%a: tensor<4x32xf32, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>,
+                      %b: tensor<32x64xf32, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>,
+                      %c: tensor<4x64xf32, #blocked>) -> tensor<4x64xf32, #blocked> {
+    %d = tt.dot %a, %b, %c : tensor<4x32xf32, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<32x64xf32, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<4x64xf32, #blocked>
+    tt.return %d : tensor<4x64xf32, #blocked>
   }
   tt.func @fp8_inputs(%a: tensor<64x32xf8E4M3FN, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>,
                       %b: tensor<32x64xf8E4M3FN, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>,
@@ -121,6 +143,12 @@ module attributes {"ttg.target" = "apple:m1", "ttg.num-ctas" = 1 : i32, "ttg.num
                                %c: tensor<4x64xf32, #blocked>) -> tensor<4x64xf32, #blocked> {
     %d = tt.dot %a, %b, %c : tensor<4x32xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<32x64xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<4x64xf32, #blocked>
     tt.return %d : tensor<4x64xf32, #blocked>
+  }
+  tt.func @bf16_n_not_multiple_of_8(%a: tensor<64x32xbf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>,
+                                    %b: tensor<32x4xbf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>,
+                                    %c: tensor<64x4xf32, #blocked>) -> tensor<64x4xf32, #blocked> {
+    %d = tt.dot %a, %b, %c : tensor<64x32xbf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<32x4xbf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<64x4xf32, #blocked>
+    tt.return %d : tensor<64x4xf32, #blocked>
   }
   tt.func @batched(%a: tensor<2x16x16xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked1}>>,
                    %b: tensor<2x16x16xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked1}>>,
