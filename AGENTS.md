@@ -284,6 +284,15 @@ Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%trito
 - Each Triton build works with only one Python version (`build/cmake.<platform>-cpython-3.13`). So if you change the Python version, you need a new `.venv` and a full Triton rebuild.
 - Keep only one build folder in `deps/triton/build/`. The tests use the first `build/*/bin/triton-opt`.
 
+### Known failures
+
+- If `xcrun metal` fails, run `xcodebuild -downloadComponent MetalToolchain`.
+  - **Tested** on 2026-12-19: an Xcode update removed the Metal toolchain, and this command installed it again.
+- If the MLX backend of vllm-metal fails at startup with `as_strided(): incompatible function arguments`, install the nanobind version that vllm-metal pins.
+  - This failure came after a pip change.
+  - **Tested**: `pip install nanobind==3.1.0` and a rebuild of the Metal kernels of vllm-metal fixed it.
+  - **Expected**: `utils/setup.sh --with-vllm --jobs 4` does the same. The `[build]` extra of vllm-metal pins nanobind, and the script always rebuilds the kernels.
+
 ### Documents
 
 - `docs/applegpu-pipeline.svg` is the pipeline diagram in `README.md`.

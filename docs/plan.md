@@ -27,7 +27,19 @@ What is built next, in order, and why. Each step ends with the check that shows 
    16. **Fused MoE**: `vllm/model_executor/layers/fused_moe/fused_moe.py`. One dot in a K loop, from 16×128·128×64 to 128×64·64×128 with the default configurations. *Done when* it matches a torch reference MoE layer for the default configurations.
    17. **vLLM's worker kernels**: loops and early returns, `tt.reduce`, pointer tables (`tt.int_to_ptr`) and integer atomics. Most of what they need exists by then. Atomics need a conversion, and the emitter must print `applegpu.atomic_rmw`: `coalesce` gives an atomic up to 128 bits per thread, and MSL has no vector atomics, so each becomes one scalar atomic per element. *Done when* each matches the torch replacement vllm-metal uses for it.
 
-   Software pipelining (prefetching the next loop iteration into registers), a plugin pass after `combine_tensor_select_and_if` where Triton's own pipelining runs, is added only if measurements on steps 13–16 show a loss.
+   Do this performance work only when measurements on steps 13–16 show a loss:
+   - Software pipelining: prefetch the next loop iteration into registers. It is a plugin pass after `combine_tensor_select_and_if`, where Triton's own pipelining runs.
+   - Load `simdgroup_matrix` operands from threadgroup memory with `simdgroup_load`, instead of `local_load` and `from_thread_elements`.
+   - Do `ttg.convert_layout` with shuffles inside a SIMD-group. Or use `simdgroup_barrier` when the conversion stays inside each SIMD-group (`isCvtDimSync` on warp).
+   - Print `arith.truncf` to `bf16` as MSL's `bfloat(x)`, instead of about ten integer operations. Do this only where the compiler bug in step 10 cannot occur. See the NOTE on `emitTruncToBfloat`.
+
+   Gaps to fix when a kernel needs them:
+   - The emitter has no cast from integer to float. So the GPU tests store float data.
+   - The emitter does integer arithmetic only on 32-bit and 64-bit types. So expanded i8 and i16 reductions, which shuffle i8 and i16 values, do not print. f16 reductions print.
+   - The emitter cannot shuffle `bf16` values, because MSL has no shuffle for `bfloat`.
+   - `run_grid` has only f32 buffers and i32 scalars.
+   - Threadgroup memory cannot hold pointers, because an `!applegpu.ptr` cannot point to a pointer. A fix can store them as integers, with `applegpu.ptr_to_int`.
+   - No pass checks threadgroup memory against the limit of the GPU family, and `include/applegpu/Hardware.h` has no such limit. **Tested**: an oversized threadgroup array compiles and links. Then the pipeline creation fails with `XPC_ERROR_CONNECTION_INTERRUPTED`.
 
    Not planned as steps yet, but not to be forgotten:
    - Math mode for compiling MSL: `xcrun metal` and `MTLCompileOptions` default to `fast`, which assumes there are no NaNs or infinities, so unordered comparisons and NaN propagation are not kept. Choose `relaxed` (keeps NaNs and infinities) or `safe` for Triton kernels, and test NaN inputs on the GPU.
