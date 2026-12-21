@@ -157,6 +157,47 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
 
 // -----
 
+// A simdgroup_mma dot of f16 times bf16 does not convert:
+// simdgroup_multiply_accumulate needs a and b of one type (f16, bf16 or
+// f32), and c of f32.
+#mma = #apple_tt.simdgroup_mma<{warpsPerCTA = [1, 1]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @simdgroup_dot_f16_bf16(%a: tensor<8x8xf16, #ttg.dot_op<{opIdx = 0, parent = #mma}>>, %b: tensor<8x8xbf16, #ttg.dot_op<{opIdx = 1, parent = #mma}>>, %c: tensor<8x8xf32, #mma>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.dot'}}
+    %d = tt.dot %a, %b, %c : tensor<8x8xf16, #ttg.dot_op<{opIdx = 0, parent = #mma}>> * tensor<8x8xbf16, #ttg.dot_op<{opIdx = 1, parent = #mma}>> -> tensor<8x8xf32, #mma>
+    tt.return
+  }
+}
+
+// -----
+
+// Nor one with K = 4: M, N and K must be multiples of 8. With K = 4, a
+// fragment of a would hold columns 0-3 twice and one of b rows 0-3 twice, so
+// each product would be counted twice.
+#mma = #apple_tt.simdgroup_mma<{warpsPerCTA = [1, 1]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @simdgroup_dot_k4(%a: tensor<8x4xf32, #ttg.dot_op<{opIdx = 0, parent = #mma}>>, %b: tensor<4x8xf32, #ttg.dot_op<{opIdx = 1, parent = #mma}>>, %c: tensor<8x8xf32, #mma>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.dot'}}
+    %d = tt.dot %a, %b, %c : tensor<8x4xf32, #ttg.dot_op<{opIdx = 0, parent = #mma}>> * tensor<4x8xf32, #ttg.dot_op<{opIdx = 1, parent = #mma}>> -> tensor<8x8xf32, #mma>
+    tt.return
+  }
+}
+
+// -----
+
+// Nor one with a nonzero maxNumImpreciseAcc, as on the FMA path (only fp8
+// dots set it).
+#mma = #apple_tt.simdgroup_mma<{warpsPerCTA = [1, 1]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @simdgroup_dot_max_num_imprecise_acc(%a: tensor<8x8xf32, #ttg.dot_op<{opIdx = 0, parent = #mma}>>, %b: tensor<8x8xf32, #ttg.dot_op<{opIdx = 1, parent = #mma}>>, %c: tensor<8x8xf32, #mma>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.dot'}}
+    %d = tt.dot %a, %b, %c {maxNumImpreciseAcc = 4 : i32} : tensor<8x8xf32, #ttg.dot_op<{opIdx = 0, parent = #mma}>> * tensor<8x8xf32, #ttg.dot_op<{opIdx = 1, parent = #mma}>> -> tensor<8x8xf32, #mma>
+    tt.return
+  }
+}
+
+// -----
+
 // A local_alloc without a tensor makes a buffer that other ops write
 // (ttg.local_store), which have no conversion.
 #shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>

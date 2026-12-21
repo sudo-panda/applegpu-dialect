@@ -23,6 +23,10 @@ namespace mlir::applegpu {
 /// supports.
 constexpr unsigned simdgroupWidth = 32;
 
+/// The rows and columns of a simdgroup_matrix, the matrix a SIMD-group
+/// multiplies: 8 x 8 on every Apple GPU family Metal supports.
+constexpr unsigned simdgroupMatrixSize = 8;
+
 } // namespace mlir::applegpu
 
 #endif // APPLEGPU_HARDWARE_H

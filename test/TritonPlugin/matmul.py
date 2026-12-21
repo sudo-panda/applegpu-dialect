@@ -1,8 +1,9 @@
-# apple-accelerate-matmul on a plain GEMM (fp16 in, f32 accumulate, K loop).
-# The dot and its accumulator take the simdgroup_matrix layout; A and B reach
-# it through threadgroup memory, and the only layout conversion left is the
-# one before the store. The TTGIR, with the plugin's layout in it, survives a
-# round trip through applegpu-opt unchanged.
+# apple-accelerate-matmul and convert-triton-to-applegpu on a plain GEMM
+# (fp16 in, f32 accumulate, K loop). The dot and its accumulator take the
+# simdgroup_matrix layout; A and B reach it through threadgroup memory, and
+# the only layout conversion left is the one before the store. The TTGIR,
+# with the plugin's layout in it, survives a round trip through applegpu-opt
+# unchanged.
 #
 # RUN: %triton_to_ttgir %s matmul_kernel --plugin %apple_triton_plugin \
 # RUN:   --signature 'a_ptr=*fp16,b_ptr=*fp16,c_ptr=*fp16,M=i32,N=i32,K=i32,stride_am=i32,stride_bk=i32,stride_cm=i32' \
@@ -20,6 +21,29 @@
 # CHECK: "ttg.convert_layout"{{.*}} : (tensor<64x64xf16, #apple_tt.simdgroup_mma<{warpsPerCTA = [2, 2]}>>) -> tensor<64x64xf16, #ttg.blocked
 # CHECK: "tt.store"
 # CONVERSIONS: 1
+#
+# convert-triton-to-applegpu then lowers the dot inside the K loop to
+# simdgroup_matrix products on f16 fragments, with acc carried as f32
+# registers. Checked: the ops and their types, 64 products per step, and that
+# applegpu-opt verifies the output.
+#
+# 64 because each of the 4 SIMD-groups holds a 32x32 block of acc (4 x 4
+# fragments), and each fragment adds 4 products per step (BLOCK_K = 32).
+# RUN: %triton_to_ttgir %s matmul_kernel --plugin %apple_triton_plugin \
+# RUN:   --signature 'a_ptr=*fp16,b_ptr=*fp16,c_ptr=*fp16,M=i32,N=i32,K=i32,stride_am=i32,stride_bk=i32,stride_cm=i32' \
+# RUN:   --constexpr 'stride_ak=1,stride_bn=1,stride_cn=1,BLOCK_M=64,BLOCK_N=64,BLOCK_K=32,GROUP_M=8' \
+# RUN:   --divisible M,N,K,stride_am,stride_bk,stride_cm --emit applegpu > %t.applegpu
+# RUN: FileCheck %s --check-prefix=APPLEGPU < %t.applegpu
+# RUN: grep -c 'applegpu.simdgroup_multiply_accumulate' %t.applegpu \
+# RUN:   | FileCheck %s --check-prefix=PRODUCTS
+# RUN: applegpu-opt %t.applegpu > /dev/null
+#
+# APPLEGPU: scf.for
+# APPLEGPU: applegpu.from_thread_elements {{.*}} : vector<2xf16> -> !applegpu.simdgroup_matrix<8x8xf16>
+# APPLEGPU: applegpu.simdgroup_multiply_accumulate {{.*}} : !applegpu.simdgroup_matrix<8x8xf16>, !applegpu.simdgroup_matrix<8x8xf16> -> !applegpu.simdgroup_matrix<8x8xf32>
+# APPLEGPU: applegpu.thread_elements {{.*}} : !applegpu.simdgroup_matrix<8x8xf32> -> vector<2xf32>
+# APPLEGPU: scf.yield {{.*}} : f32, f32
+# PRODUCTS: {{^}}64{{$}}
 
 import triton
 import triton.language as tl

@@ -1,6 +1,7 @@
 #include "AppleTT.h"
 
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
+#include "applegpu/Hardware.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
@@ -19,6 +20,7 @@
 #include "triton/Tools/LinearLayout.h"
 #include "llvm/ADT/TypeSwitch.h"
 
+#include <array>
 #include <map>
 
 using namespace mlir;
@@ -1388,6 +1390,111 @@ struct DotOpConversion : OpConversionPattern<triton::DotOp> {
   }
 };
 
+// Finds, for each 8x8 fragment of `type` (one simdgroup_matrix), the two
+// registers this thread holds in it: fragments[top-left corner of the
+// fragment] = {left element, right element}.
+//
+// Each thread holds two side-by-side elements of every fragment. So a
+// register's fragment is its position in thread 0 rounded down to
+// multiples of 8, and an odd column means the right element.
+std::map<SmallVector<int32_t>, std::array<int, 2>>
+fragmentRegisters(RankedTensorType type) {
+  constexpr int32_t size = applegpu::simdgroupMatrixSize;
+  std::map<SmallVector<int32_t>, std::array<int, 2>> fragments;
+  for (auto [reg, part] : llvm::enumerate(
+           registerParts(type.getContext(), triton::gpu::toLinearLayout(type))))
+    fragments[{part[0] & -size, part[1] & -size}][part[1] & 1] = reg;
+  return fragments;
+}
+
+// Lowers a tt.dot whose result has the #apple_tt.simdgroup_mma layout to
+// SIMD-group matrix products, one 8x8 fragment of the result at a time.
+//
+// Each fragment of a, b and c becomes a simdgroup_matrix built from the two
+// registers this thread holds in it (fragmentRegisters). A result fragment
+// (m, n) starts as c's fragment (m, n), adds a(m, k) * b(k, n) for
+// k = 0, 8, 16, ... (applegpu.simdgroup_multiply_accumulate), and goes back
+// into two registers (applegpu.thread_elements).
+//
+// Only the dots apple-accelerate-matmul gives this layout convert: a and b
+// of one type (f16, bf16 or f32), c of f32, and M, N and K multiples of 8
+// (with K below 8, a fragment would repeat elements and count products
+// twice). f32 is multiplied in full f32
+// (test/Integration/Triton/simdgroup_dot.py), so the input precision is
+// ignored. A nonzero maxNumImpreciseAcc does not convert.
+struct SimdgroupDotOpConversion : OpConversionPattern<triton::DotOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::DotOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    RankedTensorType aType = op.getA().getType(), bType = op.getB().getType(),
+                     resultType = op.getType();
+    if (!isa_and_nonnull<SimdgroupMmaEncodingAttr>(resultType.getEncoding()) ||
+        !aType.getEncoding())
+      return rewriter.notifyMatchFailure(op,
+                                         "not a dot in a simdgroup_mma layout");
+    Type input = aType.getElementType();
+    if ((!input.isF16() && !input.isBF16() && !input.isF32()) ||
+        bType.getElementType() != input || !resultType.getElementType().isF32())
+      return rewriter.notifyMatchFailure(
+          op, "operands are not one of f16, bf16 or f32, or result not f32");
+    if (op.getMaxNumImpreciseAcc() != 0)
+      return rewriter.notifyMatchFailure(op, "maxNumImpreciseAcc is not 0");
+    constexpr int32_t size = applegpu::simdgroupMatrixSize;
+    int64_t numK = aType.getShape()[1];
+    if (resultType.getShape()[0] % size != 0 ||
+        resultType.getShape()[1] % size != 0 || numK % size != 0)
+      return rewriter.notifyMatchFailure(op,
+                                         "M, N or K is not a multiple of 8");
+
+    Location loc = op.getLoc();
+    using Matrices = std::map<SmallVector<int32_t>, Value>;
+    auto vectorType = [](RankedTensorType type) {
+      return VectorType::get({2}, type.getElementType());
+    };
+    // Builds one simdgroup_matrix per fragment of `type` from this thread's
+    // registers `values`, keyed like fragmentRegisters.
+    auto toMatrices = [&](RankedTensorType type, ValueRange values) {
+      auto matrixType = applegpu::SimdgroupMatrixType::get(
+          op.getContext(), size, size, type.getElementType());
+      Matrices matrices;
+      for (auto &[origin, registers] : fragmentRegisters(type)) {
+        Value elements = vector::FromElementsOp::create(
+            rewriter, loc, vectorType(type),
+            ValueRange{values[registers[0]], values[registers[1]]});
+        matrices[origin] = applegpu::FromThreadElementsOp::create(
+            rewriter, loc, matrixType, elements);
+      }
+      return matrices;
+    };
+    // The matrix of the fragment whose top-left corner is (row, col).
+    auto fragment = [](const Matrices &matrices, int32_t row, int32_t col) {
+      auto it = matrices.find({row, col});
+      assert(it != matrices.end() && "the layouts give every fragment");
+      return it->second;
+    };
+    Matrices as = toMatrices(aType, adaptor.getA()),
+             bs = toMatrices(bType, adaptor.getB()),
+             cs = toMatrices(resultType, adaptor.getC());
+
+    SmallVector<Value> results(adaptor.getC().size());
+    for (auto &[origin, registers] : fragmentRegisters(resultType)) {
+      Value sum = fragment(cs, origin[0], origin[1]);
+      for (int32_t k = 0; k < numK; k += size)
+        sum = applegpu::SimdgroupMultiplyAccumulateOp::create(
+            rewriter, loc, fragment(as, origin[0], k),
+            fragment(bs, k, origin[1]), sum);
+      Value elements = applegpu::ThreadElementsOp::create(
+          rewriter, loc, vectorType(resultType), sum);
+      for (auto [i, reg] : llvm::enumerate(registers))
+        results[reg] = vector::ExtractOp::create(rewriter, loc, elements, i);
+    }
+    rewriter.replaceOpWithMultiple(op, {results});
+    return success();
+  }
+};
+
 struct ConvertTritonToAppleGPUPass
     : impl::ConvertTritonToAppleGPUBase<ConvertTritonToAppleGPUPass> {
   void runOnOperation() override {
@@ -1478,6 +1585,7 @@ struct ConvertTritonToAppleGPUPass
     patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx, widths);
     patterns.add<ElementwiseOpConversion, BarrierOpConversion, DotOpConversion>(
         converter, ctx);
+    patterns.add<SimdgroupDotOpConversion>(converter, ctx);
     patterns.add<MakeRangeOpConversion>(converter, ctx, threadsPerWarp);
     patterns.add<ReduceOpConversion, ConvertLayoutOpConversion>(
         converter, ctx, threadsPerWarp, scratchOffsets);
