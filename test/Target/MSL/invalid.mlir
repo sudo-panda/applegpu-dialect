@@ -179,6 +179,32 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// MSL's conversion rounds only to nearest, ties to even.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @truncf_toward_zero(%a: f32) kernel {
+      // expected-error @+1 {{unsupported rounding mode 'toward_zero'}}
+      %h = arith.truncf %a toward_zero : f32 to f16
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL has no scalar 8-bit float type.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @truncf_fp8(%a: f32) kernel {
+      // expected-error @+1 {{unsupported cast from 'f32' to 'f8E4M3FN'}}
+      %q = arith.truncf %a : f32 to f8E4M3FN
+      gpu.return
+    }
+  }
+}
+
+// -----
+
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @vector_constant() kernel {

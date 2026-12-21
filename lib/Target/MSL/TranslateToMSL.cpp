@@ -969,6 +969,73 @@ private:
     return success();
   }
 
+  // arith.extf and arith.truncf between float, half and bfloat, as MSL's
+  // conversion to the result type: half(x), or half4(x) on a vector. The
+  // one exception is truncf to bfloat, printed by emitTruncToBfloat.
+  //
+  // MSL widens exactly and narrows by rounding to nearest, ties to even, in
+  // every math mode, which is truncf's default rounding (unless compiled
+  // with -fmetal-rtz-fp-conversion). On M4 a NaN stays NaN and overflow
+  // gives infinity (test/Integration/arith_float_cast_run.mlir).
+  //
+  // truncf's other rounding modes fail. Fast-math flags only relax the op,
+  // so the exact conversion is printed without them.
+  LogicalResult emitFloatCast(Operation *op) {
+    Type from = op->getOperand(0).getType();
+    Type to = op->getResult(0).getType();
+    FailureOr<std::string> mslName = mslType(to);
+    if (failed(mslType(from)) || failed(mslName))
+      return op->emitError()
+             << "unsupported cast from " << from << " to " << to;
+    if (auto truncf = dyn_cast<arith::TruncFOp>(op)) {
+      std::optional<arith::RoundingMode> mode = truncf.getRoundingmode();
+      if (mode && *mode != arith::RoundingMode::to_nearest_even)
+        return op->emitError() << "unsupported rounding mode '"
+                               << arith::stringifyRoundingMode(*mode) << "'";
+      if (getElementTypeOrSelf(to).isBF16())
+        return emitTruncToBfloat(op);
+    }
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << *mslName << "(" << names[op->getOperand(0)] << ");\n";
+    return success();
+  }
+
+  // arith.truncf from float to bfloat, rounding the float's bits with
+  // integer ops instead of MSL's bfloat(x): Apple's GPU compiler gives
+  // bfloat(x) the half's bits when a kernel narrows one value to both.
+  //
+  // Adding 0x7FFF plus the lowest kept bit carries into the top 16 bits
+  // exactly when the dropped bits are above half, or half with the kept
+  // ones odd: rounding to nearest, ties to even. A NaN, which the carry
+  // could turn into infinity, keeps its top bits and is made quiet. NaN is
+  // found from the bits too, so fast math cannot assume it away.
+  //
+  // NOTE: this can be made faster. bfloat(x) is one conversion instead of
+  // about ten integer ops, and is right in kernels that never narrow the
+  // same value to half, or once Apple's compiler is fixed.
+  LogicalResult emitTruncToBfloat(Operation *op) {
+    Value value = op->getOperand(0);
+    // The integer type of `width` bits with value's shape, such as uint4.
+    auto integerType = [&](unsigned width) {
+      Type element = IntegerType::get(op->getContext(), width);
+      if (auto vec = dyn_cast<VectorType>(value.getType()))
+        return *mslType(vec.clone(element));
+      return *mslType(element);
+    };
+    std::string bitsType = integerType(32);
+    std::string bits = freshName();
+    os << bitsType << " " << bits << " = as_type<" << bitsType << ">("
+       << names[value] << ");\n";
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << "as_type<" << *mslType(op->getResult(0).getType()) << ">("
+       << integerType(16) << "(select((" << bits << " + 0x7FFFu + ((" << bits
+       << " >> 16) & 1u)) >> 16, (" << bits << " >> 16) | 0x40u, (" << bits
+       << " & 0x7FFFFFFFu) > 0x7F800000u)));\n";
+    return success();
+  }
+
   LogicalResult emitOp(Operation &op) {
     return llvm::TypeSwitch<Operation *, LogicalResult>(&op)
         .Case<gpu::ThreadIdOp>([&](gpu::ThreadIdOp id) {
@@ -1112,6 +1179,8 @@ private:
         .Case<arith::IndexCastOp, arith::IndexCastUIOp, arith::ExtSIOp,
               arith::ExtUIOp, arith::TruncIOp>(
             [&](Operation *op) { return emitIntegerCast(op); })
+        .Case<arith::ExtFOp, arith::TruncFOp>(
+            [&](Operation *op) { return emitFloatCast(op); })
         .Case<memref::LoadOp>([&](memref::LoadOp load) -> LogicalResult {
           if (load.getIndices().size() != 1)
             return load.emitError("only 1-D loads are supported");
