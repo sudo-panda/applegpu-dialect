@@ -205,6 +205,45 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// arith.sitofp reads an i1 true as -1, while MSL converts true to 1.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bool_sitofp(%p: i1) kernel {
+      // expected-error @+1 {{unsupported cast from 'i1' to 'f32'}}
+      %f = arith.sitofp %p : i1 to f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// No GPU test checks the conversion of i8 and i16 to a float.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @short_uitofp(%a: i16) kernel {
+      // expected-error @+1 {{unsupported cast from 'i16' to 'f32'}}
+      %f = arith.uitofp %a : i16 to f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL has no double.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @sitofp_double(%a: i32) kernel {
+      // expected-error @+1 {{unsupported cast from 'i32' to 'f64'}}
+      %d = arith.sitofp %a : i32 to f64
+      gpu.return
+    }
+  }
+}
+
+// -----
+
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @double_constant() kernel {
