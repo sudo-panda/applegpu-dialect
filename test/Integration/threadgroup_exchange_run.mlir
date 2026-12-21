@@ -4,8 +4,8 @@
 // stores in[t] = t in float slot t, waits at the barrier, then reads slot
 // t ^ 512, written by a thread 16 SIMD-groups away, and stores what it read
 // minus its own value: 512 for the first half of the threads, -512 for the
-// second. Without the barrier, hundreds of the reads came too early on an M4
-// (with 64 threads, two SIMD-groups, none did).
+// second. 1024 threads make a missing barrier show, since SIMD-groups this
+// far apart are not expected to run in step.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: xcrun -sdk macosx metal -c %t.metal -o %t.air
 // RUN: xcrun -sdk macosx metallib %t.air -o %t.metallib
