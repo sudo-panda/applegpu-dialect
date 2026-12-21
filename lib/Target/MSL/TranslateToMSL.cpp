@@ -1066,6 +1066,52 @@ private:
     return success();
   }
 
+  // Prints arith.sitofp and arith.uitofp as MSL's conversion to the result
+  // type: float(x), and for sitofp float(as_type<int>(x)), or
+  // half4(as_type<int4>(x)) on a vector. uitofp converts an i1 true to 1.0.
+  // Its nneg flag is ignored, since an operand that breaks it gives poison.
+  //
+  // Every Apple GPU is expected to round once, to nearest, ties to even, as
+  // arith's folders do, since Apple's compiler fixes this rounding in AIR.
+  //
+  // i64 to half prints half(float(x)), since Apple's GPU compiler gives
+  // half(long) of 65505 to 65519 infinity instead of 65504. Through float
+  // gives the same result, since float is exact wherever half does not
+  // overflow.
+  //
+  // Sources are i32, i64 and, for uitofp, i1. sitofp from i1 fails, since
+  // arith reads true as -1 and MSL converts it to 1. i8 and i16 fail, since
+  // no GPU test checks their conversion.
+  LogicalResult emitIntToFloat(Operation *op) {
+    Type from = op->getOperand(0).getType();
+    Type to = op->getResult(0).getType();
+    Type element = getElementTypeOrSelf(from);
+    bool isSigned = isa<arith::SIToFPOp>(op);
+    bool isBool = !isSigned && element.isSignlessInteger(1);
+    FailureOr<std::string> mslName = mslType(to);
+    if ((!isArithmeticInteger(element) && !isBool) || failed(mslType(from)) ||
+        failed(mslName))
+      return op->emitError()
+             << "unsupported cast from " << from << " to " << to;
+    std::string value = names[op->getOperand(0)];
+    if (isSigned) {
+      std::string signedName = signedType(element).str();
+      if (auto vec = dyn_cast<VectorType>(from))
+        signedName += std::to_string(vec.getDimSize(0));
+      value = "as_type<" + signedName + ">(" + value + ")";
+    }
+    if (element.isSignlessInteger(64) && getElementTypeOrSelf(to).isF16()) {
+      Type f32 = Float32Type::get(op->getContext());
+      if (auto vec = dyn_cast<VectorType>(to))
+        f32 = vec.clone(f32);
+      value = *mslType(f32) + "(" + value + ")";
+    }
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << *mslName << "(" << value << ");\n";
+    return success();
+  }
+
   LogicalResult emitOp(Operation &op) {
     return llvm::TypeSwitch<Operation *, LogicalResult>(&op)
         .Case<gpu::ThreadIdOp>([&](gpu::ThreadIdOp id) {
@@ -1221,6 +1267,8 @@ private:
             [&](Operation *op) { return emitIntegerCast(op); })
         .Case<arith::ExtFOp, arith::TruncFOp>(
             [&](Operation *op) { return emitFloatCast(op); })
+        .Case<arith::SIToFPOp, arith::UIToFPOp>(
+            [&](Operation *op) { return emitIntToFloat(op); })
         .Case<memref::LoadOp>([&](memref::LoadOp load) -> LogicalResult {
           if (load.getIndices().size() != 1)
             return load.emitError("only 1-D loads are supported");
