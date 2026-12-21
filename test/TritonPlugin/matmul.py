@@ -1,8 +1,9 @@
-# apple-accelerate-matmul on a plain GEMM (fp16 in, f32 accumulate, K loop).
-# The dot and its accumulator take the simdgroup_matrix layout; A and B reach
-# it through threadgroup memory, and the only layout conversion left is the
-# one before the store. The TTGIR, with the plugin's layout in it, survives a
-# round trip through applegpu-opt unchanged.
+# apple-accelerate-matmul and convert-triton-to-applegpu on a plain GEMM
+# (fp16 in, f32 accumulate, K loop). The dot and its accumulator take the
+# simdgroup_matrix layout; A and B reach it through threadgroup memory, and
+# the only layout conversion left is the one before the store. The TTGIR,
+# with the plugin's layout in it, survives a round trip through applegpu-opt
+# unchanged.
 #
 # RUN: %triton_to_ttgir %s matmul_kernel --plugin %apple_triton_plugin \
 # RUN:   --signature 'a_ptr=*fp16,b_ptr=*fp16,c_ptr=*fp16,M=i32,N=i32,K=i32,stride_am=i32,stride_bk=i32,stride_cm=i32' \
@@ -20,6 +21,30 @@
 # CHECK: "ttg.convert_layout"{{.*}} : (tensor<64x64xf16, #apple_tt.simdgroup_mma<{warpsPerCTA = [2, 2]}>>) -> tensor<64x64xf16, #ttg.blocked
 # CHECK: "tt.store"
 # CONVERSIONS: 1
+#
+# The whole kernel then prints as MSL, which the Metal compiler accepts:
+# inside the K loop, simdgroup_matrix products of half fragments into float
+# ones, with acc carried as float registers; after it, acc narrowed to half.
+# Checked: those MSL lines and 64 products per step.
+#
+# 64 because each of the 4 SIMD-groups holds a 32x32 block of acc (4 x 4
+# fragments), and each fragment adds 4 products per step (BLOCK_K = 32).
+# RUN: %triton_to_ttgir %s matmul_kernel --plugin %apple_triton_plugin \
+# RUN:   --signature 'a_ptr=*fp16,b_ptr=*fp16,c_ptr=*fp16,M=i32,N=i32,K=i32,stride_am=i32,stride_bk=i32,stride_cm=i32' \
+# RUN:   --constexpr 'stride_ak=1,stride_bn=1,stride_cn=1,BLOCK_M=64,BLOCK_N=64,BLOCK_K=32,GROUP_M=8' \
+# RUN:   --divisible M,N,K,stride_am,stride_bk,stride_cm --emit msl > %t.metal
+# RUN: FileCheck %s --check-prefix=MSL < %t.metal
+# RUN: grep -c 'simdgroup_multiply_accumulate(' %t.metal \
+# RUN:   | FileCheck %s --check-prefix=PRODUCTS
+# RUN: %if metal %{ xcrun -sdk macosx metal -c %t.metal -o %t.air %}
+#
+# MSL: for (
+# MSL: simdgroup_matrix<half, 8, 8> [[A:v[0-9]+]];
+# MSL: simdgroup_multiply_accumulate(v{{[0-9]+}}, [[A]], v{{[0-9]+}}, v{{[0-9]+}});
+# MSL: float2 v{{[0-9]+}} = float2(v{{[0-9]+}}.thread_elements()[0],
+# MSL: }
+# MSL-NEXT: half v{{[0-9]+}} = half(v{{[0-9]+}});
+# PRODUCTS: {{^}}64{{$}}
 
 import triton
 import triton.language as tl

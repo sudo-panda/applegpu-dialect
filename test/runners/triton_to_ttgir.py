@@ -7,8 +7,9 @@ Usage:
       [--num-warps 4] [--target apple:m1] [--plugin PATH]
       [--emit ttgir|applegpu|msl] [--triton-opt PATH]
 
-It runs Triton's TTIR passes and its target-independent TTGIR passes (the list
-in AGENTS.md, "Design rules"), with 32 threads per warp. The output is the
+It runs the Triton passes this backend reuses, the TTIR passes and the
+target-independent TTGIR passes listed in make_ttir and make_ttgir below, with
+32 threads per warp. The output is the
 generic form that applegpu-opt reads with --allow-unregistered-dialect,
 printed by triton-opt with --mlir-print-op-generic --mlir-print-local-scope
 --mlir-print-debuginfo.
@@ -29,8 +30,10 @@ apple_accelerate_matmul, runs right after optimize_thread_locality.
 
 --emit picks the stage printed, all compiled in this process: ttgir (the
 default), applegpu (the per-thread gpu + applegpu + standard IR from the
-plugin's convert_triton_to_applegpu, which applegpu-opt and
-applegpu-translate read), or msl (that IR through the plugin's
+plugin's convert_triton_to_applegpu and applegpu_expand_subgroup_reduce,
+then MLIR's canonicalizer, which removes the values nothing uses and turns a
+vector of one repeated value into vector.broadcast; applegpu-opt and
+applegpu-translate read this IR), or msl (that IR through the plugin's
 apple_emit_msl, which stores the MSL on the module). applegpu and msl need
 --plugin.
 
@@ -239,6 +242,8 @@ def main():
         pm = ir.pass_manager(context)
         pm.enable_debug()
         passes.plugin.add_convert_triton_to_applegpu(pm)
+        passes.plugin.add_applegpu_expand_subgroup_reduce(pm)
+        passes.common.add_canonicalizer(pm)
         if args.emit == "msl":
             passes.plugin.add_apple_emit_msl(pm)
         pm.run(module, args.emit)

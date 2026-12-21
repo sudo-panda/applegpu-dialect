@@ -1,13 +1,5 @@
 // RUN: applegpu-opt %s -split-input-file -verify-diagnostics
 
-func.func @outside_kernel(%x: f32) -> f32 {
-  // expected-error @+1 {{must be inside a gpu.func kernel}}
-  %0 = applegpu.simdgroup_sum %x : f32
-  return %0 : f32
-}
-
-// -----
-
 // expected-error @+1 {{pointee must be i8, i16, i32, i64, f16, bf16 or f32, got 'i1'}}
 func.func private @bool_pointee(!applegpu.ptr<i1, device>)
 
@@ -115,6 +107,16 @@ func.func @int_to_threadgroup_ptr(%a: i64) {
 func.func @threadgroup_ptr_to_int(%p: !applegpu.ptr<f16, threadgroup>) {
   // expected-error @+1 {{needs a device pointer, got '!applegpu.ptr<f16, threadgroup>'}}
   %a = applegpu.ptr_to_int %p : !applegpu.ptr<f16, threadgroup> -> i64
+  return
+}
+
+// -----
+
+// A cast keeps the address space: MSL's reinterpret_cast cannot move a
+// pointer between them.
+func.func @ptr_cast_address_space(%p: !applegpu.ptr<i8, threadgroup>) {
+  // expected-error @+1 {{must keep the address space, got '!applegpu.ptr<i8, threadgroup>' -> '!applegpu.ptr<f32, device>'}}
+  %q = applegpu.ptr_cast %p : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, device>
   return
 }
 

@@ -15,12 +15,6 @@
 #define GET_OP_CLASSES
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.cpp.inc"
 
-mlir::LogicalResult mlir::applegpu::SimdgroupSumOp::verify() {
-  if (!(*this)->getParentOfType<mlir::gpu::GPUFuncOp>())
-    return emitOpError("must be inside a gpu.func kernel");
-  return mlir::success();
-}
-
 unsigned mlir::applegpu::getAccessWidth(uint64_t limit) {
   if (limit >= 4)
     return 4;
@@ -80,6 +74,14 @@ mlir::LogicalResult mlir::applegpu::IntToPtrOp::verify() {
 
 mlir::LogicalResult mlir::applegpu::PtrToIntOp::verify() {
   return verifyHasAddress(*this, getPtr().getType());
+}
+
+mlir::LogicalResult mlir::applegpu::PtrCastOp::verify() {
+  PtrType from = getPtr().getType(), to = getResult().getType();
+  if (from.getAddressSpace() == to.getAddressSpace())
+    return mlir::success();
+  return emitOpError() << "must keep the address space, got " << from << " -> "
+                       << to;
 }
 
 mlir::LogicalResult mlir::applegpu::AtomicRMWOp::verify() {

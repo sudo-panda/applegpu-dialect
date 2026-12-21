@@ -6,14 +6,18 @@
 // Each <arg> binds the next [[buffer(i)]] slot, in order:
 //   f32:<count>:iota        float buffer holding 0, 1, 2, ...
 //   f32:<count>:iota*<k>    float buffer holding 0, k, 2k, ...
-//   f32:<count>:fill=<v>    float buffer with every element set to v
+//   f32:<count>:fill=<v>    float buffer with every element set to v, which
+//                           may be nan, -0 or an exact decimal such as
+//                           1.00000095367431640625
 //   i32:<value>             32-bit integer scalar, passed by value (setBytes)
 //
 // After the run, every float buffer is printed to stdout, one element per
 // line, as "arg<i>[<j>] = <value>". Values use the shortest form that reads
-// back as the same float, with ".0" added to whole numbers (3.0, -1.0), which
-// is also how Python prints them. The GPU name goes to stderr, so stdout can
-// be compared exactly with a reference.
+// back as the same float32, with ".0" added to whole numbers (3.0, -1.0).
+// Python prints the same when a value needs no more digits as a float64 and
+// its fixed form is the shorter: here 1 + 2^-9 is 1.0019531 (Python:
+// 1.001953125) and 2000000 is 2e+06 (Python: 2000000.0). The GPU name goes
+// to stderr, so stdout can be compared exactly with a reference.
 //
 // Built by test/CMakeLists.txt on macOS and used in tests as %run_grid.
 

@@ -14,22 +14,6 @@ include "applegpu/Dialect/AppleGPU/IR/AppleGPUTypes.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
-def AppleGPU_SimdgroupSumOp : AppleGPU_Op<"simdgroup_sum",
-    [Pure, SameOperandsAndResultType]> {
-  let summary = "Sums a value across all threads in a SIMD-group";
-  let description = [{
-    Every thread in the SIMD-group provides a value, and every thread
-    receives the total. Corresponds to `simd_sum` in Metal Shading Language.
-  }];
-
-  let arguments = (ins AnyTypeOf<[F16, F32, I32]>:$value);
-  let results = (outs AnyTypeOf<[F16, F32, I32]>:$result);
-
-  let assemblyFormat = "$value attr-dict `:` type($value)";
-  
-  let hasVerifier = 1;
-}
-
 def AppleGPU_AddPtrOp : AppleGPU_Op<"addptr",
     [Pure, AllTypesMatch<["ptr", "result"]>]> {
   let summary = "Moves a pointer by a number of elements";
@@ -137,6 +121,35 @@ def AppleGPU_PtrToIntOp : AppleGPU_Op<"ptr_to_int", [Pure]> {
   let hasVerifier = 1;
 }
 
+def AppleGPU_PtrCastOp : AppleGPU_Op<"ptr_cast", [Pure]> {
+  let summary = "Reinterprets a pointer as one to another pointee type";
+  let description = [{
+    The address `ptr` holds, as a pointer to the result's pointee type in
+    the same address space: MSL's
+    `reinterpret_cast<threadgroup float *>(ptr)`, and Triton's `tt.bitcast`
+    between pointers. Accesses through the result need the address aligned
+    to its pointee, as MSL does.
+
+    After `applegpu.addptr` on an `i8` pointer, it gives a typed pointer at
+    a byte offset, so one `i8` buffer from `applegpu.threadgroup_alloc`,
+    whose start is aligned for any access, can hold values of several
+    types.
+
+    ```mlir
+    %b = applegpu.addptr %buf, %offset : !applegpu.ptr<i8, threadgroup>, i32
+    %p = applegpu.ptr_cast %b
+        : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, threadgroup>
+    ```
+  }];
+
+  let arguments = (ins AppleGPU_PtrType:$ptr);
+  let results = (outs AppleGPU_PtrType:$result);
+
+  let assemblyFormat = "$ptr attr-dict `:` qualified(type($ptr)) `->` "
+                       "qualified(type($result))";
+  let hasVerifier = 1;
+}
+
 def AppleGPU_AtomicRMWOp : AppleGPU_Op<"atomic_rmw", [
     TypesMatchWith<"value type is the pointee type", "ptr", "value",
                    "::llvm::cast<PtrType>($_self).getPointee()">,
@@ -152,7 +165,8 @@ def AppleGPU_AtomicRMWOp : AppleGPU_Op<"atomic_rmw", [
 
     The pointee is `i32`, `i64` or `f32`, MSL's atomic types. On `f32` only
     `add` and `exch` apply. `max` and `min` compare as signed, `umax` and
-    `umin` as unsigned.
+    `umin` as unsigned. Which kinds MSL supports for each type and address
+    space is left to the emitter to check.
 
     ```mlir
     %old = applegpu.atomic_rmw <kind> %p, %v : !applegpu.ptr<f32, device>
@@ -174,9 +188,13 @@ def AppleGPU_ThreadgroupAllocOp : AppleGPU_Op<"threadgroup_alloc"> {
   let description = [{
     Reserves `count` values of the result's pointee type in threadgroup
     memory, shared by the threads of a threadgroup, and returns a pointer
-    to the first: MSL's `threadgroup float buf[1024];`. MSL declares such
-    arrays at the kernel's top level, so the op must be directly in a
-    `gpu.func` kernel's body, not in a loop or branch.
+    to the first: MSL's `threadgroup float buf[1024];`. The first value is
+    aligned to 32 bytes, the size of the widest access (a vector of four
+    64-bit values), whatever the pointee, so an access at an offset that
+    is a multiple of its size is aligned, also through `applegpu.ptr_cast`.
+    MSL declares such arrays only in kernel functions, not in the functions
+    they call. The op must be directly in a `gpu.func` kernel's body, not in
+    a loop or branch, since the memory is reserved once for the whole kernel.
 
     ```mlir
     %buf = applegpu.threadgroup_alloc 1024 : !applegpu.ptr<f32, threadgroup>
@@ -273,9 +291,10 @@ def AppleGPU_ThreadElementsOp : AppleGPU_Op<"thread_elements", [Pure]> {
   let summary = "This thread's two elements of an 8x8 matrix";
   let description = [{
     The 2 elements of the SIMD-group's matrix `matrix` that this thread
-    holds: MSL's `matrix.thread_elements()`. Which positions they are is
-    the measured fragment layout (the Triton plugin's
-    `#apple_tt.simdgroup_mma`): element 0 and 1 are adjacent in one row.
+    holds: elements 0 and 1 of MSL's `matrix.thread_elements()`, a
+    64-element vector. Which positions they are is the measured fragment
+    layout (the Triton plugin's `#apple_tt.simdgroup_mma`): element 0 and 1
+    are adjacent in one row.
 
     ```mlir
     %v = applegpu.thread_elements %m
@@ -296,8 +315,8 @@ def AppleGPU_FromThreadElementsOp : AppleGPU_Op<"from_thread_elements",
   let summary = "Builds an 8x8 matrix from each thread's two elements";
   let description = [{
     The SIMD-group's matrix in which this thread holds `elements`, at the
-    positions of the measured fragment layout: MSL's
-    `matrix.thread_elements() = elements` on a new matrix. Values computed
+    positions of the measured fragment layout: elements 0 and 1 of MSL's
+    `thread_elements()` on a new matrix, set to `elements`. Values computed
     in registers reach a `simdgroup_multiply_accumulate` this way, without
     going through memory.
 

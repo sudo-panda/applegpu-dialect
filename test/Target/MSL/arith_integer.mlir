@@ -1,6 +1,12 @@
-// Integer arith on MSL's unsigned types: i32 and index as uint, i64 as
-// ulong, i1 as bool. arith.shrsi and widening arith.index_cast read their
-// operand as signed with as_type.
+// Checks how integer arith prints on i32, i64, index and i1: constants,
+// arithmetic, bitwise ops, shifts, casts, minima and maxima, division and
+// remainder.
+//
+// Integers are MSL's unsigned types: i32 and index are uint, i64 ulong, i1
+// bool. The ops that read them as signed (shrsi, maxsi, minsi, divsi, remsi,
+// and the widening casts index_cast and extsi) wrap them in as_type<int> or
+// as_type<long>. remsi prints as `b == -1 ? 0 : a % b`, since arith gives 0
+// for the most negative value by -1 and MSL's % leaves it undefined.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: FileCheck %s < %t.metal
 // RUN: %if metal %{ xcrun -sdk macosx metal -c %t.metal -o %t.air %}
@@ -32,6 +38,26 @@
 // CHECK-NEXT: ulong v22 = as_type<int>(v18);
 // CHECK-NEXT: ulong v23 = v18;
 // CHECK-NEXT: uint v24 = arg2;
+// CHECK-NEXT: ulong v25 = as_type<int>(arg0);
+// CHECK-NEXT: ulong v26 = arg0;
+// CHECK-NEXT: uint v27 = arg2;
+// CHECK-NEXT: uint v28 = arg3;
+// CHECK-NEXT: uint v29 = max(arg0, arg1);
+// CHECK-NEXT: uint v30 = min(arg0, v1);
+// CHECK-NEXT: uint v31 = max(as_type<int>(arg0), as_type<int>(v1));
+// CHECK-NEXT: uint v32 = min(as_type<int>(arg0), as_type<int>(arg1));
+// CHECK-NEXT: ulong v33 = max(arg2, v2);
+// CHECK-NEXT: ulong v34 = min(as_type<long>(arg2), as_type<long>(v2));
+// CHECK-NEXT: uint v35 = max(as_type<int>(v18), as_type<int>(v4));
+// CHECK-NEXT: uint v36 = min(v18, v4);
+// CHECK-NEXT: uint v37 = as_type<int>(arg0) / as_type<int>(arg1);
+// CHECK-NEXT: uint v38 = as_type<int>(v0) == -1 ? 0 : as_type<int>(arg0) % as_type<int>(v0);
+// CHECK-NEXT: uint v39 = arg0 / arg1;
+// CHECK-NEXT: uint v40 = arg0 % v1;
+// CHECK-NEXT: ulong v41 = as_type<long>(arg2) / as_type<long>(v2);
+// CHECK-NEXT: ulong v42 = as_type<long>(v2) == -1 ? 0 : as_type<long>(arg2) % as_type<long>(v2);
+// CHECK-NEXT: uint v43 = v18 / v4;
+// CHECK-NEXT: uint v44 = as_type<int>(v4) == -1 ? 0 : as_type<int>(v18) % as_type<int>(v4);
 // CHECK-NEXT: return;
 module attributes {gpu.container_module} {
   gpu.module @kernels {
@@ -61,6 +87,26 @@ module attributes {gpu.container_module} {
       %wide = arith.index_cast %tid : index to i64
       %wideu = arith.index_castui %tid : index to i64
       %narrow = arith.index_cast %c : i64 to index
+      %extsi = arith.extsi %a : i32 to i64
+      %extui = arith.extui %a : i32 to i64
+      %trunci = arith.trunci %c : i64 to i32
+      %bool = arith.extui %p : i1 to i32
+      %maxui = arith.maxui %a, %b : i32
+      %minui = arith.minui %a, %m1 : i32
+      %maxsi = arith.maxsi %a, %m1 : i32
+      %minsi = arith.minsi %a, %b : i32
+      %maxui64 = arith.maxui %c, %big : i64
+      %minsi64 = arith.minsi %c, %big : i64
+      %maxsi_index = arith.maxsi %tid, %m2 : index
+      %minui_index = arith.minui %tid, %m2 : index
+      %divsi = arith.divsi %a, %b : i32
+      %remsi = arith.remsi %a, %c7 : i32
+      %divui = arith.divui %a, %b : i32
+      %remui = arith.remui %a, %m1 : i32
+      %divsi64 = arith.divsi %c, %big : i64
+      %remsi64 = arith.remsi %c, %big : i64
+      %divui_index = arith.divui %tid, %m2 : index
+      %remsi_index = arith.remsi %tid, %m2 : index
       gpu.return
     }
   }

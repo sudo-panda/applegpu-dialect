@@ -12,7 +12,7 @@ module attributes {gpu.container_module} {
     gpu.func @reduce(%in: memref<32xf32>, %out: memref<32xf32>) kernel {
       %tid = gpu.thread_id x
       %v = memref.load %in[%tid] : memref<32xf32>
-      %sum = applegpu.simdgroup_sum %v : f32
+      %sum = gpu.subgroup_reduce add %v : (f32) -> f32
       memref.store %sum, %out[%tid] : memref<32xf32>
       gpu.return
     }

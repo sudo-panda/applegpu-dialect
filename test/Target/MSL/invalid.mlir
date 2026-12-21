@@ -40,9 +40,61 @@ module attributes {gpu.container_module} {
 // An operation the emitter has no case for.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
-    gpu.func @barrier() kernel {
+    gpu.func @printf() kernel {
       // expected-error @+1 {{MSL emitter does not support this operation yet}}
-      gpu.barrier
+      gpu.printf "hello"
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL's threadgroup_barrier has no memory flag for private memory.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @fence_private() kernel {
+      // expected-error @+1 {{unsupported memory fence on #gpu.address_space<private>}}
+      gpu.barrier memfence [#gpu.address_space<workgroup>, #gpu.address_space<private>]
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// Nor for constant memory.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @fence_constant() kernel {
+      // expected-error @+1 {{unsupported memory fence on #gpu.address_space<constant>}}
+      gpu.barrier memfence [#gpu.address_space<constant>]
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// Only barriers across the threadgroup are printed.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @subgroup_barrier() kernel {
+      // expected-error @+1 {{unsupported barrier scope 'subgroup'}}
+      gpu.barrier scope <subgroup>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// Apple GPUs have no threadgroup clusters.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @cluster_barrier() kernel {
+      // expected-error @+1 {{unsupported barrier scope 'cluster'}}
+      gpu.barrier scope <cluster>
       gpu.return
     }
   }
@@ -100,11 +152,52 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// A sign-extended true is all ones, not MSL's conversion of true to 1.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
-    gpu.func @vector_constant() kernel {
-      // expected-error @+1 {{unsupported constant dense<1> : vector<4xi32>}}
-      %c = arith.constant dense<1> : vector<4xi32>
+    gpu.func @bool_extsi(%p: i1) kernel {
+      // expected-error @+1 {{unsupported cast from 'i1' to 'i32'}}
+      %i = arith.extsi %p : i1 to i32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// Truncating to i1 keeps the low bit, while MSL's conversion to bool
+// compares with zero.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bool_trunci(%a: i32) kernel {
+      // expected-error @+1 {{unsupported cast from 'i32' to 'i1'}}
+      %p = arith.trunci %a : i32 to i1
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL's conversion rounds only to nearest, ties to even.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @truncf_toward_zero(%a: f32) kernel {
+      // expected-error @+1 {{unsupported rounding mode 'toward_zero'}}
+      %h = arith.truncf %a toward_zero : f32 to f16
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL has no scalar 8-bit float type.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @truncf_fp8(%a: f32) kernel {
+      // expected-error @+1 {{unsupported cast from 'f32' to 'f8E4M3FN'}}
+      %q = arith.truncf %a : f32 to f8E4M3FN
       gpu.return
     }
   }
@@ -163,6 +256,21 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// MSL's one-argument vector constructor copies only a scalar into every
+// element. Given a vector, it converts the vector element by element.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @broadcast_vector(%x: !applegpu.ptr<f32, device>) kernel {
+      %v = applegpu.load %x : !applegpu.ptr<f32, device> -> vector<4xf32>
+      // expected-error @+1 {{only broadcasts of a scalar into a 1-D vector are supported}}
+      %w = vector.broadcast %v : vector<4xf32> to vector<4xf32>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @vector_add(%x: !applegpu.ptr<f32, device>) kernel {
@@ -187,6 +295,290 @@ module attributes {gpu.container_module} {
         %w = vector.from_elements %a, %a, %a, %a, %a, %a, %a, %a : vector<8xf32>
         scf.yield %w : vector<8xf32>
       }
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL promotes i16 to int, whose overflow is undefined.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @short_loop(%n: i16) kernel {
+      %c0 = arith.constant 0 : i16
+      %c1 = arith.constant 1 : i16
+      // expected-error @+1 {{unsupported induction variable type 'i16'}}
+      scf.for %i = %c0 to %n step %c1 : i16 {
+      }
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @memref_loop(%m: memref<4xf32>, %n: index) kernel {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      // expected-error @+1 {{unsupported loop-carried type 'memref<4xf32>'}}
+      %r = scf.for %i = %c0 to %n step %c1 iter_args(%a = %m) -> (memref<4xf32>) {
+        scf.yield %a : memref<4xf32>
+      }
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @memref_while(%m: memref<4xf32>, %p: i1) kernel {
+      // expected-error @+1 {{unsupported loop-carried type 'memref<4xf32>'}}
+      %r = scf.while (%a = %m) : (memref<4xf32>) -> memref<4xf32> {
+        scf.condition(%p) %a : memref<4xf32>
+      } do {
+      ^bb0(%b: memref<4xf32>):
+        scf.yield %b : memref<4xf32>
+      }
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// A value scf.condition forwards that is not a before-region argument needs a
+// variable of its own.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @memref_while_result(%m: memref<4xf32>, %p: i1) kernel {
+      // expected-error @+1 {{unsupported result type 'memref<4xf32>'}}
+      %r = scf.while : () -> memref<4xf32> {
+        scf.condition(%p) %m : memref<4xf32>
+      } do {
+      ^bb0(%b: memref<4xf32>):
+        scf.yield
+      }
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL has no bfloat math functions.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bfloat_exp(%g: bf16) kernel {
+      // expected-error @+1 {{unsupported float type 'bf16'}}
+      %e = math.exp %g : bf16
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL has no erf function.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @erf(%a: f32) kernel {
+      // expected-error @+1 {{MSL emitter does not support this operation yet}}
+      %e = math.erf %a : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL has no bfloat fmax or fmin.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bfloat_maxnumf(%g: bf16) kernel {
+      // expected-error @+1 {{unsupported float type 'bf16'}}
+      %m = arith.maxnumf %g, %g : bf16
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL has no maximum that propagates NaN and puts -0.0 below +0.0.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @maximumf(%a: f32, %b: f32) kernel {
+      // expected-error @+1 {{MSL emitter does not support this operation yet}}
+      %m = arith.maximumf %a, %b : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// Nor such a minimum.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @minimumf(%a: f32, %b: f32) kernel {
+      // expected-error @+1 {{MSL emitter does not support this operation yet}}
+      %m = arith.minimumf %a, %b : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL shuffles across the whole SIMD-group, 32 lanes.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @narrow_shuffle(%a: f32) kernel {
+      %c1 = arith.constant 1 : i32
+      %c16 = arith.constant 16 : i32
+      // expected-error @+1 {{only shuffles of constant width 32, the whole SIMD-group, are supported}}
+      %r, %valid = gpu.shuffle xor %a, %c1, %c16 : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL needs the delta to be the same in every lane, which only a constant
+// shows.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @variable_offset(%a: f32, %d: i32) kernel {
+      %c32 = arith.constant 32 : i32
+      // expected-error @+1 {{only constant shuffle offsets from 0 to 31 are supported}}
+      %r, %valid = gpu.shuffle down %a, %d, %c32 : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// simd_shuffle's lane must exist.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @lane_out_of_range(%a: f32) kernel {
+      %c32 = arith.constant 32 : i32
+      // expected-error @+1 {{only constant shuffle offsets from 0 to 31 are supported}}
+      %r, %valid = gpu.shuffle idx %a, %c32, %c32 : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// valid would need the lane's index, which kernels do not declare.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @shuffle_valid(%a: f32) kernel {
+      %c1 = arith.constant 1 : i32
+      %c32 = arith.constant 32 : i32
+      // expected-error @+1 {{unsupported use of the shuffle's valid result}}
+      %r, %valid = gpu.shuffle up %a, %c1, %c32 : f32
+      %s = arith.select %valid, %r, %a : f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL shuffles no bool, bfloat or long.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bfloat_shuffle(%g: bf16) kernel {
+      %c1 = arith.constant 1 : i32
+      %c32 = arith.constant 32 : i32
+      // expected-error @+1 {{unsupported shuffle type 'bf16'}}
+      %r, %valid = gpu.shuffle xor %g, %c1, %c32 : bf16
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL reduces across the whole SIMD-group, 32 lanes, never in clusters.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @clustered_reduce(%a: f32) kernel {
+      // expected-error @+1 {{only reductions over the whole SIMD-group, without a cluster or with a cluster of size 32 and stride 1, are supported}}
+      %r = gpu.subgroup_reduce add %a cluster(size = 16) : (f32) -> f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @strided_reduce(%a: f32) kernel {
+      // expected-error @+1 {{only reductions over the whole SIMD-group, without a cluster or with a cluster of size 32 and stride 1, are supported}}
+      %r = gpu.subgroup_reduce add %a cluster(size = 32, stride = 2) : (f32) -> f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// simd_min skips NaN lanes, where minimumf gives NaN if any lane is NaN.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @minimumf_reduce(%a: f32) kernel {
+      // expected-error @+1 {{unsupported reduction kind 'minimumf'}}
+      %r = gpu.subgroup_reduce minimumf %a : (f32) -> f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// So does simd_max for maximumf.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @maximumf_reduce(%a: f32) kernel {
+      // expected-error @+1 {{unsupported reduction kind 'maximumf'}}
+      %r = gpu.subgroup_reduce maximumf %a : (f32) -> f32
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL reduces no bool, bfloat or long.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @bfloat_reduce(%g: bf16) kernel {
+      // expected-error @+1 {{unsupported subgroup_reduce type 'bf16'}}
+      %r = gpu.subgroup_reduce add %g : (bf16) -> bf16
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @long_reduce(%l: i64) kernel {
+      // expected-error @+1 {{unsupported subgroup_reduce type 'i64'}}
+      %r = gpu.subgroup_reduce maxsi %l : (i64) -> i64
       gpu.return
     }
   }

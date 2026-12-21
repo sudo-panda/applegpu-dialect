@@ -69,6 +69,11 @@ def AppleGPU_PtrType : TypeDef<AppleGPU_Dialect, "Ptr"> {
                         EnumParameter<AppleGPU_AddressSpace>:$addressSpace);
   let assemblyFormat = "`<` $pointee `,` $addressSpace `>`";
   let genVerifyDecl = 1;
+  let extraClassDeclaration = [{
+    /// Whether `type` is a scalar MSL keeps in memory, so that a pointer
+    /// can point to it.
+    static bool isValidPointee(::mlir::Type type);
+  }];
 }
 
 //===----------------------------------------------------------------------===//

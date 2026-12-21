@@ -3,6 +3,7 @@
 
 #include "AppleTT.h"
 
+#include "applegpu/Conversion/Passes.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 
@@ -35,6 +36,15 @@ void registerConvertTritonToAppleGPU() {
   apple_tt::registerConvertTritonToAppleGPU();
 }
 
+void addExpandSubgroupReduce(PassManager *pm,
+                             const std::vector<std::string> &) {
+  pm->addPass(applegpu::createExpandSubgroupReducePass());
+}
+
+void registerExpandSubgroupReduce() {
+  applegpu::registerExpandSubgroupReducePass();
+}
+
 void registerDialect(DialectRegistry *registry) {
   registry->insert<apple_tt::AppleTTDialect>();
 }
@@ -53,7 +63,9 @@ TRITON_PLUGIN_API plugin::PluginInfo *tritonGetPluginInfo() {
        registerAccelerateMatmul},
       {"apple_emit_msl", TRITON_VERSION, addEmitMSL, registerEmitMSL},
       {"convert_triton_to_applegpu", TRITON_VERSION, addConvertTritonToAppleGPU,
-       registerConvertTritonToAppleGPU}};
+       registerConvertTritonToAppleGPU},
+      {"applegpu_expand_subgroup_reduce", TRITON_VERSION,
+       addExpandSubgroupReduce, registerExpandSubgroupReduce}};
   static plugin::DialectInfo dialects[] = {
       {"apple_tt", TRITON_VERSION, registerDialect},
       {"applegpu", TRITON_VERSION, registerAppleGPUDialect}};
@@ -61,7 +73,7 @@ TRITON_PLUGIN_API plugin::PluginInfo *tritonGetPluginInfo() {
                                     "AppleTritonPlugin",
                                     TRITON_VERSION,
                                     passes,
-                                    /* numPasses= */ 3,
+                                    /* numPasses= */ 4,
                                     dialects,
                                     /* numDialects= */ 2,
                                     /* ops= */ nullptr,

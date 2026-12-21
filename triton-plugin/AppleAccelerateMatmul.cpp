@@ -1,6 +1,8 @@
 #include "AppleTT.h"
 
+#include "applegpu/Hardware.h"
 #include "mlir/Analysis/SliceAnalysis.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Builders.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 
@@ -14,7 +16,7 @@ namespace mlir::apple_tt {
 
 namespace {
 
-constexpr int64_t kTile = 8;
+constexpr int64_t kTile = applegpu::simdgroupMatrixSize;
 
 bool isSupportedInput(Type t) { return t.isF16() || t.isBF16() || t.isF32(); }
 
@@ -84,6 +86,36 @@ Value convertTo(OpBuilder &b, Value v, Attribute encoding) {
                                  type.cloneWithEncoding(encoding), v);
 }
 
+// Puts an arith.extf to f32 on a and b of a dot that keeps its blocked
+// layout (an FMA dot) when a and b are f16 or bf16 and the result is f32:
+// tensor<4x16xf16, #ttg.dot_op<...>> becomes tensor<4x16xf32,
+// #ttg.dot_op<...>>, in the same layout. Triton's decomposeMixedModeDotOp
+// does the same for its FMA dots. The dot then has one type, which
+// convert-triton-to-applegpu needs.
+//
+// fp8 and integer operands stay as they are, because
+// convert-triton-to-applegpu converts neither tt.fp_to_fp, which Triton uses
+// to extend fp8, nor a dot of integers.
+void promoteFmaOperands(DotOp dot) {
+  auto is16BitFloat = [](Value v) {
+    Type element = cast<RankedTensorType>(v.getType()).getElementType();
+    return element.isF16() || element.isBF16();
+  };
+  RankedTensorType retType = dot.getType();
+  if (!isa<BlockedEncodingAttr>(retType.getEncoding()) ||
+      !retType.getElementType().isF32() || !is16BitFloat(dot.getA()) ||
+      !is16BitFloat(dot.getB()))
+    return;
+  OpBuilder b(dot);
+  for (unsigned i : {0u, 1u}) {
+    Value operand = dot->getOperand(i);
+    auto type = cast<RankedTensorType>(operand.getType());
+    dot->setOperand(i,
+                    arith::ExtFOp::create(b, dot.getLoc(),
+                                          type.clone(b.getF32Type()), operand));
+  }
+}
+
 struct AppleAccelerateMatmulPass
     : impl::AppleAccelerateMatmulBase<AppleAccelerateMatmulPass> {
   void runOnOperation() override {
@@ -92,6 +124,8 @@ struct AppleAccelerateMatmulPass
     getOperation().walk([&](DotOp dot) {
       if (canUseSimdgroupMatrix(dot))
         dots.push_back(dot);
+      else
+        promoteFmaOperands(dot);
     });
     for (DotOp dot : dots) {
       auto retType = dot.getType();

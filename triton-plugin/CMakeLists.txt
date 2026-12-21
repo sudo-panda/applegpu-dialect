@@ -17,7 +17,9 @@ set(APPLEGPU_SOURCE_DIR "" CACHE PATH "applegpu-dialect's source folder")
 set(APPLEGPU_BINARY_DIR "" CACHE PATH "applegpu-dialect's build folder")
 set(APPLEGPU_DIALECT_LIB "" CACHE FILEPATH "The applegpu dialect library (libMLIRAppleGPU.a)")
 set(APPLEGPU_MSL_LIB "" CACHE FILEPATH "The MSL emitter library (libMLIRAppleGPUTargetMSL.a)")
-foreach(_lib APPLEGPU_DIALECT_LIB APPLEGPU_MSL_LIB)
+set(APPLEGPU_EXPAND_SUBGROUP_REDUCE_LIB "" CACHE FILEPATH
+    "The applegpu-expand-subgroup-reduce pass (libMLIRAppleGPUExpandSubgroupReduce.a)")
+foreach(_lib APPLEGPU_DIALECT_LIB APPLEGPU_MSL_LIB APPLEGPU_EXPAND_SUBGROUP_REDUCE_LIB)
   if(NOT EXISTS "${${_lib}}")
     message(FATAL_ERROR "${_lib}='${${_lib}}' does not exist")
   endif()
@@ -87,7 +89,20 @@ target_compile_definitions(AppleTritonPlugin PRIVATE
   TRITON_VERSION="${TRITON_TRITON_VERSION}")
 # Our libraries are linked in; every Triton, MLIR and LLVM symbol comes from
 # the process that loads the plugin (libtriton or triton-opt).
-target_link_libraries(AppleTritonPlugin PRIVATE "${APPLEGPU_MSL_LIB}" "${APPLEGPU_DIALECT_LIB}")
+target_link_libraries(AppleTritonPlugin PRIVATE
+  "${APPLEGPU_EXPAND_SUBGROUP_REDUCE_LIB}" "${APPLEGPU_MSL_LIB}" "${APPLEGPU_DIALECT_LIB}")
+# Except upstream's SubgroupReduceLowering patterns, which Triton does not
+# contain: the archive's file alone adds only the object that defines them,
+# and hidden, so the plugin exports no MLIR symbol. The imported target would
+# also link its dependencies, a second, static copy of MLIR.
+# Dead stripping drops that object's AMD patterns, which we never use, so the
+# plugin needs no AMD op from the process (symbols.mlir).
+set(_gpu_transforms "$<TARGET_FILE:MLIRGPUTransforms>")
 if(APPLE)
-  target_link_options(AppleTritonPlugin PRIVATE -undefined dynamic_lookup)
+  target_link_options(AppleTritonPlugin PRIVATE -undefined dynamic_lookup
+    "LINKER:-load_hidden,${_gpu_transforms}" "LINKER:-dead_strip")
+else()
+  target_link_libraries(AppleTritonPlugin PRIVATE "${_gpu_transforms}")
+  target_link_options(AppleTritonPlugin PRIVATE
+    "LINKER:--exclude-libs,libMLIRGPUTransforms.a" "LINKER:--gc-sections")
 endif()

@@ -2,16 +2,6 @@
 
 module attributes {gpu.container_module} {
   gpu.module @kernels {
-    // CHECK-LABEL: gpu.func @reduce
-    gpu.func @reduce(%in: memref<32xf32>, %out: memref<32xf32>) kernel {
-      %tid = gpu.thread_id x
-      %v = memref.load %in[%tid] : memref<32xf32>
-      // CHECK: applegpu.simdgroup_sum %{{.*}} : f32
-      %sum = applegpu.simdgroup_sum %v : f32
-      memref.store %sum, %out[%tid] : memref<32xf32>
-      gpu.return
-    }
-
     // Pointers to each pointee in both address spaces.
     // CHECK-LABEL: gpu.func @pointers
     // CHECK-SAME: !applegpu.ptr<f32, device>
@@ -76,6 +66,24 @@ module attributes {gpu.container_module} {
       %a = applegpu.load %table : !applegpu.ptr<i64, device> -> i64
       %p = applegpu.int_to_ptr %a : i64 -> !applegpu.ptr<f16, device>
       %b = applegpu.ptr_to_int %p : !applegpu.ptr<f16, device> -> i64
+      gpu.return
+    }
+
+    // A pointer to another pointee: an f32 at a byte offset into a
+    // threadgroup buffer of bytes, and a device pointer read as i16.
+    // CHECK-LABEL: gpu.func @ptr_cast
+    // CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 64 : !applegpu.ptr<i8, threadgroup>
+    // CHECK: %[[B:.*]] = applegpu.addptr %[[BUF]], %{{.*}} : !applegpu.ptr<i8, threadgroup>, i32
+    // CHECK: %[[F:.*]] = applegpu.ptr_cast %[[B]] : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, threadgroup>
+    // CHECK: applegpu.store %{{.*}}, %[[F]] : f32, !applegpu.ptr<f32, threadgroup>
+    // CHECK: applegpu.ptr_cast %{{.*}} : !applegpu.ptr<f16, device> -> !applegpu.ptr<i16, device>
+    gpu.func @ptr_cast(%x: f32, %h: !applegpu.ptr<f16, device>) kernel {
+      %buf = applegpu.threadgroup_alloc 64 : !applegpu.ptr<i8, threadgroup>
+      %c16 = arith.constant 16 : i32
+      %b = applegpu.addptr %buf, %c16 : !applegpu.ptr<i8, threadgroup>, i32
+      %f = applegpu.ptr_cast %b : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, threadgroup>
+      applegpu.store %x, %f : f32, !applegpu.ptr<f32, threadgroup>
+      %i = applegpu.ptr_cast %h : !applegpu.ptr<f16, device> -> !applegpu.ptr<i16, device>
       gpu.return
     }
 

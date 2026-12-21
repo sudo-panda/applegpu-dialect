@@ -1,6 +1,6 @@
 # Design FAQ
 
-Short answers to "why is it done this way?". The rules themselves are in [`AGENTS.md`](../AGENTS.md); this file gives the reasons.
+Short answers to "why is it done this way?". The rules themselves are in [`AGENTS.md`](../AGENTS.md) and the plan in [`plan.md`](plan.md); this file gives the reasons.
 
 ## Goal and scope
 
@@ -18,6 +18,19 @@ CUDA Tile IR can leave threads and layouts out because NVIDIA's compiler chooses
 
 **Why must attention and MoE run through Triton, not only vLLM's small kernels?**
 Otherwise Triton would only run bookkeeping, while the model's real work stays in hand-written Metal code. vLLM's Triton attention and fused MoE kernels are where the computation is, and both use matrix multiplication.
+
+**Why is Qwen3-0.6B the first whole model?**
+- It is vllm-metal's own reference model for its PyTorch MPS backend, so the comparison starts from a path that is known to work.
+- Its attention (head size 128, grouped queries) has the shapes the attention step targets.
+- It is dense, and vllm-metal's MPS backend does not run mixture-of-experts models.
+- It is small enough to load in seconds beside a Triton build on a 16 GB Mac.
+
+Larger Qwen3 models use the same kernels at larger shapes.
+
+**What does the comparison with vllm-metal measure?**
+Attention, against attention.
+- Both runs use vLLM on vllm-metal's MPS platform. One uses vllm-metal's hand-written Metal attention, the other vLLM's Triton attention compiled by this backend, so the rest of the model is the same PyTorch code.
+- Attention is a small part of one request's decode step and a large part of long prompts and batches. So results give attention's kernel time next to the end-to-end times, which depend on the workload.
 
 **Why does matrix multiplication come right after vector add?**
 Attention and MoE need it, so it is on the critical path. Vector add comes first because it is the smallest kernel that exercises the whole pipeline; a matmul then builds on that working base instead of on nothing.
@@ -60,7 +73,7 @@ It needs Triton's IR and analyses, which exist only in Triton's process. Keeping
 TTGIR carries Triton's layout decisions: which thread holds which elements. Starting from TTIR would mean redoing all of those decisions ourselves.
 
 **Why reuse Triton's passes instead of writing our own?**
-They are mature and tested: contiguity analysis, coalescing and layout propagation alone are about 4,000 lines. Rewriting them would add bugs and take months. All of Triton's target-independent passes run unchanged with an Apple target.
+They are mature and tested: contiguity analysis, coalescing and layout propagation alone are about 4,000 lines. Rewriting them would add bugs and take months. All of Triton's target-independent passes run unchanged with an Apple target: with `apple:m1` they run without errors on vector add, a matmul, 68 of vLLM's worker kernels and float-atomic kernels, and give the same TTGIR as with `cuda:80`, except for float atomics.
 
 **Why are some of Triton's passes left out?**
 They target hardware Apple GPUs lack: clusters, TMA, tensor memory, warp specialization and async copies. Skipping them loses nothing on Apple GPUs. Only matrix multiplication and software pipelining need Apple versions.
@@ -72,10 +85,13 @@ Attention needs the matrix layout to flow through softmax, reductions and loops.
 Triton must be built with `TRITON_EXT_ENABLED=1`. The plugin must be rebuilt for every Triton release, with small source fixes most of the time. The tier 2 tests catch breakage after an upgrade.
 
 **Why must the plugin not contain its own copy of MLIR?**
-Triton's process already has MLIR, and MLIR keeps global registries of dialects, passes and options. A second copy in the same process registers everything twice and crashes. The plugin links our code and takes MLIR from the process that loads it.
+Triton's process already has MLIR, and MLIR keeps global registries of dialects, passes and options. A second copy in the same process registers everything twice and crashes. The plugin links our code and takes MLIR from the process that loads it. The one piece of upstream MLIR it links, the `SubgroupReduceLowering` patterns, is code Triton's process does not contain, so it is no second copy, and its symbols are hidden.
 
 **Does anything cross as text?**
 Not when compiling a Triton kernel. The plugin runs everything from Triton's passes to the MSL emitter in Triton's process and hands back the MSL as a string attribute on the module, as Triton's NVIDIA backend hands back PTX. Text is for tests, debugging and other frontends: the plugin can print its per-thread IR, which our tools parse and verify, and we control that syntax, so Triton changes do not reach it.
+
+**Why is Triton IR printed with `--mlir-print-op-generic --mlir-print-local-scope --mlir-print-debuginfo`?**
+So that tools without Triton's dialects, such as `applegpu-opt`, read it and print it back unchanged. Without `--mlir-print-local-scope`, a `#ttg.slice` refers to its parent layout through an alias such as `#blocked`, which such a tool drops; 3 of 68 vLLM kernels broke that way. With the three flags, Triton → text → `applegpu-opt` → text → Triton was identical on all 137 files tried.
 
 **Why not MLIR bytecode between the two?**
 With one shared LLVM, bytecode would work, and it parses faster than text. But compiling in-process removes the need to cross at all, and text stays readable for tests.
@@ -90,6 +106,15 @@ Triton's layouts already are the tile level: every performance decision (wide lo
 
 **Why a pointer type of our own?**
 Triton computes on pointers (`tt.addptr`, pointer tables), which matches MSL's `device` pointer arithmetic directly. `memref` would force every address into a base plus index form that Triton kernels do not have. Standard MLIR frontends keep using `memref`; the emitter supports both.
+
+**Why one threadgroup buffer per kernel, read through pointer casts?**
+Triton's allocation (`ModuleAllocation`) gives buffers whose lifetimes do not overlap the same bytes, so a kernel needs only the threadgroup memory it uses at once, not the sum of all its reductions, layout conversions and dot tiles; Apple GPUs allow 32 KB per threadgroup. So the lowering puts every buffer at Triton's offset in one `i8` buffer from `applegpu.threadgroup_alloc`. An MSL array has a single element type, so `applegpu.addptr` and `applegpu.ptr_cast` give each buffer its own type at its offset, as `reinterpret_cast` does in MSL; an access through the cast pointer costs the same as one through an array of that type.
+
+**Why are elements in threadgroup memory not swizzled?**
+Triton's NVIDIA lowering swizzles the shared memory of each layout conversion against NVIDIA's bank conflicts, and may split a conversion into several passes to use less of it. Our lowering keeps each element at its position in the tensor, flattened: the writes and the reads find it by the same function of the position, and the size is the tensor's element count. A reduction across SIMD-groups keeps there only one partial result for each element of the result and each SIMD-group along the axis. Swizzling is added if measurements show bank conflicts.
+
+**Why do layout conversions within a SIMD-group go through threadgroup memory?**
+Triton's NVIDIA lowering moves elements between the lanes of one warp with shuffles when a few rounds of them suffice (`cvtNeedsWarpShuffle`), and through shared memory otherwise. Ours sends every conversion that moves elements between threads through threadgroup memory: one path, which every such conversion exercises. Our scratch-size function therefore gives conversions within a SIMD-group threadgroup memory, where Triton's gives none. Only a conversion in which each thread keeps its elements takes no code, as in Triton. Shuffles are added if measurements show that conversions within a SIMD-group cost time.
 
 **Why one lowering pass instead of several stages?**
 Intel's Triton backend removed its staged lowering once the single-step path matched its performance. Stages can be added later if they pay off.
@@ -140,11 +165,11 @@ CMake builds it with the same toolchain as the rest of the project, with no Swif
 **Why put LLVM and Triton in `deps/` inside the repository instead of using submodules?**
 Neither is needed by every clone: tier 1 tests and CI do not need Triton, and LLVM can be Triton's prebuilt download or an existing build. A submodule pins the source but not the build, which is the slow part. `utils/setup.sh` and `utils/pins.txt` pin both and set them up in one command.
 
-**Why pin Triton 3.9 rather than 3.8?**
-vLLM's kernels compile with 3.9, and the only API difference that matters (`tl.advance`) is unused by vLLM. 3.9 also has the plugin interfaces for out-of-tree layouts.
+**Why pin the Triton release in `TRITON_TAG` rather than the one before it?**
+vLLM's kernels compile with the pinned release, and the only API difference that matters from the release before it (`tl.advance`) is unused by vLLM. The pinned release also has the plugin interfaces for out-of-tree layouts.
 
-**Why Python 3.13?**
-vllm-metal supports only Python 3.12 and 3.13.
+**Why the Python version in `PYTHON_VERSION`?**
+vllm-metal supports only certain Python versions, and `PYTHON_VERSION` is one of them. Both pins are in `utils/pins.txt`.
 
 **Why are barriers, shuffles and SIMD-group reductions upstream `gpu` ops, not `applegpu` ones?**
 Upstream has them (`gpu.barrier`, `gpu.shuffle`, `gpu.subgroup_reduce`), other frontends already produce them, and NVIDIA's and AMD's MLIR paths use them, lowering each to their own target dialect and keeping only vendor-only ops (`nvgpu`, `amdgpu`) to themselves. Our emitter plays the part of their lowerings. The cost is that upstream's ops are broader than MSL (shuffle widths, clustered reductions, barrier scopes): upstream passes expand what can be expanded, and the emitter reports the rest with `emitError`, later than a stricter verifier would.
@@ -166,3 +191,6 @@ Our one LLVM is the one Triton names, so even a build without Triton reads Trito
 
 **Why three test tiers?**
 So every machine runs what it can and reports the rest as unsupported. Saved IR fixtures need nothing, regenerating them needs Triton, and end-to-end runs need a Mac GPU. GitHub's hosted runners cover the first two; contributors' Macs cover the third.
+
+**Why is `AGENTS.md` short, with the plan and the state of the code elsewhere?**
+It is loaded into every agent's context, so every line costs on every task, and when it also held the plan and a description of every op, most commits had to edit it. Each fact now lives where it is read when needed and changes together with what it describes: an op's behavior in its TableGen description, a tool's in its usage text, a test's in its header, the plan in `plan.md`, reasons here. `AGENTS.md` keeps what every task needs: the rules, the commands and where things are.

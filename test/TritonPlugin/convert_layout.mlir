@@ -1,0 +1,189 @@
+// convert-triton-to-applegpu: ttg.convert_layout. When each thread holds the
+// same elements in both layouts, the conversion only picks them from other
+// registers and takes no code; otherwise every element goes through the
+// kernel's threadgroup memory, also within one SIMD-group. Only the
+// per-thread IR is checked.
+// RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
+// RUN:   -split-input-file --convert-triton-to-applegpu > %t.mlir
+// RUN: FileCheck %s < %t.mlir
+// RUN: applegpu-opt %t.mlir -split-input-file > /dev/null
+
+// Each thread holds the same two rows by two columns in both layouts, in
+// another order: with order [1, 0] the first register bit moves along
+// columns, with [0, 1] along rows. The stores take the loaded values in the
+// new order.
+// CHECK-LABEL: gpu.func @registers_reordered
+// CHECK: %[[L0:.*]] = applegpu.load
+// CHECK-NEXT: %[[L1:.*]] = applegpu.load
+// CHECK-NEXT: %[[L2:.*]] = applegpu.load
+// CHECK-NEXT: %[[L3:.*]] = applegpu.load
+// CHECK-NEXT: applegpu.store %[[L0]], %{{.*}} : f32
+// CHECK-NEXT: applegpu.store %[[L2]], %{{.*}} : f32
+// CHECK-NEXT: applegpu.store %[[L1]], %{{.*}} : f32
+// CHECK-NEXT: applegpu.store %[[L3]], %{{.*}} : f32
+// CHECK-NEXT: gpu.return
+#a = #ttg.blocked<{sizePerThread = [2, 2], threadsPerWarp = [32, 1], warpsPerCTA = [4, 1], order = [1, 0]}>
+#b = #ttg.blocked<{sizePerThread = [2, 2], threadsPerWarp = [32, 1], warpsPerCTA = [4, 1], order = [0, 1]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @registers_reordered(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<256x2x!tt.ptr<f32>, #a>
+    %x = tt.load %ps : tensor<256x2x!tt.ptr<f32>, #a>
+    %y = ttg.convert_layout %x : tensor<256x2xf32, #a> -> tensor<256x2xf32, #b>
+    %qs = tt.splat %q : !tt.ptr<f32> -> tensor<256x2x!tt.ptr<f32>, #b>
+    tt.store %qs, %y : tensor<256x2x!tt.ptr<f32>, #b>
+    tt.return
+  }
+}
+
+// -----
+
+// Checks a conversion between layouts whose registers repeat elements (a
+// zero basis): each register of #d gets a register of #s that holds the
+// same element. Each thread holds two elements in four registers: in #s
+// registers 0 and 1 hold the first and 2 and 3 the second, in #d registers
+// 0 and 2 the first and 1 and 3 the second.
+//
+// The layouts are #ttg.linear because toLinearLayout drops the repeating
+// registers of blocked and slice layouts on small shapes.
+// CHECK-LABEL: gpu.func @broadcast_registers
+// CHECK: %[[L0:.*]] = applegpu.load
+// CHECK-NEXT: %[[L1:.*]] = applegpu.load
+// CHECK-NEXT: %[[L2:.*]] = applegpu.load
+// CHECK-NEXT: %[[L3:.*]] = applegpu.load
+// CHECK-NEXT: applegpu.store %[[L0]], %{{.*}} : f32
+// CHECK-NEXT: applegpu.store %[[L2]], %{{.*}} : f32
+// CHECK-NEXT: applegpu.store %[[L0]], %{{.*}} : f32
+// CHECK-NEXT: applegpu.store %[[L2]], %{{.*}} : f32
+// CHECK-NEXT: gpu.return
+#s = #ttg.linear<{register = [[0], [1]], lane = [[2], [4], [8], [16], [32]], warp = [], block = []}>
+#d = #ttg.linear<{register = [[1], [0]], lane = [[2], [4], [8], [16], [32]], warp = [], block = []}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @broadcast_registers(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>, #s>
+    %x = tt.load %ps : tensor<64x!tt.ptr<f32>, #s>
+    %y = ttg.convert_layout %x : tensor<64xf32, #s> -> tensor<64xf32, #d>
+    %qs = tt.splat %q : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>, #d>
+    tt.store %qs, %y : tensor<64x!tt.ptr<f32>, #d>
+    tt.return
+  }
+}
+
+// -----
+
+// Thread t holds element t of 64 in #s; in #d each lane l of both
+// SIMD-groups holds elements 2l and 2l + 1. Each thread writes its element
+// to threadgroup memory at its position, lane + 32 x SIMD-group (256 bytes
+// for the tensor), and after a barrier reads positions 2l and 2l + 1.
+// CHECK-LABEL: gpu.func @across_simdgroups
+// CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 256 : !applegpu.ptr<i8, threadgroup>
+// CHECK: %[[X:.*]] = applegpu.load %{{.*}} : !applegpu.ptr<f32, device> -> f32
+// CHECK-NEXT: %[[F32:.*]] = applegpu.ptr_cast %[[BUF]] : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<f32, threadgroup>
+// CHECK: %[[LANE:.*]] = arith.andi %[[TID:.*]], %{{.*}} : i32
+// CHECK: %[[WARP:.*]] = arith.shrui %[[TID]], %{{.*}} : i32
+// CHECK: %[[C5:.*]] = arith.constant 5 : i32
+// CHECK: %[[GROUP:.*]] = arith.shli %[[WARP]], %[[C5]] : i32
+// CHECK: %[[W:.*]] = arith.xori %[[LANE]], %[[GROUP]] : i32
+// CHECK: %[[WP:.*]] = applegpu.addptr %[[F32]], %[[W]] : !applegpu.ptr<f32, threadgroup>, i32
+// CHECK: applegpu.store %[[X]], %[[WP]] : f32, !applegpu.ptr<f32, threadgroup>
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK: %[[LANE2:.*]] = arith.andi %{{.*}}, %{{.*}} : i32
+// CHECK: %[[C1:.*]] = arith.constant 1 : i32
+// CHECK: %[[R0:.*]] = arith.shli %[[LANE2]], %[[C1]] : i32
+// CHECK: %[[C1B:.*]] = arith.constant 1 : i32
+// CHECK: %[[R1:.*]] = arith.xori %[[R0]], %[[C1B]] : i32
+// CHECK: %[[RP0:.*]] = applegpu.addptr %[[F32]], %[[R0]] : !applegpu.ptr<f32, threadgroup>, i32
+// CHECK: %[[Y0:.*]] = applegpu.load %[[RP0]] : !applegpu.ptr<f32, threadgroup> -> f32
+// CHECK: %[[RP1:.*]] = applegpu.addptr %[[F32]], %[[R1]] : !applegpu.ptr<f32, threadgroup>, i32
+// CHECK: %[[Y1:.*]] = applegpu.load %[[RP1]] : !applegpu.ptr<f32, threadgroup> -> f32
+// CHECK-NEXT: applegpu.store %[[Y0]], %{{.*}} : f32, !applegpu.ptr<f32, device>
+// CHECK-NEXT: applegpu.store %[[Y1]], %{{.*}} : f32, !applegpu.ptr<f32, device>
+#s = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [2], order = [0]}>
+#d = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [2], order = [0]}>
+module attributes {"ttg.num-warps" = 2 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @across_simdgroups(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>, #s>
+    %x = tt.load %ps : tensor<64x!tt.ptr<f32>, #s>
+    %y = ttg.convert_layout %x : tensor<64xf32, #s> -> tensor<64xf32, #d>
+    %qs = tt.splat %q : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>, #d>
+    tt.store %qs, %y : tensor<64x!tt.ptr<f32>, #d>
+    tt.return
+  }
+}
+
+// -----
+
+// Lanes swap elements within one SIMD-group, lane l taking the element of
+// the lane with l's bits reversed. Triton would shuffle; here the elements
+// go through threadgroup memory too, 2 bytes each.
+// CHECK-LABEL: gpu.func @within_simdgroup
+// CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 64 : !applegpu.ptr<i8, threadgroup>
+// CHECK: applegpu.store %{{.*}}, %{{.*}} : i16, !applegpu.ptr<i16, threadgroup>
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK: applegpu.load %{{.*}} : !applegpu.ptr<i16, threadgroup> -> i16
+// CHECK-NEXT: applegpu.store %{{.*}}, %{{.*}} : i16, !applegpu.ptr<i16, device>
+#s = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+#r = #ttg.linear<{register = [], lane = [[16], [8], [4], [2], [1]], warp = [], block = []}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @within_simdgroup(%p: !tt.ptr<i16>, %q: !tt.ptr<i16>) {
+    %ps = tt.splat %p : !tt.ptr<i16> -> tensor<32x!tt.ptr<i16>, #s>
+    %x = tt.load %ps : tensor<32x!tt.ptr<i16>, #s>
+    %y = ttg.convert_layout %x : tensor<32xi16, #s> -> tensor<32xi16, #r>
+    %qs = tt.splat %q : !tt.ptr<i16> -> tensor<32x!tt.ptr<i16>, #r>
+    tt.store %qs, %y : tensor<32x!tt.ptr<i16>, #r>
+    tt.return
+  }
+}
+
+// -----
+
+// A dot's first operand, as apple-accelerate-matmul converts it: each thread
+// writes its 8 elements of the 16x16 tile, and after a barrier reads its 4
+// of the simdgroup_matrix fragments.
+// CHECK-LABEL: gpu.func @to_dot_operand
+// CHECK: applegpu.threadgroup_alloc 512 : !applegpu.ptr<i8, threadgroup>
+// CHECK-COUNT-8: applegpu.store %{{.*}}, %{{.*}} : f16, !applegpu.ptr<f16, threadgroup>
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK-COUNT-4: applegpu.load %{{.*}} : !applegpu.ptr<f16, threadgroup> -> f16
+// CHECK-COUNT-4: applegpu.store %{{.*}}, %{{.*}} : f16, !applegpu.ptr<f16, device>
+// CHECK-NEXT: gpu.return
+#blocked = #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [4, 8], warpsPerCTA = [4, 1], order = [1, 0]}>
+#mma = #apple_tt.simdgroup_mma<{warpsPerCTA = [2, 2]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @to_dot_operand(%p: !tt.ptr<f16>, %q: !tt.ptr<f16>) {
+    %ps = tt.splat %p : !tt.ptr<f16> -> tensor<16x16x!tt.ptr<f16>, #blocked>
+    %x = tt.load %ps : tensor<16x16x!tt.ptr<f16>, #blocked>
+    %y = ttg.convert_layout %x : tensor<16x16xf16, #blocked> -> tensor<16x16xf16, #ttg.dot_op<{opIdx = 0, parent = #mma}>>
+    %qs = tt.splat %q : !tt.ptr<f16> -> tensor<16x16x!tt.ptr<f16>, #ttg.dot_op<{opIdx = 0, parent = #mma}>>
+    tt.store %qs, %y : tensor<16x16x!tt.ptr<f16>, #ttg.dot_op<{opIdx = 0, parent = #mma}>>
+    tt.return
+  }
+}
+
+// -----
+
+// Two conversions in a row use the same threadgroup memory: Triton's
+// ModuleMembarAnalysis puts a barrier between the first's reads and the
+// second's writes.
+// CHECK-LABEL: gpu.func @round_trip
+// CHECK: applegpu.threadgroup_alloc 256 : !applegpu.ptr<i8, threadgroup>
+// CHECK: applegpu.store %{{.*}}, %{{.*}} : f32, !applegpu.ptr<f32, threadgroup>
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK-COUNT-2: applegpu.load %{{.*}} : !applegpu.ptr<f32, threadgroup> -> f32
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK-COUNT-2: applegpu.store %{{.*}}, %{{.*}} : f32, !applegpu.ptr<f32, threadgroup>
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK: applegpu.load %{{.*}} : !applegpu.ptr<f32, threadgroup> -> f32
+// CHECK-NEXT: applegpu.store %{{.*}}, %{{.*}} : f32, !applegpu.ptr<f32, device>
+#s = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [2], order = [0]}>
+#d = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [2], order = [0]}>
+module attributes {"ttg.num-warps" = 2 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @round_trip(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>, #s>
+    %x = tt.load %ps : tensor<64x!tt.ptr<f32>, #s>
+    %y = ttg.convert_layout %x : tensor<64xf32, #s> -> tensor<64xf32, #d>
+    %z = ttg.convert_layout %y : tensor<64xf32, #d> -> tensor<64xf32, #s>
+    %qs = tt.splat %q : !tt.ptr<f32> -> tensor<64x!tt.ptr<f32>, #s>
+    tt.store %qs, %z : tensor<64x!tt.ptr<f32>, #s>
+    tt.return
+  }
+}

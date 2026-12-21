@@ -3,13 +3,13 @@
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file --convert-triton-to-applegpu -verify-diagnostics
 
-// An op without a conversion: of arith on tensors, only elementwise ops
-// convert, so a tensor constant does not.
+// A tensor constant converts only when all its elements are one value:
+// otherwise which values a thread holds depends on the thread.
 #blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
   tt.func public @tensor_constant() {
     // expected-error @+1 {{failed to legalize operation 'arith.constant'}}
-    %c = arith.constant dense<0> : tensor<128xi32, #blocked>
+    %c = arith.constant dense<[0, 1, 2, 3]> : tensor<4xi32, #blocked>
     tt.return
   }
 }
@@ -53,6 +53,217 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32}
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
   // expected-error @+1 {{failed to legalize operation 'tt.func'}}
   tt.func public @constant_pointer(%p: !tt.ptr<f32, "constant">) {
+    tt.return
+  }
+}
+
+// -----
+
+// A reduction across the SIMD-groups of a program whose operand MSL cannot
+// keep in threadgroup memory: i1.
+#blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @reduce_i1_across_warps(%x: tensor<128xi1, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.reduce'}}
+    %any = "tt.reduce"(%x) <{axis = 0 : i32}> ({
+    ^bb0(%a: i1, %b: i1):
+      %o = arith.ori %a, %b : i1
+      tt.reduce.return %o : i1
+    }) : (tensor<128xi1, #blocked>) -> i1
+    tt.return
+  }
+}
+
+// -----
+
+// A layout conversion that moves elements between threads, which go through
+// threadgroup memory, where MSL cannot keep i1.
+#s = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+#d = #ttg.blocked<{sizePerThread = [4], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @convert_i1_across_threads(%x: tensor<128xi1, #s>) {
+    // expected-error @+1 {{failed to legalize operation 'ttg.convert_layout'}}
+    %y = ttg.convert_layout %x : tensor<128xi1, #s> -> tensor<128xi1, #d>
+    tt.return
+  }
+}
+
+// -----
+
+// A reduction on a tensor without a layout (TTIR): Triton's analyses that
+// run before the conversion leave it alone, and the conversion fails at the
+// first op on such a tensor, here the kernel's argument.
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  // expected-error @+1 {{failed to legalize operation 'tt.func'}}
+  tt.func public @reduce_without_layout(%x: tensor<128xf32>) {
+    %sum = "tt.reduce"(%x) <{axis = 0 : i32}> ({
+    ^bb0(%a: f32, %b: f32):
+      %s = arith.addf %a, %b : f32
+      tt.reduce.return %s : f32
+    }) : (tensor<128xf32>) -> f32
+    tt.return
+  }
+}
+
+// -----
+
+// Apple GPUs have no tensor memory, so a barrier fencing it has no
+// counterpart.
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @tensor_memory_barrier() {
+    // expected-error @+1 {{failed to legalize operation 'ttg.barrier'}}
+    ttg.barrier tensor_read
+    tt.return
+  }
+}
+
+// -----
+
+// Checks that a dot of f16 operands into f32 does not convert: the
+// conversion needs a, b and c of one float type, f32 or f16. In the
+// pipeline, apple-accelerate-matmul extends such operands to f32 first.
+#blocked = #ttg.blocked<{sizePerThread = [2, 2], threadsPerWarp = [4, 8], warpsPerCTA = [1, 1], order = [1, 0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @dot_f16_into_f32(%a: tensor<8x8xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>, %b: tensor<8x16xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>, %c: tensor<8x16xf32, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.dot'}}
+    %d = tt.dot %a, %b, %c : tensor<8x8xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<8x16xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<8x16xf32, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// Nor do integers: i8 operands into i32.
+#blocked = #ttg.blocked<{sizePerThread = [2, 2], threadsPerWarp = [4, 8], warpsPerCTA = [1, 1], order = [1, 0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @dot_i8(%a: tensor<8x8xi8, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>, %b: tensor<8x16xi8, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>, %c: tensor<8x16xi32, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.dot'}}
+    %d = tt.dot %a, %b, %c : tensor<8x8xi8, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<8x16xi8, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<8x16xi32, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// maxNumImpreciseAcc, which only fp8 dots use, must be 0.
+#blocked = #ttg.blocked<{sizePerThread = [2, 2], threadsPerWarp = [4, 8], warpsPerCTA = [1, 1], order = [1, 0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @dot_max_num_imprecise_acc(%a: tensor<8x8xf32, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>, %b: tensor<8x16xf32, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>, %c: tensor<8x16xf32, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.dot'}}
+    %d = tt.dot %a, %b, %c {maxNumImpreciseAcc = 4 : i32} : tensor<8x8xf32, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<8x16xf32, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<8x16xf32, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// A simdgroup_mma dot of f16 times bf16 does not convert:
+// simdgroup_multiply_accumulate needs a and b of one type (f16, bf16 or
+// f32), and c of f32.
+#mma = #apple_tt.simdgroup_mma<{warpsPerCTA = [1, 1]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @simdgroup_dot_f16_bf16(%a: tensor<8x8xf16, #ttg.dot_op<{opIdx = 0, parent = #mma}>>, %b: tensor<8x8xbf16, #ttg.dot_op<{opIdx = 1, parent = #mma}>>, %c: tensor<8x8xf32, #mma>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.dot'}}
+    %d = tt.dot %a, %b, %c : tensor<8x8xf16, #ttg.dot_op<{opIdx = 0, parent = #mma}>> * tensor<8x8xbf16, #ttg.dot_op<{opIdx = 1, parent = #mma}>> -> tensor<8x8xf32, #mma>
+    tt.return
+  }
+}
+
+// -----
+
+// Nor one with K = 4: M, N and K must be multiples of 8. With K = 4, a
+// fragment of a would hold columns 0-3 twice and one of b rows 0-3 twice, so
+// each product would be counted twice.
+#mma = #apple_tt.simdgroup_mma<{warpsPerCTA = [1, 1]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @simdgroup_dot_k4(%a: tensor<8x4xf32, #ttg.dot_op<{opIdx = 0, parent = #mma}>>, %b: tensor<4x8xf32, #ttg.dot_op<{opIdx = 1, parent = #mma}>>, %c: tensor<8x8xf32, #mma>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.dot'}}
+    %d = tt.dot %a, %b, %c : tensor<8x4xf32, #ttg.dot_op<{opIdx = 0, parent = #mma}>> * tensor<4x8xf32, #ttg.dot_op<{opIdx = 1, parent = #mma}>> -> tensor<8x8xf32, #mma>
+    tt.return
+  }
+}
+
+// -----
+
+// Nor one with a nonzero maxNumImpreciseAcc, as on the FMA path (only fp8
+// dots set it).
+#mma = #apple_tt.simdgroup_mma<{warpsPerCTA = [1, 1]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @simdgroup_dot_max_num_imprecise_acc(%a: tensor<8x8xf32, #ttg.dot_op<{opIdx = 0, parent = #mma}>>, %b: tensor<8x8xf32, #ttg.dot_op<{opIdx = 1, parent = #mma}>>, %c: tensor<8x8xf32, #mma>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.dot'}}
+    %d = tt.dot %a, %b, %c {maxNumImpreciseAcc = 4 : i32} : tensor<8x8xf32, #ttg.dot_op<{opIdx = 0, parent = #mma}>> * tensor<8x8xf32, #ttg.dot_op<{opIdx = 1, parent = #mma}>> -> tensor<8x8xf32, #mma>
+    tt.return
+  }
+}
+
+// -----
+
+// A local_alloc without a tensor makes a buffer that other ops write
+// (ttg.local_store), which have no conversion.
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @alloc_without_tensor() {
+    // expected-error @+1 {{failed to legalize operation 'ttg.local_alloc'}}
+    %m = ttg.local_alloc : () -> !ttg.memdesc<64xf32, #shared, #smem, mutable>
+    tt.return
+  }
+}
+
+// -----
+
+// MSL cannot keep f64 in threadgroup memory.
+#blocked = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @f64_buffer(%x: tensor<64xf64, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'ttg.local_alloc'}}
+    %m = ttg.local_alloc %x : (tensor<64xf64, #blocked>) -> !ttg.memdesc<64xf64, #shared, #smem>
+    %y = ttg.local_load %m : !ttg.memdesc<64xf64, #shared, #smem> -> tensor<64xf64, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// A padded shared layout's offsets are not a LinearLayout.
+#blocked = #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [16, 2], warpsPerCTA = [1, 1], order = [1, 0]}>
+#padded = #ttg.padded_shared<[32:+4] {order = [1, 0], shape = [16, 16]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @padded_buffer(%x: tensor<16x16xf16, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'ttg.local_alloc'}}
+    %m = ttg.local_alloc %x : (tensor<16x16xf16, #blocked>) -> !ttg.memdesc<16x16xf16, #padded, #smem>
+    %y = ttg.local_load %m : !ttg.memdesc<16x16xf16, #padded, #smem> -> tensor<16x16xf16, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// A buffer split across two CTAs.
+#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [1, 32], warpsPerCTA = [1, 1], order = [1, 0], CGALayout = [[1, 0]]}>
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0], CGALayout = [[1, 0]]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 2 : i32} {
+  tt.func public @two_ctas(%x: tensor<2x32xf32, #blocked>) {
+    // expected-error @+1 {{failed to legalize operation 'ttg.local_alloc'}}
+    %m = ttg.local_alloc %x : (tensor<2x32xf32, #blocked>) -> !ttg.memdesc<2x32xf32, #shared, #smem>
+    %y = ttg.local_load %m : !ttg.memdesc<2x32xf32, #shared, #smem> -> tensor<2x32xf32, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// A kernel's buffers are in its own threadgroup memory: a buffer is never
+// an argument.
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  // expected-error @+1 {{failed to legalize operation 'tt.func'}}
+  tt.func public @buffer_argument(%m: !ttg.memdesc<64xf32, #shared, #smem>) {
     tt.return
   }
 }
