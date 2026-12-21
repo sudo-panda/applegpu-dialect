@@ -55,7 +55,7 @@ def AppleTT_SimdgroupMmaEncodingAttr
 
 def AppleAccelerateMatmul
     : Pass<"apple-accelerate-matmul", "mlir::ModuleOp"> {
-  let summary = "Give tt.dot the simdgroup_matrix layout";
+  let summary = "Give tt.dot the simdgroup_matrix layout, or f32 FMA inputs";
   let description = [{
     Rewrites each 2-D tt.dot with a blocked result into one with the
     #apple_tt.simdgroup_mma layout when the inputs are f16, bf16 or f32, the
@@ -63,8 +63,16 @@ def AppleAccelerateMatmul
     placed as NVIDIA's warpsPerTileV2 places warps, with 8x8 tiles. Layout
     conversions are added around the dot for remove-layout-conversions to
     propagate.
+
+    Every other dot with a blocked result stays an FMA dot. When its inputs
+    are f16 or bf16 and its accumulator is f32, the pass extends both inputs
+    to f32 with arith.extf, in their own layouts, as Triton's
+    accelerate-matmul does for its FMA dots. The reason:
+    convert-triton-to-applegpu converts an FMA dot only when the inputs and
+    the accumulator have one type. fp8 and integer inputs stay as they are.
   }];
   let dependentDialects = ["::mlir::apple_tt::AppleTTDialect",
+                           "::mlir::arith::ArithDialect",
                            "::mlir::triton::gpu::TritonGPUDialect"];
 }
 
