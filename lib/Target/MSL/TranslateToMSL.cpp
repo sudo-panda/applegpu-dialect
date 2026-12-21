@@ -1200,6 +1200,22 @@ private:
           os << ");\n";
           return success();
         })
+        .Case([&](vector::BroadcastOp op) -> LogicalResult {
+          // Copies a scalar into every element of a 1-D vector with MSL's
+          // one-argument vector constructor: float4(v0). A vector source
+          // fails, since that constructor converts a vector element by
+          // element. A result of rank above 1 fails, since MSL's vectors
+          // have one dimension.
+          if (isa<VectorType>(op.getSourceType()) ||
+              op.getResultVectorType().getRank() != 1)
+            return op.emitError(
+                "only broadcasts of a scalar into a 1-D vector are supported");
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << *mslType(op.getType()) << "(" << names[op.getSource()]
+             << ");\n";
+          return success();
+        })
         .Case<arith::IndexCastOp, arith::IndexCastUIOp, arith::ExtSIOp,
               arith::ExtUIOp, arith::TruncIOp>(
             [&](Operation *op) { return emitIntegerCast(op); })

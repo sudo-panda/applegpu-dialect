@@ -256,6 +256,21 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// MSL's one-argument vector constructor copies only a scalar into every
+// element. Given a vector, it converts the vector element by element.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @broadcast_vector(%x: !applegpu.ptr<f32, device>) kernel {
+      %v = applegpu.load %x : !applegpu.ptr<f32, device> -> vector<4xf32>
+      // expected-error @+1 {{only broadcasts of a scalar into a 1-D vector are supported}}
+      %w = vector.broadcast %v : vector<4xf32> to vector<4xf32>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @vector_add(%x: !applegpu.ptr<f32, device>) kernel {

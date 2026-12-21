@@ -1,11 +1,16 @@
 // Checks how vector values print. Loads and stores cast the pointer to
 // MSL's vector type: *(device float4*)p. vector.extract takes one element
-// out, v[3], and vector.from_elements builds a vector with MSL's
-// constructor, float4(a, b, c, d).
+// out: v[3]. vector.from_elements builds a vector with MSL's constructor:
+// float4(a, b, c, d).
 //
-// A vector constant uses the same constructor with one literal per element,
-// or with a single literal when all elements are equal: float2(0.0f) sets
-// both elements to 0.0f.
+// vector.broadcast of a scalar passes only that scalar to the constructor:
+// float4(a). MSL copies the scalar into every element. A vector constant
+// with all elements equal gets one literal in the same way: float2(0.0f).
+// Other vector constants get one literal per element.
+//
+// The broadcasts cover float, half, bfloat and uint, so that xcrun metal
+// compiles the one-argument constructor of each. invalid.mlir checks the
+// vector forms that fail.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: FileCheck %s < %t.metal
 // RUN: %if metal %{ xcrun -sdk macosx metal -c %t.metal -o %t.air %}
@@ -23,11 +28,15 @@
 // CHECK-NEXT: float2 v6 = float2(0.0f);
 // CHECK-NEXT: uint4 v7 = uint4(1u, 2u, 3u, 4u);
 // CHECK-NEXT: bfloat2 v8 = bfloat2(bfloat(0.100097656f));
+// CHECK-NEXT: float4 v9 = float4(v1);
+// CHECK-NEXT: half2 v10 = half2(arg4);
+// CHECK-NEXT: bfloat3 v11 = bfloat3(arg5);
+// CHECK-NEXT: uint2 v12 = uint2(arg3);
 // CHECK-NEXT: return;
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @vectors(%x: !applegpu.ptr<f32, device>, %h: !applegpu.ptr<f16, device>,
-                      %a: f32, %i: i32) kernel {
+                      %a: f32, %i: i32, %s: f16, %g: bf16) kernel {
       %v = applegpu.load %x : !applegpu.ptr<f32, device> -> vector<4xf32>
       %e0 = vector.extract %v[0] : f32 from vector<4xf32>
       %e3 = vector.extract %v[3] : f32 from vector<4xf32>
@@ -39,6 +48,10 @@ module attributes {gpu.container_module} {
       %zeros = arith.constant dense<0.0> : vector<2xf32>
       %ints = arith.constant dense<[1, 2, 3, 4]> : vector<4xi32>
       %tenths = arith.constant dense<0.1> : vector<2xbf16>
+      %fb = vector.broadcast %e0 : f32 to vector<4xf32>
+      %hb = vector.broadcast %s : f16 to vector<2xf16>
+      %gb = vector.broadcast %g : bf16 to vector<3xbf16>
+      %ib = vector.broadcast %i : i32 to vector<2xi32>
       gpu.return
     }
   }
