@@ -23,6 +23,9 @@
 //   loop-carried values of scf.for and scf.while are declared before the
 //   statement and assigned by its scf.yield, and the values scf.while's
 //   scf.condition forwards by that scf.condition.
+// - Where arith defines a result that MSL leaves undefined, the op prints
+//   with a guard (arith.remsi by -1). What arith defines is in each op's
+//   getSpeculatability and folder too, not only in its description.
 //
 // emitOp lists every op it prints; test/Target/MSL/ has a test for each kind.
 //

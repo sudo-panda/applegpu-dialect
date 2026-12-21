@@ -1397,6 +1397,10 @@ struct DotOpConversion : OpConversionPattern<triton::DotOp> {
 // Each thread holds two side-by-side elements of every fragment. So a
 // register's fragment is its position in thread 0 rounded down to
 // multiples of 8, and an odd column means the right element.
+//
+// Correct only when both sizes of `type` are multiples of 8, as
+// SimdgroupDotOpConversion checks: below 8, toLinearLayout gives some lanes
+// a zero basis, and a fragment repeats elements.
 std::map<SmallVector<int32_t>, std::array<int, 2>>
 fragmentRegisters(RankedTensorType type) {
   constexpr int32_t size = applegpu::simdgroupMatrixSize;

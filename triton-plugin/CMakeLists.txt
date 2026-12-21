@@ -92,8 +92,9 @@ target_compile_definitions(AppleTritonPlugin PRIVATE
 target_link_libraries(AppleTritonPlugin PRIVATE
   "${APPLEGPU_EXPAND_SUBGROUP_REDUCE_LIB}" "${APPLEGPU_MSL_LIB}" "${APPLEGPU_DIALECT_LIB}")
 # Except upstream's SubgroupReduceLowering patterns, which Triton does not
-# contain: the archive's file alone, without its dependencies, adds only the
-# object that defines them, and hidden, so the plugin exports no MLIR symbol.
+# contain: the archive's file alone adds only the object that defines them,
+# and hidden, so the plugin exports no MLIR symbol. The imported target would
+# also link its dependencies, a second, static copy of MLIR.
 # Dead stripping drops that object's AMD patterns, which we never use, so the
 # plugin needs no AMD op from the process (symbols.mlir).
 set(_gpu_transforms "$<TARGET_FILE:MLIRGPUTransforms>")

@@ -37,10 +37,14 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32,
 
 // -----
 
-// Registers whose basis is zero repeat an element. Each thread holds two
-// elements in four registers: in #s registers 0 and 1 hold the first and 2
-// and 3 the second, in #d registers 0 and 2 the first and 1 and 3 the
-// second.
+// Checks a conversion between layouts whose registers repeat elements (a
+// zero basis): each register of #d gets a register of #s that holds the
+// same element. Each thread holds two elements in four registers: in #s
+// registers 0 and 1 hold the first and 2 and 3 the second, in #d registers
+// 0 and 2 the first and 1 and 3 the second.
+//
+// The layouts are #ttg.linear because toLinearLayout drops the repeating
+// registers of blocked and slice layouts on small shapes.
 // CHECK-LABEL: gpu.func @broadcast_registers
 // CHECK: %[[L0:.*]] = applegpu.load
 // CHECK-NEXT: %[[L1:.*]] = applegpu.load
