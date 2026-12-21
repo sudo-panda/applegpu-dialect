@@ -3,8 +3,7 @@
 // add over 8 lanes gives 64 (t / 8) + 28. The strided sums, minus size * t,
 // give 48 - 4 (t & 24) over 4 lanes 8 apart and 16 - 2 (t & 16) over 2 lanes
 // 16 apart. mul over 8 lanes of lanes 1 and 5 gives (8g + 1) (8g + 5) for
-// g = t / 8. @compiled_only (f16, i32) is only compiled: %run_grid takes
-// floats.
+// g = t / 8. @compiled_only (f16, i32) is only compiled, not run.
 // RUN: applegpu-opt %s --applegpu-expand-subgroup-reduce \
 // RUN:     | applegpu-translate --mlir-to-msl > %t.metal
 // RUN: xcrun -sdk macosx metal -c %t.metal -o %t.air

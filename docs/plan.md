@@ -37,7 +37,6 @@ What is built next, in order, and why. Each step ends with the check that shows 
    - The emitter has no cast from integer to float. So the GPU tests store float data.
    - The emitter does integer arithmetic only on 32-bit and 64-bit types. So expanded i8 and i16 reductions, which shuffle i8 and i16 values, do not print. f16 reductions print.
    - The emitter cannot shuffle `bf16` values, because MSL has no shuffle for `bfloat`.
-   - `run_grid` has only f32 buffers and i32 scalars.
    - Threadgroup memory cannot hold pointers, because an `!applegpu.ptr` cannot point to a pointer. A fix can store them as integers, with `applegpu.ptr_to_int`.
    - No pass checks threadgroup memory against the limit of the GPU family, and `include/applegpu/Hardware.h` has no such limit. **Tested**: an oversized threadgroup array compiles and links. Then the pipeline creation fails with `XPC_ERROR_CONNECTION_INTERRUPTED`.
 

@@ -2,7 +2,7 @@
 // and safe math mode: of a NaN and a number they give the number, of two NaNs
 // NaN, and of +0.0 and -0.0 either zero. The operands are loaded, so nothing
 // folds, then constants. Integers and half are checked as printed MSL only
-// (test/Target/MSL/): %run_grid prints only float buffers.
+// (test/Target/MSL/).
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: xcrun -sdk macosx metal -fmetal-math-mode=fast -c %t.metal -o %t.fast.air
 // RUN: xcrun -sdk macosx metallib %t.fast.air -o %t.fast.metallib
