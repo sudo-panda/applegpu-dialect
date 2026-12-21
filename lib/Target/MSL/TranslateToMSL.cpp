@@ -262,9 +262,17 @@ private:
     return success();
   }
 
-  // An integer op as the MSL operator `symbol`, on isArithmeticInteger types
-  // or, for the bitwise ops, also on i1. arith.shrsi reads its left operand
-  // as signed, and the result is converted back to unsigned.
+  // Prints an integer op as `lhs symbol rhs`. divsi and remsi read both
+  // operands as signed, through as_type<int> (or long), and shrsi its left
+  // one; the result goes back into an unsigned variable with the same bits.
+  //
+  // MSL's / and % on int round toward zero and leave division by zero
+  // undefined, as divsi and remsi do. For the most negative value by -1, /
+  // and divsi are both undefined, but % is undefined where remsi gives 0, so
+  // remsi prints as `b == -1 ? 0 : a % b`.
+  //
+  // Only i32, i64 and index print, and i1 for and, or and xor, since MSL
+  // computes narrower integers as int, whose overflow is undefined.
   LogicalResult emitIntegerOp(Operation *op, StringRef symbol) {
     Type type = op->getResult(0).getType();
     bool isBitwise = isa<arith::AndIOp, arith::OrIOp, arith::XOrIOp>(op);
@@ -273,9 +281,17 @@ private:
     if (failed(emitDeclaration(op)))
       return failure();
     std::string lhs = names[op->getOperand(0)];
-    if (isa<arith::ShRSIOp>(op))
-      lhs = "as_type<" + signedType(type).str() + ">(" + lhs + ")";
-    os << lhs << " " << symbol << " " << names[op->getOperand(1)] << ";\n";
+    std::string rhs = names[op->getOperand(1)];
+    auto asSigned = [&](const std::string &name) {
+      return "as_type<" + signedType(type).str() + ">(" + name + ")";
+    };
+    if (isa<arith::DivSIOp, arith::RemSIOp, arith::ShRSIOp>(op))
+      lhs = asSigned(lhs);
+    if (isa<arith::DivSIOp, arith::RemSIOp>(op))
+      rhs = asSigned(rhs);
+    if (isa<arith::RemSIOp>(op))
+      os << rhs << " == -1 ? 0 : ";
+    os << lhs << " " << symbol << " " << rhs << ";\n";
     return success();
   }
 
@@ -979,6 +995,10 @@ private:
         .Case([&](arith::AddIOp op) { return emitIntegerOp(op, "+"); })
         .Case([&](arith::SubIOp op) { return emitIntegerOp(op, "-"); })
         .Case([&](arith::MulIOp op) { return emitIntegerOp(op, "*"); })
+        .Case([&](arith::DivUIOp op) { return emitIntegerOp(op, "/"); })
+        .Case([&](arith::DivSIOp op) { return emitIntegerOp(op, "/"); })
+        .Case([&](arith::RemUIOp op) { return emitIntegerOp(op, "%"); })
+        .Case([&](arith::RemSIOp op) { return emitIntegerOp(op, "%"); })
         .Case([&](arith::AndIOp op) { return emitIntegerOp(op, "&"); })
         .Case([&](arith::OrIOp op) { return emitIntegerOp(op, "|"); })
         .Case([&](arith::XOrIOp op) { return emitIntegerOp(op, "^"); })
