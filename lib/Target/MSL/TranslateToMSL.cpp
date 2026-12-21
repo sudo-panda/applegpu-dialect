@@ -244,25 +244,18 @@ private:
     return t.isIndex() ? 32 : t.getIntOrFloatBitWidth();
   }
 
-  // An integer constant: true or false for i1, an unsigned literal
-  // otherwise. index is 32 bits in MSL, so an index constant must fit.
-  LogicalResult emitIntegerConstant(arith::ConstantOp op, IntegerAttr attr) {
-    Type type = op.getType();
-    APInt value = attr.getValue();
-    std::string literal;
-    if (type.isSignlessInteger(1)) {
-      literal = value.isZero() ? "false" : "true";
-    } else {
-      unsigned width = bitWidth(type);
-      if (!value.isSignedIntN(width) && !value.isIntN(width))
-        return op.emitError("index constant does not fit in 32 bits");
-      literal = std::to_string(value.zextOrTrunc(width).getZExtValue()) +
-                (width == 64 ? "ul" : "u");
-    }
-    if (failed(emitDeclaration(op)))
-      return failure();
-    os << literal << ";\n";
-    return success();
+  // Returns the MSL literal for an integer constant of type `type`: true or
+  // false for i1, and an unsigned literal otherwise, 7u (7ul for 64 bits).
+  // index is 32 bits wide in MSL, so an index constant must fit in 32 bits.
+  FailureOr<std::string> integerLiteral(Operation *op, Type type,
+                                        const APInt &value) {
+    if (type.isSignlessInteger(1))
+      return std::string(value.isZero() ? "false" : "true");
+    unsigned width = bitWidth(type);
+    if (!value.isSignedIntN(width) && !value.isIntN(width))
+      return op->emitError("index constant does not fit in 32 bits");
+    return std::to_string(value.zextOrTrunc(width).getZExtValue()) +
+           (width == 64 ? "ul" : "u");
   }
 
   // Prints an integer op as `lhs symbol rhs`. divsi and remsi read both
@@ -313,37 +306,71 @@ private:
     return std::string(digits);
   }
 
-  // A float constant. A finite f32 is a decimal with suffix f and an f16 one
-  // with suffix h, each read by the compiler in its own type. bf16 has no
-  // literal, so it converts its exact value as a float. Infinities and NaNs
-  // have no decimal, and keep their bits through as_type.
-  LogicalResult emitFloatConstant(arith::ConstantOp op, FloatAttr attr) {
-    Type type = op.getType();
-    APFloat value = attr.getValue();
+  // Returns the MSL literal for a float constant of type `type`. A finite
+  // float or half is the shortest decimal with suffix f or h, such as 0.1f,
+  // which the compiler reads in that type. bfloat has no literal, so its
+  // exact value is converted from a float: bfloat(0.100097656f). An infinity
+  // or NaN has no decimal, so it keeps its bits through as_type:
+  // as_type<float>(0x7F800000u).
+  FailureOr<std::string> floatLiteral(Operation *op, Type type, APFloat value) {
     FailureOr<std::string> mslName = mslType(type);
     if (failed(mslName))
-      return op.emitError() << "unsupported constant type " << type;
-    std::string literal;
+      return op->emitError() << "unsupported constant type " << type;
     if (!value.isFinite()) {
       APInt bits = value.bitcastToAPInt();
       std::string hex = "0x" + llvm::utohexstr(bits.getZExtValue(),
                                                /* LowerCase= */ false);
-      literal = "as_type<" + *mslName + ">(" +
-                (bits.getBitWidth() == 32 ? hex + "u" : "ushort(" + hex + ")") +
-                ")";
-    } else if (type.isF32()) {
-      literal = shortestDecimal(value) + "f";
-    } else if (type.isF16()) {
-      literal = shortestDecimal(value) + "h";
-    } else {
-      bool losesInfo;
-      value.convert(APFloat::IEEEsingle(), APFloat::rmNearestTiesToEven,
-                    &losesInfo);
-      literal = *mslName + "(" + shortestDecimal(value) + "f)";
+      return "as_type<" + *mslName + ">(" +
+             (bits.getBitWidth() == 32 ? hex + "u" : "ushort(" + hex + ")") +
+             ")";
+    }
+    if (type.isF32())
+      return shortestDecimal(value) + "f";
+    if (type.isF16())
+      return shortestDecimal(value) + "h";
+    bool losesInfo;
+    value.convert(APFloat::IEEEsingle(), APFloat::rmNearestTiesToEven,
+                  &losesInfo);
+    return *mslName + "(" + shortestDecimal(value) + "f)";
+  }
+
+  // Prints an arith.constant. A scalar prints as its literal, such as 1.5f.
+  // A vector prints as MSL's constructor for its type, with one literal per
+  // element: float4(1.0f, 2.0f, 3.0f, 4.0f). When all elements are equal,
+  // the constructor gets one literal, float4(1.5f), and MSL copies that
+  // literal into every element.
+  LogicalResult emitConstant(arith::ConstantOp op) {
+    Type type = op.getType();
+    Type elementType = getElementTypeOrSelf(type);
+    auto dense = dyn_cast<DenseElementsAttr>(op.getValue());
+    SmallVector<Attribute> elements;
+    if (!isa<VectorType>(type))
+      elements.push_back(op.getValue());
+    else if (dense && dense.isSplat())
+      elements.push_back(dense.getSplatValue<Attribute>());
+    else if (dense)
+      llvm::append_range(elements, dense.getValues<Attribute>());
+    else
+      return op.emitError() << "unsupported constant " << op.getValue();
+    SmallVector<std::string> literals;
+    for (Attribute element : elements) {
+      FailureOr<std::string> literal = failure();
+      if (auto attr = dyn_cast<IntegerAttr>(element))
+        literal = integerLiteral(op, elementType, attr.getValue());
+      else if (auto attr = dyn_cast<FloatAttr>(element))
+        literal = floatLiteral(op, elementType, attr.getValue());
+      else
+        return op.emitError() << "unsupported constant " << op.getValue();
+      if (failed(literal))
+        return failure();
+      literals.push_back(*literal);
     }
     if (failed(emitDeclaration(op)))
       return failure();
-    os << literal << ";\n";
+    if (isa<VectorType>(type))
+      os << *mslType(type) << "(" << llvm::join(literals, ", ") << ");\n";
+    else
+      os << literals.front() << ";\n";
     return success();
   }
 
@@ -1050,13 +1077,7 @@ private:
         .Case([&](gpu::BarrierOp op) { return emitBarrier(op); })
         .Case([&](gpu::ShuffleOp op) { return emitShuffle(op); })
         .Case([&](gpu::SubgroupReduceOp op) { return emitSubgroupReduce(op); })
-        .Case([&](arith::ConstantOp op) -> LogicalResult {
-          if (auto attr = dyn_cast<IntegerAttr>(op.getValue()))
-            return emitIntegerConstant(op, attr);
-          if (auto attr = dyn_cast<FloatAttr>(op.getValue()))
-            return emitFloatConstant(op, attr);
-          return op.emitError() << "unsupported constant " << op.getValue();
-        })
+        .Case([&](arith::ConstantOp op) { return emitConstant(op); })
         .Case([&](arith::AddFOp op) { return emitFloatOp(op, "+"); })
         .Case([&](arith::SubFOp op) { return emitFloatOp(op, "-"); })
         .Case([&](arith::MulFOp op) { return emitFloatOp(op, "*"); })

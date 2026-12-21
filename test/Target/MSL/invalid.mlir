@@ -207,18 +207,6 @@ module attributes {gpu.container_module} {
 
 module attributes {gpu.container_module} {
   gpu.module @kernels {
-    gpu.func @vector_constant() kernel {
-      // expected-error @+1 {{unsupported constant dense<1> : vector<4xi32>}}
-      %c = arith.constant dense<1> : vector<4xi32>
-      gpu.return
-    }
-  }
-}
-
-// -----
-
-module attributes {gpu.container_module} {
-  gpu.module @kernels {
     gpu.func @double_constant() kernel {
       // expected-error @+1 {{unsupported constant type 'f64'}}
       %c = arith.constant 1.0 : f64
