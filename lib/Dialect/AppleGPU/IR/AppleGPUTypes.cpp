@@ -8,6 +8,7 @@
 
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUTypes.h"
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUDialect.h"
+#include "applegpu/Hardware.h"
 
 #include "mlir/IR/Builders.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -69,8 +70,9 @@ void SimdgroupMatrixType::print(AsmPrinter &printer) const {
 LogicalResult
 SimdgroupMatrixType::verify(function_ref<InFlightDiagnostic()> emitError,
                             int64_t rows, int64_t cols, Type elementType) {
-  if (rows != 8 || cols != 8)
-    return emitError() << "simdgroup_matrix is 8x8, got " << rows << "x"
+  if (rows != simdgroupMatrixSize || cols != simdgroupMatrixSize)
+    return emitError() << "simdgroup_matrix is " << simdgroupMatrixSize << "x"
+                       << simdgroupMatrixSize << ", got " << rows << "x"
                        << cols;
   if (!elementType.isF16() && !elementType.isBF16() && !elementType.isF32())
     return emitError() << "element type must be f16, bf16 or f32, got "

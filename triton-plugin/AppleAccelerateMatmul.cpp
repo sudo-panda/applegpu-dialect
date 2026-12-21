@@ -1,5 +1,6 @@
 #include "AppleTT.h"
 
+#include "applegpu/Hardware.h"
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/IR/Builders.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
@@ -14,7 +15,7 @@ namespace mlir::apple_tt {
 
 namespace {
 
-constexpr int64_t kTile = 8;
+constexpr int64_t kTile = applegpu::simdgroupMatrixSize;
 
 bool isSupportedInput(Type t) { return t.isF16() || t.isBF16() || t.isF32(); }
 
