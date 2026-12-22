@@ -16,7 +16,7 @@
 //    product must equal A x B computed on the CPU, which holds only if the
 //    multiply reads A and B where the operand layouts say they are.
 //
-// REQUIRES: metal
+// REQUIRES: gpu
 // RUN: xcrun -sdk macosx metal -std=metal3.1 -c %s -o %t.air
 // RUN: xcrun -sdk macosx metallib %t.air -o %t.metallib
 // RUN: %run_grid %t.metallib fragments_float 1 32 f32:64:fill=-1 f32:64:fill=-1 f32:64:fill=-1 > %t.float.out

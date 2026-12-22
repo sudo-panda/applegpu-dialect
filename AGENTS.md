@@ -261,6 +261,7 @@ Lit features:
 | Feature | lit sets it when |
 |---|---|
 | `metal` | the Metal toolchain works |
+| `gpu` | the Metal toolchain works, and lit has no `-D applegpu_gpu=0` |
 | `triton` | Triton support is on, and the Triton Python and `triton-opt` work |
 | `apple-triton-plugin` | the build has the Triton plugin |
 | `vllm` | the Triton Python can find `vllm` |
@@ -276,7 +277,8 @@ Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%trito
   2. `xcrun metal` and `metallib` compile it.
   3. `%run_grid` runs it.
   4. FileCheck or `diff` checks the output.
-- `test/Integration/` needs the full Xcode and the Metal toolchain. Without them, lit reports these tests as unsupported, not as failed.
+- `test/Integration/` needs the full Xcode, the Metal toolchain and a GPU. It runs only when lit has the feature `gpu`. Without it, lit reports these tests as unsupported, not as failed.
+- `lit -D applegpu_gpu=0` turns off `gpu`. `test/gpu_support.mlir` checks this.
 
 ### Python and the Triton build
 

@@ -58,6 +58,14 @@ try:
 except Exception:
     pass
 
+# Sets the gpu feature, for tests that run kernels on the GPU, when the Metal
+# toolchain works and "lit -D applegpu_gpu=0" does not turn it off. lit cannot
+# tell if a GPU runs kernels correctly, so the parameter is for machines whose
+# GPU is not expected to, such as a virtual machine with a virtual GPU.
+run_on_gpu = lit_config.params.get("applegpu_gpu", "1") not in ("0", "false", "off", "")
+if "metal" in config.available_features and run_on_gpu:
+    config.available_features.add("gpu")
+
 
 # Triton support (APPLEGPU_ENABLE_TRITON). Without it, lit does not see the
 # Triton test folders (test/Triton, test/TritonPlugin, test/Integration/Triton)
