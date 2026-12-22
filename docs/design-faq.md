@@ -187,13 +187,16 @@ A working path through every stage (Triton, our lowering, the emitter, the GPU) 
 At the per-thread level a mask is one condition on one access, which `scf.if` already expresses, and MSL, the target, has nothing but `if` and `?:`. Triton's own backends do the same: NVIDIA turns the mask into a PTX predicate, AMD into a branch. Masks with a padding value belong to tile-level IRs (Triton, CUDA Tile IR, our planned Metal tile IR), where one load covers a whole tile.
 
 **Why does CI cache the LLVM download and the Triton build?**
-Downloading LLVM is about 400 MB and building Triton about half an hour. Keying the cache on `utils/pins.txt` repeats them only when a pin changes.
+Downloading LLVM is about 400 MB and building Triton about half an hour. Keying each cache on the pins repeats them only when a pin changes. The LLVM cache is keyed on the LLVM that `TRITON_TAG` names, so a Triton update that keeps its LLVM keeps the cache.
 
 **Why does `--no-triton` still need anything from Triton?**
 Our one LLVM is the one Triton names, so even a build without Triton reads Triton's `cmake/llvm-info.json` for the commit and checksum. It is one small file; nothing else of Triton is fetched or built.
 
 **Why three test tiers?**
 So every machine runs what it can and reports the rest as unsupported. Saved IR fixtures need nothing, regenerating them needs Triton, and end-to-end runs need a Mac GPU. GitHub's hosted runners cover the first two; contributors' Macs cover the third.
+
+**Why does CI turn off the GPU tests with `-D applegpu_gpu=0`?**
+A hosted macOS runner is a virtual machine, so its GPU is a virtual one, not expected to run kernels as an Apple GPU does. lit cannot see that from the Metal toolchain, which works there, so CI says it. The MSL still compiles there, with `xcrun metal`.
 
 **Why is `AGENTS.md` short, with the plan and the state of the code elsewhere?**
 It is loaded into every agent's context, so every line costs on every task, and when it also held the plan and a description of every op, most commits had to edit it. Each fact now lives where it is read when needed and changes together with what it describes: an op's behavior in its TableGen description, a tool's in its usage text, a test's in its header, the plan in `plan.md`, reasons here. `AGENTS.md` keeps what every task needs: the rules, the commands and where things are.

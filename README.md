@@ -38,9 +38,8 @@ Performance work, such as `simdgroup_matrix` support, runs alongside phases 2 an
 
 ## Requirements
 
-- **To build and run the non-GPU tests:** Git, CMake 3.20 or newer, Ninja and a C++17 compiler.
+- **To build and run the non-GPU tests:** Git, CMake 3.20 or newer, Ninja, a C++17 compiler, and Python at the version `PYTHON_VERSION` in `utils/pins.txt`, from python.org, a package manager or pyenv. Python runs lit (the test runner) and the Triton build. It is pinned to a version that vllm-metal, the vLLM plug-in for Apple silicon, supports.
 - **For the GPU tests:** an Apple silicon Mac with full Xcode and the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
-- **For the Triton tests:** Python at the version `PYTHON_VERSION` in `utils/pins.txt`, from python.org, a package manager or pyenv. It is pinned to a version that vllm-metal, the vLLM plug-in for Apple silicon, supports.
 
 ## Setup
 
@@ -71,10 +70,10 @@ applegpu-dialect/
 - **`--with-vllm`** also installs PyTorch, [vLLM](https://github.com/vllm-project/vllm) and [vllm-metal](https://github.com/vllm-project/vllm-metal) into `.venv`, for running Triton kernels on MPS tensors and, later, vLLM itself. It needs macOS on Apple silicon and the Metal toolchain.
 - **`--llvm-build DIR`** uses an LLVM/MLIR build of your own instead. It must be built from the commit Triton uses, with MLIR; the script checks its `include/llvm/Support/VCSRevision.h`.
 - **`--jobs N`** sets the parallel jobs for the Triton build; without it, Triton uses its own default. With 16 GB of memory or less, use `--jobs 4`: Triton's default, twice the number of cores, can run the machine out of memory.
-- **Python:** the venv uses `python` from `PATH`; set `PYTHON` to use another interpreter of that version. The script stops if the version is wrong.
+- **Python:** the venv uses `python<PYTHON_VERSION>` from `PATH`; set `PYTHON` to use another interpreter of that version. The script stops if the version is wrong.
 - `lit` comes from [`requirements.txt`](requirements.txt), installed into `.venv`, because Triton's LLVM does not ship `llvm-lit`.
 
-Tests that cannot run on a machine are reported as unsupported rather than failed: the GPU tests without the Metal toolchain, and, with Triton support on, the Triton tests when Triton is not found.
+Tests that cannot run on a machine are reported as unsupported rather than failed: the GPU tests without the Metal toolchain or with `lit -D applegpu_gpu=0` (as in CI), and, with Triton support on, the Triton tests when Triton is not found.
 
 **Careful with `git clean -fdx`:** it deletes ignored files, including `deps/` and `.venv/`, and with them hours of builds. Use `git clean -fdx -e deps/ -e .venv/`. Editors that watch files (VS Code, clangd) should exclude `deps/` too.
 

@@ -56,6 +56,7 @@ Each term has one meaning in this file.
 - **Lit feature**: a name that lit sets when a tool is available. A test that needs a missing feature is reported as unsupported.
 - **Lit substitution**: a name such as `%triton_opt` that lit replaces with a command or a path in a test.
 - **Pin**: a fixed version of a dependency, written in `utils/pins.txt`.
+- **CI** (continuous integration): GitHub Actions builds and tests each push to `main` and each pull request.
 - **venv**: the Python environment in `.venv/`.
 - **Refactor**: a change to the structure of code that does not change what the code does.
 
@@ -279,6 +280,7 @@ Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%trito
   4. FileCheck or `diff` checks the output.
 - `test/Integration/` needs the full Xcode, the Metal toolchain and a GPU. It runs only when lit has the feature `gpu`. Without it, lit reports these tests as unsupported, not as failed.
 - `lit -D applegpu_gpu=0` turns off `gpu`. `test/gpu_support.mlir` checks this.
+- CI gives `-D applegpu_gpu=0`. **Expected**: the virtual GPU of a hosted macOS runner cannot run the GPU tests.
 
 ### Python and the Triton build
 
@@ -334,6 +336,8 @@ benchmarks/                vLLM serves Qwen3-0.6B on vllm-metal: run_all.sh, run
   results/                 one summary for each machine, <chip>-<memory>gb.md
 utils/                     setup.sh, pins.txt and other workflow scripts
 docs/                      plan.md, design-faq.md, applegpu-pipeline.svg
+.github/workflows/         ci.yml: GitHub Actions runs utils/setup.sh --no-triton on Linux
+                           and macOS
 ```
 
 Planned, not in the repository yet:

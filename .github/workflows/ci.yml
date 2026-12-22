@@ -1,0 +1,91 @@
+# Runs tier 1 of the tests on each push to main and each pull request: this
+# project without Triton (APPLEGPU_ENABLE_TRITON off) and check-applegpu, on
+# Linux and on macOS. Each job runs utils/setup.sh --no-triton, so CI tests the
+# setup that users run, with LLVM from Triton's prebuilt download.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Runs each step with bash -eo pipefail, so a step stops at its first
+    # failing command, also inside a pipe.
+    shell: bash
+
+jobs:
+  tier1:
+    name: Tier 1 (${{ matrix.os }})
+    # Builds and tests on Linux, which shows that tier 1 needs none of Apple's
+    # tools, and on macOS, which also compiles the MSL of test/Target/MSL with
+    # xcrun metal.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      # Reads PYTHON_VERSION, and names the LLVM cache after the LLVM commit
+      # and build number in Triton's cmake/llvm-info.json at TRITON_TAG. So a
+      # Triton update that keeps its LLVM keeps the cache.
+      - name: Read the pins
+        id: pins
+        run: |
+          pin() { sed -n "s/^$1=//p" utils/pins.txt; }
+          echo "python=$(pin PYTHON_VERSION)" >> "$GITHUB_OUTPUT"
+          url=https://raw.githubusercontent.com/triton-lang/triton/$(pin TRITON_TAG)/cmake/llvm-info.json
+          llvm=$(curl -fsSL --retry 3 "$url" | jq -r '"\(.llvm_hash)-\(.build_number)"')
+          echo "llvm-cache-key=llvm-$RUNNER_OS-$RUNNER_ARCH-$llvm" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: ${{ steps.pins.outputs.python }}
+
+      # Restores the LLVM that utils/setup.sh otherwise downloads into
+      # deps/llvm-<hash>-<platform>-<build> (about 400 MB).
+      - name: Restore LLVM
+        id: llvm-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: deps/llvm-*
+          key: ${{ steps.pins.outputs.llvm-cache-key }}
+
+      # Installs the Metal toolchain when xcrun metal fails, because Xcode does
+      # not always include it. Without it, lit has no metal feature, and the
+      # tests in test/Target/MSL do not compile their MSL.
+      - name: Install the Metal toolchain
+        if: runner.os == 'macOS'
+        run: |
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun -sdk macosx metal --version
+
+      # Sets up the venv, builds this project and runs check-applegpu.
+      # LIT_OPTS turns off lit's gpu feature, so lit reports the tests that
+      # run kernels on the GPU as unsupported: a hosted macOS runner has only a
+      # virtual GPU, which is not expected to run them.
+      - name: Set up, build and test (utils/setup.sh --no-triton)
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+          LIT_OPTS: -D applegpu_gpu=0
+        run: utils/setup.sh --no-triton
+
+      # Saves the LLVM after a cache miss, also when the tests fail, so that the
+      # next run does not download it again. It saves only an unpacked LLVM,
+      # one with MLIRConfig.cmake.
+      - name: Save LLVM
+        if: >-
+          ${{ !cancelled() && steps.llvm-cache.outputs.cache-hit != 'true'
+          && hashFiles('deps/llvm-*/lib/cmake/mlir/MLIRConfig.cmake') != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: deps/llvm-*
+          key: ${{ steps.pins.outputs.llvm-cache-key }}
