@@ -37,6 +37,23 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// Each argument takes one [[buffer(i)]] slot, and Metal has 31 of them,
+// buffer(0) to buffer(30). So 32 arguments leave one without a slot.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    // expected-error @+1 {{kernel needs 32 buffer slots, one for each argument, but Metal has only 31}}
+    gpu.func @too_many_arguments(
+        %a0: i32, %a1: i32, %a2: i32, %a3: i32, %a4: i32, %a5: i32, %a6: i32, %a7: i32,
+        %a8: i32, %a9: i32, %a10: i32, %a11: i32, %a12: i32, %a13: i32, %a14: i32, %a15: i32,
+        %a16: i32, %a17: i32, %a18: i32, %a19: i32, %a20: i32, %a21: i32, %a22: i32, %a23: i32,
+        %a24: i32, %a25: i32, %a26: i32, %a27: i32, %a28: i32, %a29: i32, %a30: i32, %a31: i32) kernel {
+      gpu.return
+    }
+  }
+}
+
+// -----
+
 // An operation the emitter has no case for.
 module attributes {gpu.container_module} {
   gpu.module @kernels {

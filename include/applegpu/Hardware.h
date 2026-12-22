@@ -27,6 +27,12 @@ constexpr unsigned simdgroupWidth = 32;
 /// multiplies: 8 x 8 on every Apple GPU family Metal supports.
 constexpr unsigned simdgroupMatrixSize = 8;
 
+/// The [[buffer(i)]] slots of a kernel, which hold its device buffers and
+/// its scalar arguments: 31, buffer(0) to buffer(30), on every Apple GPU
+/// family Metal supports, since Metal's compiler rejects buffer(31) before
+/// it knows the GPU.
+constexpr unsigned maxBufferSlots = 31;
+
 } // namespace mlir::applegpu
 
 #endif // APPLEGPU_HARDWARE_H

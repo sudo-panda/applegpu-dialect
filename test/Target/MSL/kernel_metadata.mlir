@@ -100,3 +100,44 @@ module attributes {gpu.container_module} {
   }
 }
 // CHECK-NOT: takes_f32
+
+// -----
+
+// 31 arguments fill Metal's 31 [[buffer(i)]] slots: the last one takes slot
+// 30.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @most_arguments(
+        %a0: i32, %a1: i32, %a2: i32, %a3: i32, %a4: i32, %a5: i32, %a6: i32, %a7: i32,
+        %a8: i32, %a9: i32, %a10: i32, %a11: i32, %a12: i32, %a13: i32, %a14: i32, %a15: i32,
+        %a16: i32, %a17: i32, %a18: i32, %a19: i32, %a20: i32, %a21: i32, %a22: i32, %a23: i32,
+        %a24: i32, %a25: i32, %a26: i32, %a27: i32, %a28: i32, %a29: i32, %a30: i32) kernel {
+      gpu.return
+    }
+    // CHECK:      "name": "most_arguments",
+    // CHECK:      "slot": 30,
+    // CHECK-NEXT: "name": null,
+    // CHECK-NEXT: "kind": "scalar",
+    // CHECK-NEXT: "type": "i32"
+    // CHECK-NEXT: }
+    // CHECK-NEXT: ]
+  }
+}
+
+// -----
+
+// Fails, as the MSL signature does, on 32 arguments, one more than the
+// slots. Nothing is printed for the module.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    // expected-error @+1 {{kernel needs 32 buffer slots, one for each argument, but Metal has only 31}}
+    gpu.func @too_many_arguments(
+        %a0: i32, %a1: i32, %a2: i32, %a3: i32, %a4: i32, %a5: i32, %a6: i32, %a7: i32,
+        %a8: i32, %a9: i32, %a10: i32, %a11: i32, %a12: i32, %a13: i32, %a14: i32, %a15: i32,
+        %a16: i32, %a17: i32, %a18: i32, %a19: i32, %a20: i32, %a21: i32, %a22: i32, %a23: i32,
+        %a24: i32, %a25: i32, %a26: i32, %a27: i32, %a28: i32, %a29: i32, %a30: i32, %a31: i32) kernel {
+      gpu.return
+    }
+  }
+}
+// CHECK-NOT: too_many_arguments
