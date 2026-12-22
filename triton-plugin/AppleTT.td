@@ -80,11 +80,19 @@ def AppleEmitMSL : Pass<"apple-emit-msl", "mlir::ModuleOp"> {
   let summary = "Emit the module's gpu kernels as Metal Shading Language";
   let description = [{
     Translates the gpu.func kernels in the module, written in the applegpu,
-    gpu and standard dialects, to MSL with the applegpu MSL emitter, and
-    stores the MSL on the module as the string attribute applegpu.msl, for
-    Triton's Python backend to read with
-    module.get_operation().get_str_attr("applegpu.msl"). Fails, with the
-    emitter's errors, on anything the emitter does not support.
+    gpu and standard dialects, with the applegpu MSL emitter. Stores two
+    string attributes on the module:
+
+    - applegpu.msl: the MSL, as applegpu-translate --mlir-to-msl prints it.
+    - applegpu.metadata: the JSON that a launcher reads, as
+      applegpu-translate --mlir-to-msl-metadata prints it. The comment of
+      translateToMSLMetadata in MSLEmitter.h gives its fields.
+
+    Triton's Python reads each with
+    module.get_operation().get_str_attr("applegpu.msl"), for example.
+
+    Fails, with the emitter's errors and without either attribute, on
+    anything the emitter does not support.
   }];
 }
 

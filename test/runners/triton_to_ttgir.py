@@ -5,7 +5,7 @@ Usage:
       --signature x_ptr=*fp32,n=i32 [--constexpr BLOCK=128,stride=1]
       [--divisible n]
       [--num-warps 4] [--target apple:m1] [--plugin PATH]
-      [--emit ttgir|applegpu|msl] [--triton-opt PATH]
+      [--emit ttgir|applegpu|msl|metadata] [--triton-opt PATH]
 
 It runs the Triton passes this backend reuses, the TTIR passes and the
 target-independent TTGIR passes listed in make_ttir and make_ttgir below, with
@@ -33,9 +33,11 @@ default), applegpu (the per-thread gpu + applegpu + standard IR from the
 plugin's convert_triton_to_applegpu and applegpu_expand_subgroup_reduce,
 then MLIR's canonicalizer, which removes the values nothing uses and turns a
 vector of one repeated value into vector.broadcast; applegpu-opt and
-applegpu-translate read this IR), or msl (that IR through the plugin's
-apple_emit_msl, which stores the MSL on the module). applegpu and msl need
---plugin.
+applegpu-translate read this IR), msl (that IR through the plugin's
+apple_emit_msl, which stores the MSL on the module) or metadata (the JSON that
+apple_emit_msl stores next to the MSL, with the fields that
+translateToMSLMetadata in include/applegpu/Target/MSL/MSLEmitter.h gives).
+applegpu, msl and metadata need --plugin.
 
 --vllm is for kernels in vLLM's sources. vLLM's macOS build turns Triton off
 (its kernels become placeholders) unless Triton has a backend named "cpu", so
@@ -172,8 +174,9 @@ def main():
     parser.add_argument("--target", default="apple:m1",
                         help="ttg.target of the module (default apple:m1)")
     parser.add_argument("--plugin", help="Triton plugin library to load")
-    parser.add_argument("--emit", choices=["ttgir", "applegpu", "msl"], default="ttgir",
-                        help="stage to print (default ttgir); applegpu and msl need --plugin")
+    parser.add_argument("--emit", choices=["ttgir", "applegpu", "msl", "metadata"],
+                        default="ttgir",
+                        help="stage to print (default ttgir); the others need --plugin")
     parser.add_argument("--vllm", action="store_true",
                         help="the kernel is in vLLM's sources (keeps vLLM's Triton on)")
     parser.add_argument("--triton-opt", default=shutil.which("triton-opt"),
@@ -244,13 +247,13 @@ def main():
         passes.plugin.add_convert_triton_to_applegpu(pm)
         passes.plugin.add_applegpu_expand_subgroup_reduce(pm)
         passes.common.add_canonicalizer(pm)
-        if args.emit == "msl":
+        if args.emit in ("msl", "metadata"):
             passes.plugin.add_apple_emit_msl(pm)
         pm.run(module, args.emit)
-        if args.emit == "msl":
-            sys.stdout.write(module.get_operation().get_str_attr("applegpu.msl"))
-        else:
+        if args.emit == "applegpu":
             sys.stdout.write(module.str())
+        else:  # the attribute applegpu.msl or applegpu.metadata
+            sys.stdout.write(module.get_operation().get_str_attr(f"applegpu.{args.emit}"))
         return
 
     env = dict(os.environ)

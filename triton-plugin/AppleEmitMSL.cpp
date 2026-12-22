@@ -15,12 +15,17 @@ namespace {
 struct AppleEmitMSLPass : impl::AppleEmitMSLBase<AppleEmitMSLPass> {
   void runOnOperation() override {
     ModuleOp module = getOperation();
-    std::string msl;
-    llvm::raw_string_ostream os(msl);
-    // The emitter reports what it cannot translate with emitError.
-    if (failed(applegpu::translateToMSL(module, os)))
+    std::string msl, metadata;
+    llvm::raw_string_ostream mslStream(msl), metadataStream(metadata);
+    // The emitter reports what it cannot translate with emitError. The
+    // metadata is translated only when the MSL succeeds, so each error is
+    // reported once.
+    if (failed(applegpu::translateToMSL(module, mslStream)) ||
+        failed(applegpu::translateToMSLMetadata(module, metadataStream)))
       return signalPassFailure();
     module->setAttr("applegpu.msl", StringAttr::get(&getContext(), msl));
+    module->setAttr("applegpu.metadata",
+                    StringAttr::get(&getContext(), metadata));
   }
 };
 

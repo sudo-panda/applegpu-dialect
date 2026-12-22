@@ -1,7 +1,11 @@
-// test/runners/triton_to_ttgir.py --emit on vector add, compiled in Triton's
-// process with the plugin: the per-thread IR of convert_triton_to_applegpu,
-// which applegpu-opt verifies, and the MSL of apple_emit_msl, which is what
-// applegpu-translate prints from that IR.
+// Checks test/runners/triton_to_ttgir.py --emit on vector add, compiled in
+// Triton's process with the plugin. Each stage agrees with our tools:
+// - applegpu: the per-thread IR of convert_triton_to_applegpu, which
+//   applegpu-opt verifies;
+// - msl: the MSL of apple_emit_msl, which applegpu-translate prints from that
+//   IR;
+// - metadata: the JSON of apple_emit_msl, which applegpu-translate also prints
+//   from that IR.
 //
 // RUN: %triton_to_ttgir %S/../Integration/Triton/vector_add.py add_kernel \
 // RUN:   --signature 'x_ptr=*fp32,y_ptr=*fp32,out_ptr=*fp32,n=i32' \
@@ -16,6 +20,13 @@
 // RUN:   --emit msl > %t.metal
 // RUN: FileCheck %s --check-prefix=MSL < %t.metal
 // RUN: applegpu-translate --mlir-to-msl %t.mlir | diff %t.metal -
+//
+// RUN: %triton_to_ttgir %S/../Integration/Triton/vector_add.py add_kernel \
+// RUN:   --signature 'x_ptr=*fp32,y_ptr=*fp32,out_ptr=*fp32,n=i32' \
+// RUN:   --constexpr BLOCK=512 --num-warps 4 --plugin %apple_triton_plugin \
+// RUN:   --emit metadata > %t.json
+// RUN: FileCheck %s --check-prefix=META < %t.json
+// RUN: applegpu-translate --mlir-to-msl-metadata %t.mlir | diff %t.json -
 //
 // With n a multiple of 16, the mask is the same for a thread's 4 elements,
 // so each access is one float4.
@@ -37,6 +48,25 @@
 // MSL-NEXT: device float* buf2 {{\[\[}}buffer(2)]],
 // MSL-NEXT: constant uint& arg3 {{\[\[}}buffer(3)]],
 // MSL-NOT: float4
+
+// The JSON gives each argument the slot that the MSL gives it, and the name
+// that Triton gives it. 4 SIMD-groups of 32 threads are 128 threads per
+// threadgroup. Vector add uses no threadgroup memory.
+// META:      "name": "add_kernel",
+// META-NEXT: "threads_per_threadgroup": [
+// META-NEXT:   128,
+// META-NEXT:   1,
+// META-NEXT:   1
+// META-NEXT: ],
+// META-NEXT: "threadgroup_memory_bytes": 0,
+// META:      "slot": 0,
+// META-NEXT: "name": "x_ptr",
+// META-NEXT: "kind": "buffer",
+// META-NEXT: "type": "f32"
+// META:      "slot": 3,
+// META-NEXT: "name": "n",
+// META-NEXT: "kind": "scalar",
+// META-NEXT: "type": "i32"
 
 // VEC: kernel void add_kernel(
 // VEC-COUNT-2: float4 {{v[0-9]+}} = *(device float4*){{v[0-9]+}};
