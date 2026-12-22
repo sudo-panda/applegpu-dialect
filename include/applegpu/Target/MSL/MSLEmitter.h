@@ -18,6 +18,10 @@ namespace applegpu {
 
 /// Translates the gpu.func kernels nested in `op` to Metal Shading Language
 /// and writes the result to `os`.
+///
+/// Fails with an error on what it cannot print exactly, and on a kernel with
+/// more arguments than Metal's [[buffer(i)]] slots (`maxBufferSlots` in
+/// Hardware.h).
 LogicalResult translateToMSL(Operation *op, raw_ostream &os);
 
 /// Writes, as JSON, what a launcher needs to run each gpu.func kernel nested
@@ -43,7 +47,8 @@ LogicalResult translateToMSL(Operation *op, raw_ostream &os);
 ///   its width in MSL. `name` is the argument's name location, such as
 ///   `loc("x_ptr")` from Triton, or null without one.
 ///
-/// Fails, and writes nothing, on an argument that translateToMSL rejects.
+/// Fails, and writes nothing, on kernel arguments that translateToMSL
+/// rejects: an argument type it cannot print, or more arguments than slots.
 LogicalResult translateToMSLMetadata(Operation *op, raw_ostream &os);
 
 /// Registers the `mlir-to-msl` translation.

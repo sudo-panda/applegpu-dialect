@@ -57,6 +57,7 @@ using namespace mlir;
 
 namespace {
 
+using applegpu::maxBufferSlots;
 using applegpu::simdgroupWidth;
 
 // The alignment of each applegpu.threadgroup_alloc array, in bytes, as the op
@@ -204,9 +205,17 @@ private:
   // a scalar. emitKernel and emitMetadata both call this, so the MSL
   // signature and the metadata give the same slots.
   //
-  // Fails on other types, and on types that MSL lacks, such as f64.
+  // Fails on a kernel with more arguments than maxBufferSlots, since Metal
+  // has no slot for the rest. Also fails on other argument types, and on
+  // types that MSL lacks, such as f64.
   static FailureOr<SmallVector<KernelArgument>>
   kernelArguments(gpu::GPUFuncOp func) {
+    unsigned slots = func.getNumArguments();
+    if (slots > maxBufferSlots)
+      return func.emitError()
+             << "kernel needs " << slots
+             << " buffer slots, one for each argument, but Metal has only "
+             << maxBufferSlots;
     SmallVector<KernelArgument> arguments;
     for (BlockArgument arg : func.getArguments()) {
       Type type = bufferElementType(arg.getType());
