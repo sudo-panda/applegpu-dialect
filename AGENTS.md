@@ -70,7 +70,7 @@ Each term has one meaning in this file.
 | Operations, types, attributes and passes | Their TableGen descriptions: `include/applegpu/Dialect/AppleGPU/IR/*.td`, `include/applegpu/Conversion/Passes.td` and `triton-plugin/AppleTT.td`. `ninja -C build mlir-doc` makes documents from them. |
 | How the emitter prints each kind of operation | The header and the comments of `lib/Target/MSL/TranslateToMSL.cpp` |
 | How `convert-triton-to-applegpu` lowers each Triton operation | The comment on each conversion pattern in `triton-plugin/ConvertTritonToAppleGPU.cpp` |
-| How to use a test helper | Its usage text: `test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py` |
+| How to use a test helper | Its usage text: `test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py`, `test/runners/run_kernel.py` |
 | What a test checks | The header of the test file. `test/Target/MSL/` shows what the emitter prints. `test/TritonPlugin/convert_*.mlir` shows what `convert-triton-to-applegpu` converts. |
 
 ## Rules
@@ -266,6 +266,7 @@ Lit features:
 | `triton` | Triton support is on, and the Triton Python and `triton-opt` work |
 | `apple-triton-plugin` | the build has the Triton plugin |
 | `vllm` | the Triton Python can find `vllm` |
+| `mps` | the Triton Python has PyTorch, and PyTorch's MPS backend works |
 
 Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%triton_tensor_layout`, `%triton_to_ttgir`, `%apple_triton_plugin` and `%vllm_dir`.
 
@@ -278,6 +279,9 @@ Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%trito
   2. `xcrun metal` and `metallib` compile it.
   3. `%run_grid` runs it.
   4. FileCheck or `diff` checks the output.
+- Some tests in `test/Integration/Triton/` use `test/runners/run_kernel.py` instead. It runs the kernel on MPS tensors and compares the results with torch.
+  - These tests need the lit feature `mps`.
+  - lit puts `test/runners/` on `PYTHONPATH` for them.
 - `test/Integration/` needs the full Xcode, the Metal toolchain and a GPU. It runs only when lit has the feature `gpu`. Without it, lit reports these tests as unsupported, not as failed.
 - `lit -D applegpu_gpu=0` turns off `gpu`. `test/gpu_support.mlir` checks this.
 - CI gives `-D applegpu_gpu=0`. **Expected**: the virtual GPU of a hosted macOS runner cannot run the GPU tests.
@@ -329,7 +333,7 @@ test/
   Triton/                  needs Triton, no GPU (plugin loading, TTGIR capture)
   TritonPlugin/            tests of triton-plugin/, in Triton's tools
   Integration/             runs on the GPU (Triton/ for Triton kernels, .py tests)
-  runners/                 run_grid.mm and triton_to_ttgir.py (helpers, not tests)
+  runners/                 run_grid.mm, triton_to_ttgir.py and run_kernel.py (helpers, not tests)
 benchmarks/                vLLM serves Qwen3-0.6B on vllm-metal: run_all.sh, run_arm.sh,
                            ablate_attention.py, summarize.py (usage in each header)
   runs/                    the raw outputs of each run, <date>-<chip> (git ignores it)
@@ -343,7 +347,6 @@ docs/                      plan.md, design-faq.md, applegpu-pipeline.svg
 Planned, not in the repository yet:
 
 - `runtime/`: a Metal runtime library, with a C interface of `applegpu_*` functions.
-- `test/runners/run_kernel.py`: a test helper (plan step 1.12).
 
 ## Conventions
 

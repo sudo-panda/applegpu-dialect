@@ -119,3 +119,14 @@ if config.applegpu_enable_triton and triton_available(config.triton_python, conf
     if result.returncode == 0 and result.stdout.strip():
         config.available_features.add("vllm")
         config.substitutions.append(("%vllm_dir", '"%s"' % result.stdout.strip()))
+
+    # Sets the mps feature when the Triton Python has PyTorch and PyTorch's MPS
+    # backend works (utils/setup.sh --with-vllm), for the tests that run
+    # kernels through test/runners/run_kernel.py.
+    try:
+        subprocess.run(
+            [config.triton_python, "-c", "import torch; assert torch.backends.mps.is_available()"],
+            check=True, capture_output=True, timeout=120)
+        config.available_features.add("mps")
+    except Exception:
+        pass

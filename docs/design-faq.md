@@ -156,7 +156,7 @@ Mac memory is shared by the CPU and GPU, so the data is already where the GPU ca
 Both run at the same speed. A C++ extension must be rebuilt for every torch version, and vllm-metal pins a nightly torch.
 
 **Why test kernels through a Python harness and not only `run-grid`?**
-Attention and MoE need fp16 and bf16 tensors, block tables and a reference result. A harness that loads kernels with `torch.mps.load_metallib` and compares with torch on the CPU covers all of that, and it exercises the same launch path vLLM will use.
+Attention and MoE need fp16 and bf16 tensors, block tables and a reference result. A harness that loads kernels with `torch.mps.compile_shader` and compares with torch on the CPU covers all of that, and it exercises the same launch path vLLM will use. It compiles the MSL at run time with the Metal framework, so it needs no Xcode, which is also what the plan prefers for the plug-in.
 
 **Why does our Triton launcher take tensors instead of `data_ptr()`?**
 On MPS, `data_ptr()` loses the `MTLBuffer` a Metal kernel needs. The tensor still has it, with the byte offset.

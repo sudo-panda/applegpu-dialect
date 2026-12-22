@@ -42,6 +42,9 @@ applegpu, msl and metadata need --plugin.
 --vllm is for kernels in vLLM's sources. vLLM's macOS build turns Triton off
 (its kernels become placeholders) unless Triton has a backend named "cpu", so
 an inactive one is registered in this process before the kernel is loaded.
+
+Other helpers import load_plugin, specialize and compile_kernel to compile a
+kernel in their own process, as run_kernel.py does.
 """
 
 import argparse
@@ -159,6 +162,89 @@ def make_ttgir(pm, target, num_warps, plugin_passes):
     common.add_canonicalizer(pm)
 
 
+def load_plugin(path):
+    """Loads the plugin's dialects and passes into this process, and returns
+    its TTGIR passes for compile_kernel. Load each plugin only once in a
+    process, since a second load finds no new passes and exits."""
+    before = set(dir(passes.plugin))
+    ir.extend_dialects_with(path)
+    passes.plugin.extend_with(path)
+    if "add_apple_accelerate_matmul" not in set(dir(passes.plugin)) - before:
+        sys.exit(f"error: {path} has no apple_accelerate_matmul pass")
+    return [passes.plugin.add_apple_accelerate_matmul]
+
+
+def specialize(kernel, given, constexprs, divisible):
+    """Returns ASTSource's signature, constants and attributes for `kernel`,
+    specialized as the usage text says.
+
+    `given` maps runtime arguments to Triton types, such as {"n": "i32"}.
+    `constexprs` maps constant arguments to values. `divisible` names the
+    integer arguments that are multiples of 16. Exits on an argument that
+    `kernel` does not have, or that has neither a type nor a value.
+    """
+    constexprs = dict(constexprs)
+    unknown = [n for n in set(given) | set(constexprs) | divisible if n not in kernel.arg_names]
+    if unknown:
+        sys.exit(f"error: {kernel.__name__} has no argument {', '.join(sorted(unknown))}")
+    # ASTSource wants every parameter, in order; constants are typed
+    # "constexpr" and their values passed separately.
+    signature = {}
+    for param in kernel.params:
+        name = param.name
+        if (name not in constexprs and name not in given and param.has_default
+                and (param.is_constexpr or param.default is None)):
+            constexprs[name] = param.default  # as when a caller leaves it out
+        if name in constexprs:
+            signature[name] = "constexpr"
+        elif name in given:
+            signature[name] = given[name]
+        else:
+            sys.exit(f"error: argument '{name}' is in neither --signature nor --constexpr")
+    for name in divisible:
+        if not signature[name].startswith("i"):
+            sys.exit(f"error: --divisible '{name}' is not an integer argument")
+    attrs = {(i,): [["tt.divisibility", 16]] for i, name in enumerate(kernel.arg_names)
+             if signature[name].startswith("*") or name in divisible}
+    return signature, constexprs, attrs
+
+
+def compile_kernel(kernel, signature, constexprs, attrs, num_warps, target, plugin_passes, emit):
+    """Compiles `kernel` in this process up to the stage `emit`, as --emit
+    names it, and returns the module.
+
+    The arguments after `kernel` come from specialize and load_plugin. For
+    msl and metadata, the module holds both applegpu.msl and
+    applegpu.metadata.
+    """
+    backend = CUDABackend(FRONTEND_TARGET)
+    options = backend.parse_options({"num_warps": num_warps})
+    source = ASTSource(kernel, signature, constexprs, attrs)
+
+    context = ir.context()
+    ir.load_dialects(context)
+    backend.load_dialects(context)
+    module = source.make_ir(FRONTEND_TARGET, options, backend.get_codegen_implementation(options),
+                            backend.get_module_map(), context)
+
+    pm = ir.pass_manager(context)
+    pm.enable_debug()
+    make_ttir(pm)
+    make_ttgir(pm, target, num_warps, plugin_passes)
+    pm.run(module, "ttgir")
+
+    if emit != "ttgir":
+        pm = ir.pass_manager(context)
+        pm.enable_debug()
+        passes.plugin.add_convert_triton_to_applegpu(pm)
+        passes.plugin.add_applegpu_expand_subgroup_reduce(pm)
+        passes.common.add_canonicalizer(pm)
+        if emit in ("msl", "metadata"):
+            passes.plugin.add_apple_emit_msl(pm)
+        pm.run(module, emit)
+    return module
+
+
 def main():
     parser = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
     parser.add_argument("file")
@@ -187,73 +273,21 @@ def main():
     if args.emit != "ttgir" and not args.plugin:
         sys.exit(f"error: --emit {args.emit} needs --plugin")
 
-    plugin_passes = []
-    if args.plugin:
-        before = set(dir(passes.plugin))
-        ir.extend_dialects_with(args.plugin)
-        passes.plugin.extend_with(args.plugin)
-        if "add_apple_accelerate_matmul" not in set(dir(passes.plugin)) - before:
-            sys.exit(f"error: {args.plugin} has no apple_accelerate_matmul pass")
-        plugin_passes = [passes.plugin.add_apple_accelerate_matmul]
-
+    plugin_passes = load_plugin(args.plugin) if args.plugin else []
     if args.vllm:
         keep_vllm_triton_on()
     kernel = load_kernel(args.file, args.kernel)
-    given = parse_pairs(args.signature)
-    constexprs = {k: parse_constant(v) for k, v in parse_pairs(args.constexpr).items()}
-    divisible = {n.strip() for n in args.divisible.split(",") if n.strip()}
-    unknown = [n for n in set(given) | set(constexprs) | divisible if n not in kernel.arg_names]
-    if unknown:
-        sys.exit(f"error: {args.kernel} has no argument {', '.join(sorted(unknown))}")
-    # ASTSource wants every parameter, in order; constants are typed
-    # "constexpr" and their values passed separately.
-    signature = {}
-    for param in kernel.params:
-        name = param.name
-        if (name not in constexprs and name not in given and param.has_default
-                and (param.is_constexpr or param.default is None)):
-            constexprs[name] = param.default  # as when a caller leaves it out
-        if name in constexprs:
-            signature[name] = "constexpr"
-        elif name in given:
-            signature[name] = given[name]
-        else:
-            sys.exit(f"error: argument '{name}' is in neither --signature nor --constexpr")
-    for name in divisible:
-        if not signature[name].startswith("i"):
-            sys.exit(f"error: --divisible '{name}' is not an integer argument")
-    attrs = {(i,): [["tt.divisibility", 16]] for i, name in enumerate(kernel.arg_names)
-             if signature[name].startswith("*") or name in divisible}
-
-    backend = CUDABackend(FRONTEND_TARGET)
-    options = backend.parse_options({"num_warps": args.num_warps})
-    source = ASTSource(kernel, signature, constexprs, attrs)
-
-    context = ir.context()
-    ir.load_dialects(context)
-    backend.load_dialects(context)
-    module = source.make_ir(FRONTEND_TARGET, options, backend.get_codegen_implementation(options),
-                            backend.get_module_map(), context)
-
-    pm = ir.pass_manager(context)
-    pm.enable_debug()
-    make_ttir(pm)
-    make_ttgir(pm, args.target, args.num_warps, plugin_passes)
-    pm.run(module, "ttgir")
-
-    if args.emit != "ttgir":
-        pm = ir.pass_manager(context)
-        pm.enable_debug()
-        passes.plugin.add_convert_triton_to_applegpu(pm)
-        passes.plugin.add_applegpu_expand_subgroup_reduce(pm)
-        passes.common.add_canonicalizer(pm)
-        if args.emit in ("msl", "metadata"):
-            passes.plugin.add_apple_emit_msl(pm)
-        pm.run(module, args.emit)
-        if args.emit == "applegpu":
-            sys.stdout.write(module.str())
-        else:  # the attribute applegpu.msl or applegpu.metadata
-            sys.stdout.write(module.get_operation().get_str_attr(f"applegpu.{args.emit}"))
+    signature, constexprs, attrs = specialize(
+        kernel, parse_pairs(args.signature),
+        {k: parse_constant(v) for k, v in parse_pairs(args.constexpr).items()},
+        {n.strip() for n in args.divisible.split(",") if n.strip()})
+    module = compile_kernel(kernel, signature, constexprs, attrs, args.num_warps, args.target,
+                            plugin_passes, args.emit)
+    if args.emit == "applegpu":
+        sys.stdout.write(module.str())
+        return
+    if args.emit in ("msl", "metadata"):  # the attribute applegpu.msl or applegpu.metadata
+        sys.stdout.write(module.get_operation().get_str_attr(f"applegpu.{args.emit}"))
         return
 
     env = dict(os.environ)
