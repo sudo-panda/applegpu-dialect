@@ -142,6 +142,13 @@ They differ across generations: `bfloat` support, 64-bit atomics, Dynamic Cachin
 
 ## Running kernels
 
+**Why does the emitter print the kernel metadata, and not a pass?**
+- The metadata gives each argument's `[[buffer(i)]]` slot. Today the slot is the argument's position: a fixed rule, not a decision.
+- One function in the emitter gives the slots to both the MSL signature and the JSON, so the two cannot disagree.
+- The JSON works without Triton: `applegpu-translate --mlir-to-msl-metadata` prints it for any frontend.
+- Packing scalars into one buffer, and `align` from `tt.divisibility`, are real decisions. A pass will make them later and set the layout as attributes. The emitter will print those attributes as the same JSON, so the launchers that read it do not change.
+- That pass comes when a kernel needs more than Metal's 31 buffer slots, or when a measurement shows a launch cost.
+
 **Why launch on PyTorch's MPS stream without copies?**
 Mac memory is shared by the CPU and GPU, so the data is already where the GPU can read it. For vLLM's many small kernels, the cost is in dispatching, copying and waiting, not in the kernels themselves.
 
