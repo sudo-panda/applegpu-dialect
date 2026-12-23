@@ -267,3 +267,40 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
     tt.return
   }
 }
+
+// -----
+
+// An early return inside an if whose other path goes on. The lift to scf
+// gives the tensor that this path carries to ^end a ub.poison on the
+// returning path, which has no conversion.
+#blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  // expected-error @+1 {{failed to legalize operation 'ub.poison'}}
+  tt.func public @nested_return(%x: tensor<32xf32, #blocked>, %a: i1, %b: i1) {
+    %ones = arith.constant dense<1.000000e+00> : tensor<32xf32, #blocked>
+    cf.cond_br %a, ^inner, ^end(%x : tensor<32xf32, #blocked>)
+  ^inner:
+    cf.cond_br %b, ^return, ^add
+  ^return:
+    tt.return
+  ^add:
+    %y = arith.addf %x, %ones : tensor<32xf32, #blocked>
+    cf.br ^end(%y : tensor<32xf32, #blocked>)
+  ^end(%z: tensor<32xf32, #blocked>):
+    %w = arith.addf %z, %ones : tensor<32xf32, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// A loop of blocks with no exit. The lift ends the body after such a loop
+// with a func.return, which it builds only in a func.func.
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @endless_loop() {
+    cf.br ^loop
+  ^loop:
+    // expected-error @+1 {{Cannot create unreachable terminator for 'tt.func'}}
+    cf.br ^loop
+  }
+}

@@ -80,11 +80,19 @@ def AppleEmitMSL : Pass<"apple-emit-msl", "mlir::ModuleOp"> {
   let summary = "Emit the module's gpu kernels as Metal Shading Language";
   let description = [{
     Translates the gpu.func kernels in the module, written in the applegpu,
-    gpu and standard dialects, to MSL with the applegpu MSL emitter, and
-    stores the MSL on the module as the string attribute applegpu.msl, for
-    Triton's Python backend to read with
-    module.get_operation().get_str_attr("applegpu.msl"). Fails, with the
-    emitter's errors, on anything the emitter does not support.
+    gpu and standard dialects, with the applegpu MSL emitter. Stores two
+    string attributes on the module:
+
+    - applegpu.msl: the MSL, as applegpu-translate --mlir-to-msl prints it.
+    - applegpu.metadata: the JSON that a launcher reads, as
+      applegpu-translate --mlir-to-msl-metadata prints it. The comment of
+      translateToMSLMetadata in MSLEmitter.h gives its fields.
+
+    Triton's Python reads each with
+    module.get_operation().get_str_attr("applegpu.msl"), for example.
+
+    Fails, with the emitter's errors and without either attribute, on
+    anything the emitter does not support.
   }];
 }
 
@@ -106,6 +114,12 @@ def ConvertTritonToAppleGPU
     value per register of its LinearLayout. A kernel's threadgroup memory
     is one i8 applegpu.threadgroup_alloc at the start of its body.
 
+    A tt.func with several blocks, as Triton gives a kernel that returns
+    early, is first lifted to scf.if with upstream's transformCFGToSCF, so
+    Triton's analyses and the patterns see scf only. An early return inside
+    an if whose other path goes on gives ub.poison, which has no
+    conversion, or scf.index_switch, which the emitter does not print.
+
     A masked-off load gives `other`, or zero without it, and cache policies
     are dropped. Any op it does not convert, such as a volatile load, makes
     the pass fail, naming the op. The comment on each conversion pattern
@@ -115,6 +129,7 @@ def ConvertTritonToAppleGPU
                            "::mlir::applegpu::AppleGPUDialect",
                            "::mlir::arith::ArithDialect",
                            "::mlir::scf::SCFDialect",
+                           "::mlir::ub::UBDialect",
                            "::mlir::vector::VectorDialect"];
 }
 

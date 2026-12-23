@@ -10,7 +10,8 @@
 // is per-thread IR: the applegpu dialect with upstream's gpu, arith, math, scf,
 // vector and 1-D memref. Every decision is already made in the IR, so the
 // emitter only prints; what it cannot print exactly fails with emitError,
-// never a guess (test/Target/MSL/invalid.mlir).
+// never a guess (test/Target/MSL/invalid.mlir). It also prints the kernels'
+// metadata as JSON, in the format that MSLEmitter.h gives.
 //
 // Conventions, each explained where it is printed:
 // - A kernel's arguments take the [[buffer(i)]] slots in order, and every
@@ -49,12 +50,28 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace mlir;
 
 namespace {
 
+using applegpu::maxBufferSlots;
 using applegpu::simdgroupWidth;
+
+// The alignment of each applegpu.threadgroup_alloc array, in bytes, as the op
+// promises.
+constexpr uint64_t threadgroupAlignment = 32;
+
+// A kernel argument as MSL receives it: in the [[buffer(slot)]] slot, either
+// as a device buffer of `type` values or as one `type` scalar.
+struct KernelArgument {
+  BlockArgument value;
+  unsigned slot;
+  bool isBuffer;
+  Type type;
+};
 
 // Walks gpu.func kernels and prints them as Metal Shading Language.
 class MSLEmitter {
@@ -69,6 +86,39 @@ public:
         result = failure();
     });
     return result;
+  }
+
+  // Prints the metadata of the kernels in `top` to `out`, in the JSON format
+  // that translateToMSLMetadata in MSLEmitter.h gives. It finds every
+  // kernel's arguments first, so a failure prints nothing.
+  //
+  // It writes to `out`, not to the emitter's indenting stream, because that
+  // stream drops a write that holds only spaces, such as a JSON indent.
+  static LogicalResult emitMetadata(Operation *top, raw_ostream &out) {
+    SmallVector<std::pair<gpu::GPUFuncOp, SmallVector<KernelArgument>>> kernels;
+    LogicalResult result = success();
+    top->walk([&](gpu::GPUFuncOp func) {
+      if (!func.isKernel())
+        return;
+      FailureOr<SmallVector<KernelArgument>> arguments = kernelArguments(func);
+      if (failed(arguments))
+        result = failure();
+      else
+        kernels.emplace_back(func, std::move(*arguments));
+    });
+    if (failed(result))
+      return failure();
+
+    llvm::json::OStream json(out, /* IndentSize= */ 2);
+    json.object([&] {
+      json.attributeArray("kernels", [&] {
+        for (auto &kernel : kernels)
+          json.object(
+              [&] { emitKernelMetadata(json, kernel.first, kernel.second); });
+      });
+    });
+    out << "\n";
+    return success();
   }
 
 private:
@@ -93,7 +143,7 @@ private:
   // vector of 2 to 4 scalars MSL's vector type, such as float4, and a
   // SIMD-group matrix MSL's simdgroup_matrix, whose template takes the
   // columns before the rows.
-  FailureOr<std::string> mslType(Type t) {
+  static FailureOr<std::string> mslType(Type t) {
     if (auto matrix = dyn_cast<applegpu::SimdgroupMatrixType>(t)) {
       FailureOr<std::string> element = mslType(matrix.getElementType());
       if (failed(element))
@@ -149,41 +199,105 @@ private:
     return Type();
   }
 
-  // Declares the kernel argument `arg` in the [[buffer(i)]] slot of its
-  // position i: a buffer as a device pointer, and a scalar as a constant
-  // reference, since MSL takes no scalar by value from a buffer slot.
-  LogicalResult emitArgument(BlockArgument arg) {
-    unsigned i = arg.getArgNumber();
-    Type buffer = bufferElementType(arg.getType());
-    FailureOr<std::string> type = failure();
-    if (buffer)
-      type = mslType(buffer);
-    else if (arg.getType().isIntOrIndexOrFloat())
-      type = mslType(arg.getType());
-    if (failed(type))
-      return emitError(arg.getLoc())
-             << "unsupported kernel argument type " << arg.getType();
-    std::string name;
-    if (buffer) {
-      name = "buf" + std::to_string(i);
-      os << "    device " << *type << "* " << name;
-    } else {
-      name = "arg" + std::to_string(i);
-      os << "    constant " << *type << "& " << name;
+  // Finds how MSL receives each argument of the kernel `func`. The argument
+  // at position i takes the [[buffer(i)]] slot. A device pointer or a 1-D
+  // memref is a buffer of its element type, and an integer, index or float is
+  // a scalar. emitKernel and emitMetadata both call this, so the MSL
+  // signature and the metadata give the same slots.
+  //
+  // Fails on a kernel with more arguments than maxBufferSlots, since Metal
+  // has no slot for the rest. Also fails on other argument types, and on
+  // types that MSL lacks, such as f64.
+  static FailureOr<SmallVector<KernelArgument>>
+  kernelArguments(gpu::GPUFuncOp func) {
+    unsigned slots = func.getNumArguments();
+    if (slots > maxBufferSlots)
+      return func.emitError()
+             << "kernel needs " << slots
+             << " buffer slots, one for each argument, but Metal has only "
+             << maxBufferSlots;
+    SmallVector<KernelArgument> arguments;
+    for (BlockArgument arg : func.getArguments()) {
+      Type type = bufferElementType(arg.getType());
+      bool isBuffer = static_cast<bool>(type);
+      if (!isBuffer && arg.getType().isIntOrIndexOrFloat())
+        type = arg.getType();
+      if (!type || failed(mslType(type)))
+        return emitError(arg.getLoc())
+               << "unsupported kernel argument type " << arg.getType();
+      arguments.push_back({arg, arg.getArgNumber(), isBuffer, type});
     }
-    os << " [[buffer(" << i << ")]],\n";
-    names[arg] = name;
-    return success();
+    return arguments;
+  }
+
+  // Prints the fields of one kernel's metadata into the open JSON object,
+  // with the values that translateToMSLMetadata in MSLEmitter.h describes.
+  static void emitKernelMetadata(llvm::json::OStream &json, gpu::GPUFuncOp func,
+                                 ArrayRef<KernelArgument> arguments) {
+    json.attribute("name", func.getName());
+    if (std::optional<ArrayRef<int32_t>> size = func.getKnownBlockSize())
+      json.attributeArray("threads_per_threadgroup", [&] {
+        for (int32_t threads : *size)
+          json.value(threads);
+      });
+    else
+      json.attribute("threads_per_threadgroup", nullptr);
+    uint64_t bytes = 0;
+    for (auto alloc : func.getBody().getOps<applegpu::ThreadgroupAllocOp>()) {
+      Type pointee = alloc.getResult().getType().getPointee();
+      bytes +=
+          llvm::alignTo(alloc.getCount() * pointee.getIntOrFloatBitWidth() / 8,
+                        threadgroupAlignment);
+    }
+    json.attribute("threadgroup_memory_bytes", bytes);
+    json.attributeArray("arguments", [&] {
+      for (const KernelArgument &arg : arguments)
+        json.object([&] {
+          json.attribute("slot", arg.slot);
+          if (auto name = dyn_cast<NameLoc>(arg.value.getLoc()))
+            json.attribute("name", name.getName().strref());
+          else
+            json.attribute("name", nullptr);
+          json.attribute("kind", arg.isBuffer ? "buffer" : "scalar");
+          Type type = arg.type.isIndex()
+                          ? IntegerType::get(arg.type.getContext(), 32)
+                          : arg.type;
+          std::string typeName;
+          llvm::raw_string_ostream(typeName) << type;
+          json.attribute("type", typeName);
+        });
+    });
+  }
+
+  // Declares the kernel argument `arg` in its [[buffer(i)]] slot: a buffer as
+  // a device pointer, and a scalar as a constant reference, since MSL takes
+  // no scalar by value from a buffer slot. The MSL name, buf2 or arg2, gives
+  // the argument's position.
+  void emitArgument(const KernelArgument &arg) {
+    std::string type = *mslType(arg.type);
+    std::string position = std::to_string(arg.value.getArgNumber());
+    std::string name;
+    if (arg.isBuffer) {
+      name = "buf" + position;
+      os << "    device " << type << "* " << name;
+    } else {
+      name = "arg" + position;
+      os << "    constant " << type << "& " << name;
+    }
+    os << " [[buffer(" << arg.slot << ")]],\n";
+    names[arg.value] = name;
   }
 
   LogicalResult emitKernel(gpu::GPUFuncOp func) {
     names.clear();
     counter = 0;
 
+    FailureOr<SmallVector<KernelArgument>> arguments = kernelArguments(func);
+    if (failed(arguments))
+      return failure();
     os << "kernel void " << func.getName() << "(\n";
-    for (BlockArgument arg : func.getArguments())
-      if (failed(emitArgument(arg)))
-        return failure();
+    for (const KernelArgument &arg : *arguments)
+      emitArgument(arg);
     // The thread's position in its threadgroup, for gpu.thread_id, and the
     // threadgroup's in the grid, for gpu.block_id.
     os << "    uint3 tid [[thread_position_in_threadgroup]],\n"
@@ -840,14 +954,14 @@ private:
   // - The reduction covers the whole SIMD-group: no cluster, or a cluster of
   //   the SIMD-group's width with stride 1. MSL has no smaller clusters;
   //   applegpu-expand-subgroup-reduce expands scalar ones into gpu.shuffle.
-  // - Integer reductions wrap in the value's own width, i8 and i16 included
-  //   (measured on an Apple M4). minsi and maxsi read the value as signed
-  //   with as_type, and the result is converted back to unsigned.
-  // - On an Apple M4, in every math mode of the MSL compiler, simd_min and
-  //   simd_max skip NaN lanes and give NaN only when every lane is NaN, and
-  //   of +0.0 and -0.0 give either: minnumf and maxnumf. minimumf and
-  //   maximumf, where any NaN lane gives NaN and -0.0 is below +0.0, have no
-  //   MSL function; applegpu-expand-subgroup-reduce expands scalar ones too.
+  // - Integer reductions wrap in the value's own width, i8 and i16 included,
+  //   since the values are unsigned. minsi and maxsi read the value as
+  //   signed with as_type, and convert the result back to unsigned.
+  // - simd_min and simd_max are expected to skip NaN lanes and to order
+  //   +0.0 and -0.0 either way, as minnumf and maxnumf do, since the
+  //   hardware's min and max skip a NaN operand (Mesa's agx_fminmax_to).
+  //   minimumf and maximumf have no MSL function;
+  //   applegpu-expand-subgroup-reduce expands scalar ones too.
   // - The value is an isSimdgroupElement type or a vector of one; the
   //   verifier has checked that the kind takes it. MSL's and, or and xor
   //   take integers only, as these kinds do.
@@ -1005,8 +1119,8 @@ private:
   //
   // MSL widens exactly and narrows by rounding to nearest, ties to even, in
   // every math mode, which is truncf's default rounding (unless compiled
-  // with -fmetal-rtz-fp-conversion). On M4 a NaN stays NaN and overflow
-  // gives infinity (test/Integration/arith_float_cast_run.mlir).
+  // with -fmetal-rtz-fp-conversion). A NaN is expected to stay NaN, and
+  // overflow to give infinity, as in IEEE 754.
   //
   // truncf's other rounding modes fail. Fast-math flags only relax the op,
   // so the exact conversion is printed without them.
@@ -1063,6 +1177,52 @@ private:
        << integerType(16) << "(select((" << bits << " + 0x7FFFu + ((" << bits
        << " >> 16) & 1u)) >> 16, (" << bits << " >> 16) | 0x40u, (" << bits
        << " & 0x7FFFFFFFu) > 0x7F800000u)));\n";
+    return success();
+  }
+
+  // Prints arith.sitofp and arith.uitofp as MSL's conversion to the result
+  // type: float(x), and for sitofp float(as_type<int>(x)), or
+  // half4(as_type<int4>(x)) on a vector. uitofp converts an i1 true to 1.0.
+  // Its nneg flag is ignored, since an operand that breaks it gives poison.
+  //
+  // Every Apple GPU is expected to round once, to nearest, ties to even, as
+  // arith's folders do, since Apple's compiler fixes this rounding in AIR.
+  //
+  // i64 to half prints half(float(x)), since Apple's GPU compiler gives
+  // half(long) of 65505 to 65519 infinity instead of 65504. Through float
+  // gives the same result, since float is exact wherever half does not
+  // overflow.
+  //
+  // Sources are i32, i64 and, for uitofp, i1. sitofp from i1 fails, since
+  // arith reads true as -1 and MSL converts it to 1. i8 and i16 fail, since
+  // no GPU test checks their conversion.
+  LogicalResult emitIntToFloat(Operation *op) {
+    Type from = op->getOperand(0).getType();
+    Type to = op->getResult(0).getType();
+    Type element = getElementTypeOrSelf(from);
+    bool isSigned = isa<arith::SIToFPOp>(op);
+    bool isBool = !isSigned && element.isSignlessInteger(1);
+    FailureOr<std::string> mslName = mslType(to);
+    if ((!isArithmeticInteger(element) && !isBool) || failed(mslType(from)) ||
+        failed(mslName))
+      return op->emitError()
+             << "unsupported cast from " << from << " to " << to;
+    std::string value = names[op->getOperand(0)];
+    if (isSigned) {
+      std::string signedName = signedType(element).str();
+      if (auto vec = dyn_cast<VectorType>(from))
+        signedName += std::to_string(vec.getDimSize(0));
+      value = "as_type<" + signedName + ">(" + value + ")";
+    }
+    if (element.isSignlessInteger(64) && getElementTypeOrSelf(to).isF16()) {
+      Type f32 = Float32Type::get(op->getContext());
+      if (auto vec = dyn_cast<VectorType>(to))
+        f32 = vec.clone(f32);
+      value = *mslType(f32) + "(" + value + ")";
+    }
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << *mslName << "(" << value << ");\n";
     return success();
   }
 
@@ -1149,7 +1309,7 @@ private:
           // keeps the op directly in a kernel's body. Every valid pointee
           // has an MSL type.
           std::string array = freshName();
-          os << "alignas(32) threadgroup "
+          os << "alignas(" << threadgroupAlignment << ") threadgroup "
              << *mslType(op.getResult().getType().getPointee()) << " " << array
              << "[" << op.getCount() << "];\n";
           if (failed(emitDeclaration(op)))
@@ -1221,6 +1381,8 @@ private:
             [&](Operation *op) { return emitIntegerCast(op); })
         .Case<arith::ExtFOp, arith::TruncFOp>(
             [&](Operation *op) { return emitFloatCast(op); })
+        .Case<arith::SIToFPOp, arith::UIToFPOp>(
+            [&](Operation *op) { return emitIntToFloat(op); })
         .Case<memref::LoadOp>([&](memref::LoadOp load) -> LogicalResult {
           if (load.getIndices().size() != 1)
             return load.emitError("only 1-D loads are supported");
@@ -1257,4 +1419,9 @@ private:
 
 LogicalResult mlir::applegpu::translateToMSL(Operation *op, raw_ostream &os) {
   return MSLEmitter(os).emitModule(op);
+}
+
+LogicalResult mlir::applegpu::translateToMSLMetadata(Operation *op,
+                                                     raw_ostream &os) {
+  return MSLEmitter::emitMetadata(op, os);
 }

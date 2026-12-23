@@ -56,6 +56,7 @@ Each term has one meaning in this file.
 - **Lit feature**: a name that lit sets when a tool is available. A test that needs a missing feature is reported as unsupported.
 - **Lit substitution**: a name such as `%triton_opt` that lit replaces with a command or a path in a test.
 - **Pin**: a fixed version of a dependency, written in `utils/pins.txt`.
+- **CI** (continuous integration): GitHub Actions builds and tests each push to `main` and each pull request.
 - **venv**: the Python environment in `.venv/`.
 - **Refactor**: a change to the structure of code that does not change what the code does.
 
@@ -69,7 +70,7 @@ Each term has one meaning in this file.
 | Operations, types, attributes and passes | Their TableGen descriptions: `include/applegpu/Dialect/AppleGPU/IR/*.td`, `include/applegpu/Conversion/Passes.td` and `triton-plugin/AppleTT.td`. `ninja -C build mlir-doc` makes documents from them. |
 | How the emitter prints each kind of operation | The header and the comments of `lib/Target/MSL/TranslateToMSL.cpp` |
 | How `convert-triton-to-applegpu` lowers each Triton operation | The comment on each conversion pattern in `triton-plugin/ConvertTritonToAppleGPU.cpp` |
-| How to use a test helper | Its usage text: `test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py` |
+| How to use a test helper | Its usage text: `test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py`, `test/runners/run_kernel.py` |
 | What a test checks | The header of the test file. `test/Target/MSL/` shows what the emitter prints. `test/TritonPlugin/convert_*.mlir` shows what `convert-triton-to-applegpu` converts. |
 
 ## Rules
@@ -261,9 +262,11 @@ Lit features:
 | Feature | lit sets it when |
 |---|---|
 | `metal` | the Metal toolchain works |
+| `gpu` | the Metal toolchain works, and lit has no `-D applegpu_gpu=0` |
 | `triton` | Triton support is on, and the Triton Python and `triton-opt` work |
 | `apple-triton-plugin` | the build has the Triton plugin |
 | `vllm` | the Triton Python can find `vllm` |
+| `mps` | the Triton Python has PyTorch, and PyTorch's MPS backend works |
 
 Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%triton_tensor_layout`, `%triton_to_ttgir`, `%apple_triton_plugin` and `%vllm_dir`.
 
@@ -276,7 +279,12 @@ Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%trito
   2. `xcrun metal` and `metallib` compile it.
   3. `%run_grid` runs it.
   4. FileCheck or `diff` checks the output.
-- `test/Integration/` needs the full Xcode and the Metal toolchain. Without them, lit reports these tests as unsupported, not as failed.
+- Some tests in `test/Integration/Triton/` use `test/runners/run_kernel.py` instead. It runs the kernel on MPS tensors and compares the results with torch.
+  - These tests need the lit feature `mps`.
+  - lit puts `test/runners/` on `PYTHONPATH` for them.
+- `test/Integration/` needs the full Xcode, the Metal toolchain and a GPU. It runs only when lit has the feature `gpu`. Without it, lit reports these tests as unsupported, not as failed.
+- `lit -D applegpu_gpu=0` turns off `gpu`. `test/gpu_support.mlir` checks this.
+- CI gives `-D applegpu_gpu=0`. **Expected**: the virtual GPU of a hosted macOS runner cannot run the GPU tests.
 
 ### Python and the Triton build
 
@@ -325,19 +333,20 @@ test/
   Triton/                  needs Triton, no GPU (plugin loading, TTGIR capture)
   TritonPlugin/            tests of triton-plugin/, in Triton's tools
   Integration/             runs on the GPU (Triton/ for Triton kernels, .py tests)
-  runners/                 run_grid.mm and triton_to_ttgir.py (helpers, not tests)
+  runners/                 run_grid.mm, triton_to_ttgir.py and run_kernel.py (helpers, not tests)
 benchmarks/                vLLM serves Qwen3-0.6B on vllm-metal: run_all.sh, run_arm.sh,
                            ablate_attention.py, summarize.py (usage in each header)
   runs/                    the raw outputs of each run, <date>-<chip> (git ignores it)
   results/                 one summary for each machine, <chip>-<memory>gb.md
 utils/                     setup.sh, pins.txt and other workflow scripts
 docs/                      plan.md, design-faq.md, applegpu-pipeline.svg
+.github/workflows/         ci.yml: GitHub Actions runs utils/setup.sh --no-triton on Linux
+                           and macOS
 ```
 
 Planned, not in the repository yet:
 
 - `runtime/`: a Metal runtime library, with a C interface of `applegpu_*` functions.
-- `test/runners/run_kernel.py`: a test helper (plan step 1.12).
 
 ## Conventions
 
@@ -366,7 +375,7 @@ This section is the only place where the comment style is written. It applies to
 Write each comment in this order:
 
 1. What the code does, in plain words. Start with a verb: "Prints an `arith.constant`.", "Finds, for each 8x8 fragment ...". Start a test header with "Checks ...".
-2. The rule that the code follows, in concrete terms. Example: "its position in thread 0 rounded down to multiples of 8". Do not give the derivation. In a test header, say why the expected values are correct. A small table of registers or coordinates is fine.
+2. The rule that the code follows, in concrete terms. Example: "its position in thread 0 rounded down to multiples of 8". Do not give the derivation. In a test, say why the expected values are correct. A small table of registers or coordinates is fine.
 3. The limits, and what the code rejects. Give the reason for each in a clause.
 
 Also:
@@ -375,7 +384,11 @@ Also:
 - Define each term that a comment introduces, for example "8x8 fragment (one `simdgroup_matrix`)" or "top-left corner".
 - Write one idea in each sentence.
 - Use "it", "which" and "each" only when the noun that they refer to is clear.
-- Keep comments to a few lines. Put measurements in the header of the GPU test and in `docs/plan.md`.
+- Keep comments to a few lines.
+- Do not name a chip, such as M4, in a comment. State what you expect on every Apple GPU, with the reason in one clause.
+  - Example: "Every Apple GPU is expected to round to nearest, since Apple's compiler fixes the rounding in AIR."
+  - Put the evidence in `docs/plan.md`: measurements on one chip, and sources such as Mesa.
+- When a test has several cases, put the reason for each case just above its code. Put its CHECK lines just below that code. Keep only the general rule in the header.
 - Describe only what exists now. Do not name future steps, plan step numbers or things that do not exist yet. Make the code general enough that a later step needs only a small edit.
 - When you change a comment, rewrite all of it in this style, even for a small addition.
 

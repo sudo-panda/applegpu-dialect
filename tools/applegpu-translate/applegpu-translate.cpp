@@ -16,6 +16,7 @@
 
 int main(int argc, char **argv) {
   mlir::applegpu::registerToMSLTranslation();
+  mlir::applegpu::registerToMSLMetadataTranslation();
 
   return mlir::failed(
       mlir::mlirTranslateMain(argc, argv, "AppleGPU translation tool"));

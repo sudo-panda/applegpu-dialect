@@ -58,6 +58,14 @@ try:
 except Exception:
     pass
 
+# Sets the gpu feature, for tests that run kernels on the GPU, when the Metal
+# toolchain works and "lit -D applegpu_gpu=0" does not turn it off. lit cannot
+# tell if a GPU runs kernels correctly, so the parameter is for machines whose
+# GPU is not expected to, such as a virtual machine with a virtual GPU.
+run_on_gpu = lit_config.params.get("applegpu_gpu", "1") not in ("0", "false", "off", "")
+if "metal" in config.available_features and run_on_gpu:
+    config.available_features.add("gpu")
+
 
 # Triton support (APPLEGPU_ENABLE_TRITON). Without it, lit does not see the
 # Triton test folders (test/Triton, test/TritonPlugin, test/Integration/Triton)
@@ -111,3 +119,14 @@ if config.applegpu_enable_triton and triton_available(config.triton_python, conf
     if result.returncode == 0 and result.stdout.strip():
         config.available_features.add("vllm")
         config.substitutions.append(("%vllm_dir", '"%s"' % result.stdout.strip()))
+
+    # Sets the mps feature when the Triton Python has PyTorch and PyTorch's MPS
+    # backend works (utils/setup.sh --with-vllm), for the tests that run
+    # kernels through test/runners/run_kernel.py.
+    try:
+        subprocess.run(
+            [config.triton_python, "-c", "import torch; assert torch.backends.mps.is_available()"],
+            check=True, capture_output=True, timeout=120)
+        config.available_features.add("mps")
+    except Exception:
+        pass

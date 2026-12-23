@@ -85,7 +85,7 @@ Attention needs the matrix layout to flow through softmax, reductions and loops.
 Triton must be built with `TRITON_EXT_ENABLED=1`. The plugin must be rebuilt for every Triton release, with small source fixes most of the time. The tier 2 tests catch breakage after an upgrade.
 
 **Why must the plugin not contain its own copy of MLIR?**
-Triton's process already has MLIR, and MLIR keeps global registries of dialects, passes and options. A second copy in the same process registers everything twice and crashes. The plugin links our code and takes MLIR from the process that loads it. The one piece of upstream MLIR it links, the `SubgroupReduceLowering` patterns, is code Triton's process does not contain, so it is no second copy, and its symbols are hidden.
+Triton's process already has MLIR, and MLIR keeps global registries of dialects, passes and options. A second copy in the same process registers everything twice and crashes. The plugin links our code and takes MLIR from the process that loads it. The pieces of upstream MLIR it links, the `SubgroupReduceLowering` patterns and the CFG-to-SCF lift (`ControlFlowToSCF` and `transformCFGToSCF`), are code Triton's process does not contain, so they are no second copy, and their symbols are hidden.
 
 **Does anything cross as text?**
 Not when compiling a Triton kernel. The plugin runs everything from Triton's passes to the MSL emitter in Triton's process and hands back the MSL as a string attribute on the module, as Triton's NVIDIA backend hands back PTX. Text is for tests, debugging and other frontends: the plugin can print its per-thread IR, which our tools parse and verify, and we control that syntax, so Triton changes do not reach it.
@@ -116,6 +116,9 @@ Triton's NVIDIA lowering swizzles the shared memory of each layout conversion ag
 **Why do layout conversions within a SIMD-group go through threadgroup memory?**
 Triton's NVIDIA lowering moves elements between the lanes of one warp with shuffles when a few rounds of them suffice (`cvtNeedsWarpShuffle`), and through shared memory otherwise. Ours sends every conversion that moves elements between threads through threadgroup memory: one path, which every such conversion exercises. Our scratch-size function therefore gives conversions within a SIMD-group threadgroup memory, where Triton's gives none. Only a conversion in which each thread keeps its elements takes no code, as in Triton. Shuffles are added if measurements show that conversions within a SIMD-group cost time.
 
+**Why does the lowering lift early returns to `scf.if` before it converts the kernel?**
+Triton's front end ends a kernel early with a `cf.cond_br` to a block that returns. Triton's own backends keep the blocks, because LLVM IR has branches, but MSL has no `goto`, so the emitter needs `scf`. Upstream's `transformCFGToSCF` lifts the `tt.func` first, so Triton's analyses and our patterns see only the `scf.if` that they already handle, tensors in its results included. Lifting the `gpu.func` after the lowering instead would need conversions of block arguments that carry tensors. The pinned LLVM's `lift-cf-to-scf` pass lifts only `func.func`, so the lowering calls `transformCFGToSCF` itself.
+
 **Why one lowering pass instead of several stages?**
 Intel's Triton backend removed its staged lowering once the single-step path matched its performance. Stages can be added later if they pay off.
 
@@ -139,6 +142,13 @@ They differ across generations: `bfloat` support, 64-bit atomics, Dynamic Cachin
 
 ## Running kernels
 
+**Why does the emitter print the kernel metadata, and not a pass?**
+- The metadata gives each argument's `[[buffer(i)]]` slot. Today the slot is the argument's position: a fixed rule, not a decision.
+- One function in the emitter gives the slots to both the MSL signature and the JSON, so the two cannot disagree.
+- The JSON works without Triton: `applegpu-translate --mlir-to-msl-metadata` prints it for any frontend.
+- Packing scalars into one buffer, and `align` from `tt.divisibility`, are real decisions. A pass will make them later and set the layout as attributes. The emitter will print those attributes as the same JSON, so the launchers that read it do not change.
+- That pass comes when a kernel needs more than Metal's 31 buffer slots, or when a measurement shows a launch cost.
+
 **Why launch on PyTorch's MPS stream without copies?**
 Mac memory is shared by the CPU and GPU, so the data is already where the GPU can read it. For vLLM's many small kernels, the cost is in dispatching, copying and waiting, not in the kernels themselves.
 
@@ -146,7 +156,7 @@ Mac memory is shared by the CPU and GPU, so the data is already where the GPU ca
 Both run at the same speed. A C++ extension must be rebuilt for every torch version, and vllm-metal pins a nightly torch.
 
 **Why test kernels through a Python harness and not only `run-grid`?**
-Attention and MoE need fp16 and bf16 tensors, block tables and a reference result. A harness that loads kernels with `torch.mps.load_metallib` and compares with torch on the CPU covers all of that, and it exercises the same launch path vLLM will use.
+Attention and MoE need fp16 and bf16 tensors, block tables and a reference result. A harness that loads kernels with `torch.mps.compile_shader` and compares with torch on the CPU covers all of that, and it exercises the same launch path vLLM will use. It compiles the MSL at run time with the Metal framework, so it needs no Xcode, which is also what the plan prefers for the plug-in.
 
 **Why does our Triton launcher take tensors instead of `data_ptr()`?**
 On MPS, `data_ptr()` loses the `MTLBuffer` a Metal kernel needs. The tensor still has it, with the byte offset.
@@ -184,13 +194,16 @@ A working path through every stage (Triton, our lowering, the emitter, the GPU) 
 At the per-thread level a mask is one condition on one access, which `scf.if` already expresses, and MSL, the target, has nothing but `if` and `?:`. Triton's own backends do the same: NVIDIA turns the mask into a PTX predicate, AMD into a branch. Masks with a padding value belong to tile-level IRs (Triton, CUDA Tile IR, our planned Metal tile IR), where one load covers a whole tile.
 
 **Why does CI cache the LLVM download and the Triton build?**
-Downloading LLVM is about 400 MB and building Triton about half an hour. Keying the cache on `utils/pins.txt` repeats them only when a pin changes.
+Downloading LLVM is about 400 MB and building Triton about half an hour. Keying each cache on the pins repeats them only when a pin changes. The LLVM cache is keyed on the LLVM that `TRITON_TAG` names, so a Triton update that keeps its LLVM keeps the cache.
 
 **Why does `--no-triton` still need anything from Triton?**
 Our one LLVM is the one Triton names, so even a build without Triton reads Triton's `cmake/llvm-info.json` for the commit and checksum. It is one small file; nothing else of Triton is fetched or built.
 
 **Why three test tiers?**
 So every machine runs what it can and reports the rest as unsupported. Saved IR fixtures need nothing, regenerating them needs Triton, and end-to-end runs need a Mac GPU. GitHub's hosted runners cover the first two; contributors' Macs cover the third.
+
+**Why does CI turn off the GPU tests with `-D applegpu_gpu=0`?**
+A hosted macOS runner is a virtual machine, so its GPU is a virtual one, not expected to run kernels as an Apple GPU does. lit cannot see that from the Metal toolchain, which works there, so CI says it. The MSL still compiles there, with `xcrun metal`.
 
 **Why is `AGENTS.md` short, with the plan and the state of the code elsewhere?**
 It is loaded into every agent's context, so every line costs on every task, and when it also held the plan and a description of every op, most commits had to edit it. Each fact now lives where it is read when needed and changes together with what it describes: an op's behavior in its TableGen description, a tool's in its usage text, a test's in its header, the plan in `plan.md`, reasons here. `AGENTS.md` keeps what every task needs: the rules, the commands and where things are.

@@ -25,14 +25,27 @@
 
 using namespace mlir;
 
+// Registers the dialects of the per-thread IR that the emitter reads.
+static void registerDialects(DialectRegistry &registry) {
+  registry.insert<applegpu::AppleGPUDialect, arith::ArithDialect,
+                  func::FuncDialect, gpu::GPUDialect>();
+  registry.insert<math::MathDialect, memref::MemRefDialect, scf::SCFDialect,
+                  vector::VectorDialect>();
+}
+
 void mlir::applegpu::registerToMSLTranslation() {
   TranslateFromMLIRRegistration mslTranslation(
       "mlir-to-msl", "Translate gpu kernels to Metal Shading Language",
       [](Operation *op, raw_ostream &os) { return translateToMSL(op, os); },
-      [](DialectRegistry &registry) {
-        registry.insert<applegpu::AppleGPUDialect, arith::ArithDialect,
-                        func::FuncDialect, gpu::GPUDialect>();
-        registry.insert<math::MathDialect, memref::MemRefDialect,
-                        scf::SCFDialect, vector::VectorDialect>();
-      });
+      registerDialects);
+}
+
+void mlir::applegpu::registerToMSLMetadataTranslation() {
+  TranslateFromMLIRRegistration metadataTranslation(
+      "mlir-to-msl-metadata",
+      "Print the launch metadata of the MSL kernels as JSON",
+      [](Operation *op, raw_ostream &os) {
+        return translateToMSLMetadata(op, os);
+      },
+      registerDialects);
 }

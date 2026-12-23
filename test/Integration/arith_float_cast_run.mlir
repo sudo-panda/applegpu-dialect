@@ -11,8 +11,8 @@
 // Apple's GPU compiler gets wrong for MSL's bfloat(x), which then holds the
 // half's bits; the emitter rounds bfloat with integer ops instead.
 //
-// Measured on M4 but not checked: half(x) of every NaN is the positive
-// default NaN.
+// Not checked: the sign and payload of a NaN after half(x). IEEE 754 does
+// not fix them, so a GPU may give the positive default NaN for every NaN.
 // DEFINE: %{inputs} = f32:1:fill=1.00048828125 f32:1:fill=1.00146484375 \
 // DEFINE:     f32:1:fill=1.00390625 f32:1:fill=1.01171875 f32:1:fill=65520 \
 // DEFINE:     f32:1:fill=3.4028235e+38 f32:1:fill=nan \
