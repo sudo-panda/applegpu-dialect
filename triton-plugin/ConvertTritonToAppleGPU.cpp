@@ -391,12 +391,15 @@ struct ConstantOpConversion : OpConversionPattern<arith::ConstantOp> {
   }
 };
 
-// Whether each thread holds the source elements of the result elements it
-// holds, for an op whose result element at coordinates c is the element of
-// its source at project(c), in layouts `src` and `result`. `project` removes
-// or zeroes dimensions, so it is linear, and the thread holds them when
-// `project` maps each basis of `result` along the inputs other than
-// registers (lane, warp and block) to `src`'s.
+// Checks whether each thread holds the source elements of the result
+// elements it holds, for an op whose result element at coordinates c is the
+// element of its source at project(c), in layouts `src` and `result`.
+//
+// The thread holds them when `project` maps each basis of `result` along the
+// inputs other than registers (lane, warp and block) to `src`'s. This needs a
+// linear `project`, with project(a ^ b) = project(a) ^ project(b): removing
+// or zeroing dimensions is linear, and so is a row-major reshape, since every
+// size is a power of 2.
 [[maybe_unused]] bool holdsSourceElements(
     const LinearLayout &src, const LinearLayout &result,
     function_ref<SmallVector<int32_t>(ArrayRef<int32_t>)> project) {
@@ -418,9 +421,12 @@ struct ConstantOpConversion : OpConversionPattern<arith::ConstantOp> {
 // source at project(c), with elements each thread already holds: each
 // register of the result's layout takes the first register of the source's
 // whose part (registerParts) is its own part projected, its values in
-// `srcValues`. Triton's verifiers of tt.expand_dims and tt.broadcast require
-// that the thread holds that element (holdsSourceElements), so it is only
-// asserted. Fails when a projected part has no source register.
+// `srcValues`.
+//
+// Triton's verifiers of tt.expand_dims, tt.broadcast and tt.reshape without
+// allow_reorder require that the thread holds that element
+// (holdsSourceElements), so it is only asserted. Fails when a projected part
+// has no source register.
 LogicalResult replaceWithSourceRegisters(
     Operation *op, RankedTensorType srcType, ValueRange srcValues,
     function_ref<SmallVector<int32_t>(ArrayRef<int32_t>)> project,
@@ -493,6 +499,54 @@ struct BroadcastOpConversion : OpConversionPattern<triton::BroadcastOp> {
           for (auto [coordinate, size] : llvm::zip_equal(projected, srcShape))
             if (size == 1)
               coordinate = 0;
+          return projected;
+        },
+        rewriter);
+  }
+};
+
+// A tt.reshape moves no data. Without allow_reorder, each register of the
+// result takes the source register that holds the element with the same
+// row-major index (replaceWithSourceRegisters). allow_reorder permits any
+// order of the elements, and Triton's passes can then choose a result layout
+// in which a thread's elements have other row-major indices than its source
+// elements, as for tl.sum(x) of a 2-D x. So the result keeps the source's
+// registers in their order, as in Triton's LLVM lowering. Fails when the two
+// layouts differ in registers per thread or in which threads and registers
+// repeat an element (isExpensiveView), since the registers then do not match
+// one to one.
+struct ReshapeOpConversion : OpConversionPattern<triton::ReshapeOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::ReshapeOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto srcType = cast<RankedTensorType>(op.getSrc().getType());
+    if (op.getAllowReorder()) {
+      if (!isa_and_nonnull<triton::gpu::DistributedEncodingTrait>(
+              srcType.getEncoding()) ||
+          !isa_and_nonnull<triton::gpu::DistributedEncodingTrait>(
+              op.getType().getEncoding()))
+        return rewriter.notifyMatchFailure(op, "no distributed layout");
+      if (triton::gpu::isExpensiveView(srcType, op.getType()))
+        return rewriter.notifyMatchFailure(op, "registers do not match");
+      rewriter.replaceOpWithMultiple(op, {llvm::to_vector(adaptor.getSrc())});
+      return success();
+    }
+    ArrayRef<int64_t> srcShape = srcType.getShape();
+    ArrayRef<int64_t> resultShape = op.getType().getShape();
+    return replaceWithSourceRegisters(
+        op, srcType, adaptor.getSrc(),
+        [&](ArrayRef<int32_t> coordinates) {
+          int64_t index = 0;
+          for (auto [coordinate, size] :
+               llvm::zip_equal(coordinates, resultShape))
+            index = index * size + coordinate;
+          SmallVector<int32_t> projected(srcShape.size());
+          for (int dim = srcShape.size() - 1; dim >= 0; --dim) {
+            projected[dim] = index % srcShape[dim];
+            index /= srcShape[dim];
+          }
           return projected;
         },
         rewriter);
@@ -1605,7 +1659,8 @@ struct ConvertTritonToAppleGPUPass
     patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
     patterns.add<SplatOpConversion, ConstantOpConversion, AddPtrOpConversion>(
         converter, ctx);
-    patterns.add<ExpandDimsOpConversion, BroadcastOpConversion>(converter, ctx);
+    patterns.add<ExpandDimsOpConversion, BroadcastOpConversion,
+                 ReshapeOpConversion>(converter, ctx);
     patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx, widths);
     patterns.add<ElementwiseOpConversion, BarrierOpConversion, DotOpConversion>(
         converter, ctx);
