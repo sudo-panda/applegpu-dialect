@@ -1,21 +1,25 @@
 #!/bin/zsh
-# The whole benchmark, each part in alternating order: the attention ablation
-# on arm A (full, skip, full, skip; ablate_attention.py), then the serving
-# benchmark for arms A (mps) and C (mlx), two repetitions each (run_arm.sh),
-# then summarize.py. It takes about 15 minutes on an M4.
+# Runs the whole benchmark: the attention ablation on arms A (mps) and B
+# (applegpu) with ablate_attention.py, then the serving benchmark for arms A,
+# B and C (mlx) with run_arm.sh, then summarize.py.
 #
 # Usage: benchmarks/run_all.sh [-o DIR]
 #   -o DIR   the run's folder, which must not exist yet (default:
 #            benchmarks/runs/<YYYY-MM-DD>-<chip>, e.g. 2026-12-19-m4)
 #
+# Each part runs its arms in alternating order, so that a slow phase of the
+# machine does not fall on one arm only: the ablation runs mps full, mps skip,
+# applegpu full, applegpu skip, twice; the serving benchmark runs A, B, C,
+# twice (repetitions 1 and 2).
+#
 # The raw outputs go into DIR (git ignores benchmarks/runs/):
-# ablation/<full|skip>-<n>.json and .log, <arm>-r<rep>/ (see run_arm.sh) and
-# run_all.log, this script's output with the exit status of each part (its own
-# is 1 if any failed). When every part succeeded, summarize.py writes this
-# machine's summary, benchmarks/results/<chip>-<memory>gb.md, over the one
-# there. That is the only file a run changes in the working tree: commit it to
-# publish the numbers, or drop it (`git restore` it, or delete it if it is
-# new).
+# ablation/<arm>-<full|skip>-<n>.json and .log, <arm>-r<rep>/ (see
+# run_arm.sh) and run_all.log, this script's output with the exit status of
+# each part (its own is 1 if any failed). When every part succeeded,
+# summarize.py writes this machine's summary,
+# benchmarks/results/<chip>-<memory>gb.md, over the one there. That is the
+# only file a run changes in the working tree: commit it to publish the
+# numbers, or drop it (`git restore` it, or delete it if it is new).
 #
 # Python: as for run_arm.sh, the repository's .venv/bin/python or the one the
 # PYTHON environment variable names. A worktree has no .venv: run with
@@ -48,15 +52,20 @@ mkdir -p $RUN/ablation
 
 {
   failed=0
-  for run in full-1 skip-1 full-2 skip-2; do
-    $PYTHON -I $BENCH/ablate_attention.py ${run%-*} $RUN/ablation/$run.json \
-      > $RUN/ablation/$run.log 2>&1
-    rc=$?
-    echo "ablation $run exit $rc"
-    (( rc == 0 )) || failed=1
+  for n in 1 2; do
+    for arm in mps applegpu; do
+      for mode in full skip; do
+        run=$arm-$mode-$n
+        $PYTHON -I $BENCH/ablate_attention.py $arm $mode $RUN/ablation/$run.json \
+          > $RUN/ablation/$run.log 2>&1
+        rc=$?
+        echo "ablation $run exit $rc"
+        (( rc == 0 )) || failed=1
+      done
+    done
   done
   for rep in 1 2; do
-    for arm in mps mlx; do
+    for arm in mps applegpu mlx; do
       $BENCH/run_arm.sh -o $RUN $arm $rep
       rc=$?
       echo "serve $arm r$rep exit $rc"
