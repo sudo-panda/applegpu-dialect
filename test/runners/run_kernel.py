@@ -37,6 +37,7 @@ test/lit.cfg.py does:
 
 import json
 import math
+import time
 
 import torch
 from triton_applegpu import driver
@@ -111,3 +112,27 @@ def check(label, actual, expected, atol=0.0, rtol=0.0):
         return False
     print(f"{label}: ok")
     return True
+
+
+def time_per_call(fn, seconds=0.2):
+    """Returns the wall-clock seconds per call of `fn`, which adds work to
+    PyTorch's MPS stream, such as a launch or torch.matmul.
+
+    Times 5 to 1000 calls in a row, about `seconds` in all, between two
+    torch.mps.synchronize() calls, after two warm-up calls. The calls do not
+    wait for the GPU, so the time is about the larger of a call's GPU time
+    and its CPU time (Python launch code and encoding).
+    """
+    for _ in range(2):
+        fn()
+    torch.mps.synchronize()
+    start = time.perf_counter()
+    fn()
+    torch.mps.synchronize()
+    one = time.perf_counter() - start
+    calls = max(5, min(1000, round(seconds / max(one, 1e-6))))
+    start = time.perf_counter()
+    for _ in range(calls):
+        fn()
+    torch.mps.synchronize()
+    return (time.perf_counter() - start) / calls
