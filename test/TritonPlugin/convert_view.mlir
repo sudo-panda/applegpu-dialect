@@ -1,10 +1,14 @@
-// convert-triton-to-applegpu: tt.expand_dims and tt.broadcast, which move
-// no data. Each register of the result takes the source register that holds
-// the element at its coordinates, without the new axis (expand_dims) or with
-// each dimension where the source has size 1 set to 0 (broadcast), in the
-// same thread. The source is loaded and the result stored one register at a
-// time, so the stores show which loaded value each result register takes.
-// Only the per-thread IR is checked.
+// Checks that convert-triton-to-applegpu converts tt.expand_dims,
+// tt.broadcast and tt.reshape, which move no data, to registers the thread
+// already holds. Each register of the result takes the source register, in
+// the same thread, that holds the matching source element: at its
+// coordinates without the new axis (expand_dims), at its coordinates with
+// each dimension where the source has size 1 set to 0 (broadcast), or at the
+// same row-major index (reshape). A reshape with allow_reorder, which permits
+// any order, keeps the source's registers in their order instead. The source
+// is loaded and the result stored one register at a time, so the stores show
+// which loaded value each result register takes. Only the per-thread IR is
+// checked.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file --convert-triton-to-applegpu > %t.mlir
 // RUN: FileCheck %s < %t.mlir
@@ -154,6 +158,86 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
     %y = tt.expand_dims %x {axis = 1 : i32} : tensor<64xf32, #rows> -> tensor<64x1xf32, #linear>
     %qs = tt.splat %q : !tt.ptr<f32> -> tensor<64x1x!tt.ptr<f32>, #linear>
     tt.store %qs, %y : tensor<64x1x!tt.ptr<f32>, #linear>
+    tt.return
+  }
+}
+
+// -----
+
+// A reshape to the same type, with allow_reorder, as tl.max(x) makes it in
+// vLLM's reduce_segments: 16 elements over 4 SIMD-groups, so each thread
+// holds one element, which lanes 16 to 31 and the other SIMD-groups repeat.
+// The thread's one register takes the source's.
+// CHECK-LABEL: gpu.func @reshape_same_type
+// CHECK: %[[L0:.*]] = applegpu.load
+// CHECK-NEXT: applegpu.store %[[L0]], %{{.*}} : f32
+// CHECK-NEXT: gpu.return
+#blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @reshape_same_type(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<16x!tt.ptr<f32>, #blocked>
+    %x = tt.load %ps : tensor<16x!tt.ptr<f32>, #blocked>
+    %y = tt.reshape %x allow_reorder : tensor<16xf32, #blocked> -> tensor<16xf32, #blocked>
+    %qs = tt.splat %q : !tt.ptr<f32> -> tensor<16x!tt.ptr<f32>, #blocked>
+    tt.store %qs, %y : tensor<16x!tt.ptr<f32>, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// A reshape from 128 to 32x4, without allow_reorder: thread t holds elements
+// 4t to 4t + 3 of the source, and row t of the result, whose row-major
+// indices are the same. Result register j (column j) takes source register j.
+// CHECK-LABEL: gpu.func @reshape_1d_to_2d
+// CHECK: %[[L0:.*]] = applegpu.load
+// CHECK-NEXT: %[[L1:.*]] = applegpu.load
+// CHECK-NEXT: %[[L2:.*]] = applegpu.load
+// CHECK-NEXT: %[[L3:.*]] = applegpu.load
+// CHECK-NEXT: applegpu.store %[[L0]], %{{.*}} : f32
+// CHECK-NEXT: applegpu.store %[[L1]], %{{.*}} : f32
+// CHECK-NEXT: applegpu.store %[[L2]], %{{.*}} : f32
+// CHECK-NEXT: applegpu.store %[[L3]], %{{.*}} : f32
+// CHECK-NEXT: gpu.return
+#src = #ttg.blocked<{sizePerThread = [4], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+#dst = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [32, 1], warpsPerCTA = [1, 1], order = [1, 0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @reshape_1d_to_2d(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<128x!tt.ptr<f32>, #src>
+    %x = tt.load %ps : tensor<128x!tt.ptr<f32>, #src>
+    %y = tt.reshape %x : tensor<128xf32, #src> -> tensor<32x4xf32, #dst>
+    %qs = tt.splat %q : !tt.ptr<f32> -> tensor<32x4x!tt.ptr<f32>, #dst>
+    tt.store %qs, %y : tensor<32x4x!tt.ptr<f32>, #dst>
+    tt.return
+  }
+}
+
+// -----
+
+// A reshape from 8x16 to 128 with allow_reorder, as tl.sum(x) and tl.max(x)
+// make it for a 2-D x, in the 1-D layout Triton's passes give the result.
+// Thread t holds row-major elements 4t to 4t + 3 of the source, but elements
+// t, t + 32, t + 64 and t + 96 of the result. Result register j takes source
+// register j, though their row-major indices differ.
+// CHECK-LABEL: gpu.func @reshape_reorder
+// CHECK: %[[L0:.*]] = applegpu.load
+// CHECK-NEXT: %[[L1:.*]] = applegpu.load
+// CHECK-NEXT: %[[L2:.*]] = applegpu.load
+// CHECK-NEXT: %[[L3:.*]] = applegpu.load
+// CHECK-NEXT: applegpu.store %[[L0]], %{{.*}} : f32
+// CHECK-NEXT: applegpu.store %[[L1]], %{{.*}} : f32
+// CHECK-NEXT: applegpu.store %[[L2]], %{{.*}} : f32
+// CHECK-NEXT: applegpu.store %[[L3]], %{{.*}} : f32
+// CHECK-NEXT: gpu.return
+#src = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [8, 4], warpsPerCTA = [1, 1], order = [1, 0]}>
+#dst = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @reshape_reorder(%p: !tt.ptr<f32>, %q: !tt.ptr<f32>) {
+    %ps = tt.splat %p : !tt.ptr<f32> -> tensor<8x16x!tt.ptr<f32>, #src>
+    %x = tt.load %ps : tensor<8x16x!tt.ptr<f32>, #src>
+    %y = tt.reshape %x allow_reorder : tensor<8x16xf32, #src> -> tensor<128xf32, #dst>
+    %qs = tt.splat %q : !tt.ptr<f32> -> tensor<128x!tt.ptr<f32>, #dst>
+    tt.store %qs, %y : tensor<128x!tt.ptr<f32>, #dst>
     tt.return
   }
 }
