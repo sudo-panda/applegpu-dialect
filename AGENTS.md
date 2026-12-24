@@ -45,6 +45,7 @@ Each term has one meaning in this file.
 - **Plugin**: our library in `triton-plugin/`, which Triton loads when it runs.
 - **Triton backend**: the Python package `triton_applegpu` in `triton-plugin/`. Through it, Triton compiles and launches kernels for Apple GPUs.
 - **Entry point**: a name that an installed Python package registers, so that another package can find it. Triton finds backends this way.
+- **Platform plugin**: a package that tells vLLM how to run models on one kind of hardware. vLLM finds it through an entry point.
 - **SIMD-group**: 32 threads that run the same instruction together. Triton calls it a warp.
 - **Threadgroup**: a group of threads that share fast threadgroup memory. Triton calls it a program.
 - **`simdgroup_matrix`**: an MSL type for an 8x8 matrix that one SIMD-group holds and multiplies.
@@ -273,6 +274,8 @@ Lit features:
 | `triton-applegpu` | the Triton Python finds the entry point of the Triton backend |
 | `vllm` | the Triton Python can find `vllm` |
 | `mps` | the Triton Python has PyTorch, and PyTorch's MPS backend works |
+| `vllm-applegpu` | the Triton Python finds the entry point of the vLLM platform plugin |
+| `qwen3-0.6b` | Hugging Face's cache has the weights of `Qwen/Qwen3-0.6B` |
 
 Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%triton_tensor_layout`, `%triton_to_ttgir`, `%apple_triton_plugin` and `%vllm_dir`.
 
@@ -337,6 +340,9 @@ triton-plugin/             the Triton plugin (only with APPLEGPU_ENABLE_TRITON):
                            It links the applegpu libraries. applegpu-opt never links it.
   triton_applegpu/         the Triton backend (compiler.py, driver.py), installed through
                            pyproject.toml
+    vllm_plugin/           the vLLM platform plugin "applegpu": platform, worker
+    inactive_cpu/          a Triton backend named "cpu" that is never active; it keeps
+                           Triton on in vLLM's macOS wheel
 test/
   Dialect/AppleGPU/        ops.mlir, invalid.mlir, commandline.mlir
   Conversion/              one folder for each pass
