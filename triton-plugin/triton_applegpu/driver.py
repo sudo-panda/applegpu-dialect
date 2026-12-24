@@ -9,7 +9,8 @@ A launch binds each argument as the kernel's entry in the metadata JSON
 gives it (bind):
 - The argument in slot i binds to [[buffer(i)]].
 - A buffer takes an MPS tensor of the JSON type, bound at the tensor's
-  storage offset. An i8 buffer also takes a bool tensor.
+  storage offset. An i64 buffer also takes a uint64 tensor, and an i8
+  buffer a bool tensor.
 - A scalar takes a Python number: an int for i32 and i64, a float for f32,
   f16 and bf16.
 Each program of the grid is one threadgroup of the JSON's
@@ -27,13 +28,14 @@ from triton.backends.driver import DriverBase
 
 from .compiler import THREADS_PER_WARP
 
-# Gives the torch dtype names that a buffer of each JSON type accepts. An i8
+# Gives the torch dtype names that a buffer of each JSON type accepts. An i64
+# buffer also takes a uint64 tensor, the type of vLLM's pointer tables. An i8
 # buffer also takes a bool tensor, because the kernel's pointer to i1 became a
 # pointer to i8 (one byte for each boolean). torch is imported only when a
 # kernel launches, because Triton imports this module whenever it looks for
 # backends.
 TENSOR_TYPES = {"f32": ("float32",), "f16": ("float16",), "bf16": ("bfloat16",),
-                "i64": ("int64",), "i32": ("int32",), "i16": ("int16",),
+                "i64": ("int64", "uint64"), "i32": ("int32",), "i16": ("int16",),
                 "i8": ("int8", "bool")}
 # Gives the arg_casts entry that torch needs for each scalar type. torch passes
 # an int as 8 bytes and a float as 4 bytes, so i64 and f32 need none.
@@ -129,19 +131,44 @@ class AppleGPULauncher:
 
 
 @functools.cache
-def metal_device_limit(name):
-    """Returns the limit `name`, in bytes, of the system's default Metal
-    device, the device that PyTorch's MPS backend uses. torch does not give
-    these limits, so they come from Metal through the Objective-C runtime."""
+def objc_send():
+    """Returns send(obj, selector), which sends the Objective-C message
+    `selector` (bytes, no arguments) to the object `obj` and returns the
+    result as an unsigned 64-bit int. torch gives no Metal objects, so the
+    driver reaches Metal through the Objective-C runtime."""
     objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
-    metal = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal")
-    metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
     objc.sel_registerName.restype = ctypes.c_void_p
     objc.sel_registerName.argtypes = [ctypes.c_char_p]
-    send = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(
+    msg_send = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p)(
         ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value)
-    device = metal.MTLCreateSystemDefaultDevice()
-    return send(device, objc.sel_registerName(name))
+    return lambda obj, selector: msg_send(obj, objc.sel_registerName(selector))
+
+
+@functools.cache
+def metal_device_limit(name):
+    """Returns the limit `name`, in bytes, of the system's default Metal
+    device, the device that PyTorch's MPS backend uses."""
+    metal = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal")
+    metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
+    return objc_send()(metal.MTLCreateSystemDefaultDevice(), name)
+
+
+def gpu_address(tensor):
+    """Returns the Metal GPU address of the first element of `tensor`, for a
+    pointer table that a kernel reads with tt.int_to_ptr.
+
+    On MPS, the storage's data_ptr() is its id<MTLBuffer>, not an address. So
+    the address is the buffer's gpuAddress plus the tensor's storage offset
+    in bytes. A kernel reaches the tensor without binding its buffer, so Metal
+    does not know that the kernel uses it.
+
+    Raises TypeError if `tensor` is not an MPS tensor, since only those have
+    a Metal buffer."""
+    import torch
+    if not isinstance(tensor, torch.Tensor) or tensor.device.type != "mps":
+        raise TypeError("gpu_address needs an MPS tensor")
+    buffer = tensor.untyped_storage().data_ptr()
+    return objc_send()(buffer, b"gpuAddress") + tensor.storage_offset() * tensor.element_size()
 
 
 def max_threadgroup_memory():
