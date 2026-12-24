@@ -1,6 +1,6 @@
 # Checks, on the GPU, that a kernel launched through Triton's own
 # kernel[grid](...) reads and writes MPS tensors through a uint64 table of
-# their GPU addresses, which gpu_address gives. The kernel loads each
+# their GPU addresses, which pointer_table builds. The kernel loads each
 # address as vLLM's _load_ptr does: tt.int_to_ptr to an int32 pointer, with
 # tl.multiple_of(ptr, 16).
 #
@@ -23,7 +23,7 @@ import triton
 import triton.language as tl
 
 import run_kernel
-from triton_applegpu.driver import gpu_address
+from triton_applegpu.driver import pointer_table
 
 
 @triton.jit
@@ -51,8 +51,7 @@ first_mps = first.to("mps")
 around = torch.full((N + 2 * OFFSET, ), -1, dtype=torch.int32, device="mps")
 around[OFFSET:OFFSET + N] = second.to("mps")
 view = around[OFFSET:OFFSET + N]
-table = torch.tensor([gpu_address(first_mps), gpu_address(view)], dtype=torch.uint64,
-                     device="mps")
+table = pointer_table([first_mps, view], "mps")
 table_kernel[(2, triton.cdiv(N, BLOCK))](table, N, BLOCK=BLOCK)
 
 expected_around = torch.full((N + 2 * OFFSET, ), -1, dtype=torch.int32)

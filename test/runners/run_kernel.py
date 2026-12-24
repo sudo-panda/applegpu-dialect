@@ -84,7 +84,7 @@ class Kernel:
         for argument in arguments:
             if values[argument["slot"]] is MISSING:
                 raise TypeError(f"missing argument '{argument['name']}' (slot {argument['slot']})")
-        bound, casts = driver.bind(arguments, values)
+        bound, casts, resident = driver.bind(arguments, values)
         # The checks of this harness's specialization: Kernel declares each
         # pointer, and each argument in `divisible`, divisible by 16.
         for argument, value in zip(arguments, values):
@@ -101,7 +101,7 @@ class Kernel:
         if not 1 <= len(grid) <= 3:
             raise ValueError(f"grid {grid} must have 1 to 3 sizes")
         driver.dispatch(self.function, self.metadata["threads_per_threadgroup"],
-                        (*grid, 1, 1)[:3], bound, casts)
+                        (*grid, 1, 1)[:3], bound, casts, resident)
 
 
 def check(label, actual, expected, atol=0.0, rtol=0.0):
