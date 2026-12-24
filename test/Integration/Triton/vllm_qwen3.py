@@ -92,6 +92,7 @@ sys.exit(0 if ok else 1)
 # CHECK-SAME: _apply_write_kernel
 # CHECK-SAME: _gumbel_sample_kernel
 # CHECK-SAME: _post_update_kernel
+# CHECK-SAME: _prepare_pos_seq_lens_kernel
 # CHECK-SAME: _prepare_prefill_inputs_kernel
 # CHECK-SAME: kernel_unified_attention
 # CHECK-SAME: reshape_and_cache_kernel_flash
