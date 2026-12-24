@@ -159,14 +159,21 @@ def gpu_address(tensor):
 
     On MPS, the storage's data_ptr() is its id<MTLBuffer>, not an address. So
     the address is the buffer's gpuAddress plus the tensor's storage offset
-    in bytes. A kernel reaches the tensor without binding its buffer, so Metal
-    does not know that the kernel uses it.
+    in bytes.
+
+    Copies the first element of `tensor` on the GPU, so that GPU work has used
+    the Metal heap of its buffer. A kernel reaches the tensor without binding
+    the buffer, so no encoder makes it resident, and a write into a heap that
+    no GPU work has used is lost without an error. The copy happens only
+    here, so a kernel that runs later relies on the heap staying in use.
 
     Raises TypeError if `tensor` is not an MPS tensor, since only those have
     a Metal buffer."""
     import torch
     if not isinstance(tensor, torch.Tensor) or tensor.device.type != "mps":
         raise TypeError("gpu_address needs an MPS tensor")
+    if tensor.numel():
+        tensor.as_strided((1, ), (1, )).clone()
     buffer = tensor.untyped_storage().data_ptr()
     return objc_send()(buffer, b"gpuAddress") + tensor.storage_offset() * tensor.element_size()
 
