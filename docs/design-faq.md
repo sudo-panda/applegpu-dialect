@@ -178,6 +178,14 @@ Attention and MoE need fp16 and bf16 tensors, block tables and a reference resul
 **Why does our Triton launcher take tensors instead of `data_ptr()`?**
 On MPS, `data_ptr()` loses the `MTLBuffer` a Metal kernel needs. The tensor still has it, with the byte offset.
 
+**Why do pointer tables hold Metal GPU addresses?**
+Some of vLLM's own kernels read tensors through a table of their addresses, for example a block table for each KV-cache group. Decided on 2026-12-24: the tables hold Metal GPU addresses (`gpu_address` in the driver).
+- vLLM's own kernels run unchanged, compiled by this backend.
+- The platform's worker needs no copy of vLLM's logic in torch code.
+- Later kernels that read pointer tables need nothing new.
+
+The risk is residency. Metal's rules say that a kernel must make each buffer that it reaches through an address resident, with `useResource:` or `useHeap:` on its encoder. `torch.mps.compile_shader` gives no access to the encoder. **Tested**: a kernel reads and writes tensors this way without it. **Not tested**: that this always works. Plan step 1.17 has the details.
+
 **Why ship one `applegpu-compile` binary instead of `applegpu-opt` and `applegpu-translate`?**
 Each tool links LLVM statically, so shipping two would package LLVM twice.
 

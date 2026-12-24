@@ -1342,6 +1342,23 @@ private:
              << names[op.getPtr()] << ");\n";
           return success();
         })
+        .Case([&](applegpu::IntToPtrOp op) -> LogicalResult {
+          // Reinterprets a 64-bit GPU address (a ulong) as a device pointer:
+          // `reinterpret_cast<device float*>(v0)`.
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << "reinterpret_cast<" << *mslType(op.getType()) << ">("
+             << names[op.getAddress()] << ");\n";
+          return success();
+        })
+        .Case([&](applegpu::PtrToIntOp op) -> LogicalResult {
+          // Gives the 64-bit GPU address of a device pointer, as a ulong:
+          // `reinterpret_cast<ulong>(v0)`.
+          if (failed(emitDeclaration(op)))
+            return failure();
+          os << "reinterpret_cast<ulong>(" << names[op.getPtr()] << ");\n";
+          return success();
+        })
         .Case(
             [&](applegpu::SimdgroupLoadOp op) { return emitSimdgroupLoad(op); })
         .Case([&](applegpu::SimdgroupStoreOp op) {

@@ -613,6 +613,46 @@ struct BitcastOpConversion : OpConversionPattern<triton::BitcastOp> {
   }
 };
 
+// Replaces a tt.int_to_ptr of a 64-bit GPU address, or of each element of a
+// tensor of addresses, with an applegpu.int_to_ptr, as pointer tables need. A
+// tt.divisibility attribute on it, which tl.multiple_of sets, is a hint that
+// AxisInfo has already read, so it is dropped.
+struct IntToPtrOpConversion : OpConversionPattern<triton::IntToPtrOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::IntToPtrOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Type type =
+        getTypeConverter()->convertType(getElementTypeOrSelf(op.getType()));
+    if (!type)
+      return rewriter.notifyMatchFailure(op, "unsupported pointer");
+    SmallVector<Value> results;
+    for (Value address : adaptor.getSrc())
+      results.push_back(
+          applegpu::IntToPtrOp::create(rewriter, op.getLoc(), type, address));
+    rewriter.replaceOpWithMultiple(op, {results});
+    return success();
+  }
+};
+
+// Replaces a tt.ptr_to_int of a pointer, or of each element of a pointer
+// tensor, with an applegpu.ptr_to_int, which gives its 64-bit GPU address.
+struct PtrToIntOpConversion : OpConversionPattern<triton::PtrToIntOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::PtrToIntOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    SmallVector<Value> results;
+    for (Value ptr : adaptor.getSrc())
+      results.push_back(applegpu::PtrToIntOp::create(
+          rewriter, op.getLoc(), rewriter.getI64Type(), ptr));
+    rewriter.replaceOpWithMultiple(op, {results});
+    return success();
+  }
+};
+
 // How many adjacent elements one access through `ptr` moves, as Triton's
 // NVIDIA backend decides it: the elements a thread holds that are adjacent
 // and aligned in memory (AxisInfo's contiguity), as far as `mask` is the same
@@ -1706,8 +1746,10 @@ struct ConvertTritonToAppleGPUPass
              GridQueryOpConversion<triton::GetProgramIdOp, gpu::BlockIdOp>,
              GridQueryOpConversion<triton::GetNumProgramsOp, gpu::GridDimOp>>(
             converter, ctx);
-    patterns.add<SplatOpConversion, ConstantOpConversion, AddPtrOpConversion,
-                 BitcastOpConversion>(converter, ctx);
+    patterns
+        .add<SplatOpConversion, ConstantOpConversion, AddPtrOpConversion,
+             BitcastOpConversion, IntToPtrOpConversion, PtrToIntOpConversion>(
+            converter, ctx);
     patterns.add<ExpandDimsOpConversion, BroadcastOpConversion,
                  ReshapeOpConversion>(converter, ctx);
     patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx, widths);
