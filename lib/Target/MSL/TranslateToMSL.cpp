@@ -569,14 +569,18 @@ private:
     return success();
   }
 
-  // arith.cmpi as an MSL comparison, on isArithmeticInteger types or, for eq
-  // and ne, on i1. The signed predicates read both operands as signed.
+  // Prints arith.cmpi as an MSL comparison, on integers of 8 to 64 bits,
+  // index or, for eq and ne, i1. The signed predicates read both operands as
+  // signed: `as_type<char>(a) < as_type<char>(b)` for i8. MSL compares uchar
+  // and ushort as int, which keeps their values, so i8 and i16 compare
+  // exactly.
   LogicalResult emitCmpI(arith::CmpIOp op) {
     using P = arith::CmpIPredicate;
     P predicate = op.getPredicate();
     Type type = op.getLhs().getType();
     bool isEquality = predicate == P::eq || predicate == P::ne;
-    if (!isArithmeticInteger(type) &&
+    bool isNarrow = type.isSignlessInteger(8) || type.isSignlessInteger(16);
+    if (!isArithmeticInteger(type) && !isNarrow &&
         !(isEquality && type.isSignlessInteger(1)))
       return op.emitError() << "unsupported integer type " << type;
     StringRef symbol;
@@ -1091,16 +1095,18 @@ private:
     return success();
   }
 
-  // A cast between index, i32 and i64, or from i1 with arith.extui. MSL's
+  // Prints a cast between index, i32 and i64, or an arith.extui from i1 to
+  // an integer of 8 to 64 bits, as MSL's conversion to the result type. The
   // conversion to a wider unsigned type extends a signed value's sign
   // (arith.index_cast, arith.extsi) and an unsigned value's zeros
-  // (arith.index_castui, arith.extui; a bool converts to 0 or 1), and
-  // conversion to a narrower or equal one keeps the low bits.
+  // (arith.index_castui, arith.extui; a bool converts to 0 or 1). The
+  // conversion to a narrower or equal type keeps the low bits.
   LogicalResult emitIntegerCast(Operation *op) {
     Type from = op->getOperand(0).getType();
     Type to = op->getResult(0).getType();
-    bool isBool = isa<arith::ExtUIOp>(op) && from.isSignlessInteger(1);
-    if ((!isArithmeticInteger(from) && !isBool) || !isArithmeticInteger(to))
+    bool isBool = isa<arith::ExtUIOp>(op) && from.isSignlessInteger(1) &&
+                  llvm::is_contained({8u, 16u, 32u, 64u}, bitWidth(to));
+    if (!isBool && (!isArithmeticInteger(from) || !isArithmeticInteger(to)))
       return op->emitError()
              << "unsupported cast from " << from << " to " << to;
     if (failed(emitDeclaration(op)))

@@ -74,5 +74,23 @@ module attributes {gpu.container_module} {
       %isel = arith.select %p, %a, %b : i32
       gpu.return
     }
+
+    // i8 and i16 compare exactly, because MSL promotes uchar and ushort to
+    // int, which keeps their values. A signed predicate reads them as char or
+    // short.
+    gpu.func @narrow_compare(%a: i8, %b: i8, %s: i16) kernel {
+      %ne = arith.cmpi ne, %a, %b : i8
+      %slt = arith.cmpi slt, %a, %b : i8
+      %ugt = arith.cmpi ugt, %a, %b : i8
+      %sge = arith.cmpi sge, %s, %s : i16
+      gpu.return
+    }
+    // CHECK-LABEL: kernel void narrow_compare(
+    // CHECK: uint3 bid
+    // CHECK-NEXT: bool v0 = arg0 != arg1;
+    // CHECK-NEXT: bool v1 = as_type<char>(arg0) < as_type<char>(arg1);
+    // CHECK-NEXT: bool v2 = arg0 > arg1;
+    // CHECK-NEXT: bool v3 = as_type<short>(arg2) >= as_type<short>(arg2);
+    // CHECK-NEXT: return;
   }
 }

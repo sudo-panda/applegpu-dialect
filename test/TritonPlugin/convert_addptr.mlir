@@ -1,5 +1,5 @@
-// convert-triton-to-applegpu: tt.addptr on scalar pointers and pointer
-// tensors.
+// Checks how convert-triton-to-applegpu converts tt.addptr and tt.bitcast on
+// scalar pointers and pointer tensors.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   --convert-triton-to-applegpu > %t.mlir
 // RUN: FileCheck %s < %t.mlir
@@ -29,4 +29,27 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32,
     %ptrs = tt.addptr %bases, %offsets : tensor<512x!tt.ptr<f32>, #blocked>, tensor<512xi32, #blocked>
     tt.return
   }
+
+  // A bitcast to a pointer of another element type reinterprets each
+  // pointer with applegpu.ptr_cast. A bitcast between a pointer to i1 and a
+  // pointer to i8 leaves the pointer as it is, since both convert to a
+  // pointer to i8. The 4 adjacent bytes a thread holds still load as one
+  // vector, since Triton's AxisInfo keeps the contiguity through it.
+  tt.func public @bitcasts(%p: !tt.ptr<f32>, %b: !tt.ptr<i1> {tt.divisibility = 16 : i32}) {
+    %q = tt.bitcast %p : !tt.ptr<f32> -> !tt.ptr<i32>
+    %vq = tt.load %q : !tt.ptr<i32>
+    %offsets = tt.make_range {end = 512 : i32, start = 0 : i32} : tensor<512xi32, #blocked>
+    %bs = tt.splat %b : !tt.ptr<i1> -> tensor<512x!tt.ptr<i1>, #blocked>
+    %bp = tt.addptr %bs, %offsets : tensor<512x!tt.ptr<i1>, #blocked>, tensor<512xi32, #blocked>
+    %bytes = tt.bitcast %bp : tensor<512x!tt.ptr<i1>, #blocked> -> tensor<512x!tt.ptr<i8>, #blocked>
+    %vb = tt.load %bytes : tensor<512x!tt.ptr<i8>, #blocked>
+    tt.return
+  }
+  // CHECK-LABEL: gpu.func @bitcasts
+  // CHECK-SAME: (%[[P:.*]]: !applegpu.ptr<f32, device>, %[[B:.*]]: !applegpu.ptr<i8, device>)
+  // CHECK: %[[Q:.*]] = applegpu.ptr_cast %[[P]] : !applegpu.ptr<f32, device> -> !applegpu.ptr<i32, device>
+  // CHECK: applegpu.load %[[Q]] : !applegpu.ptr<i32, device> -> i32
+  // CHECK: %[[BP:.*]] = applegpu.addptr %[[B]], %{{.*}} : !applegpu.ptr<i8, device>, i32
+  // CHECK-NOT: applegpu.ptr_cast
+  // CHECK: applegpu.load %[[BP]] : !applegpu.ptr<i8, device> -> vector<4xi8>
 }

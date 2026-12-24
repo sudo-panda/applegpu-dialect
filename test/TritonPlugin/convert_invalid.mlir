@@ -304,3 +304,36 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
     cf.br ^loop
   }
 }
+
+// -----
+
+// A pointer to f64 has no counterpart, because MSL has no double.
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  // expected-error @+1 {{failed to legalize operation 'tt.func'}}
+  tt.func public @double_pointer(%p: !tt.ptr<f64>) {
+    tt.return
+  }
+}
+
+// -----
+
+// A pointer to i1 becomes a pointer to bytes, so a load or a store of i1
+// through it has no conversion. Triton's frontend accesses a bool tensor as
+// i8, after a tt.bitcast of its pointers (convert_load_store.mlir).
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @bool_load(%p: !tt.ptr<i1>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.load'}}
+    %v = tt.load %p : !tt.ptr<i1>
+    tt.return
+  }
+}
+
+// -----
+
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @bool_store(%p: !tt.ptr<i1>, %v: i1) {
+    // expected-error @+1 {{failed to legalize operation 'tt.store'}}
+    tt.store %p, %v : !tt.ptr<i1>
+    tt.return
+  }
+}

@@ -109,5 +109,18 @@ module attributes {gpu.container_module} {
       %remsi_index = arith.remsi %tid, %m2 : index
       gpu.return
     }
+
+    // extui extends i1 to i8 and i16 too, since MSL converts a bool to 0 or
+    // 1 in every integer type.
+    gpu.func @bool_to_narrow(%p: i1) kernel {
+      %byte = arith.extui %p : i1 to i8
+      %short = arith.extui %p : i1 to i16
+      gpu.return
+    }
+    // CHECK-LABEL: kernel void bool_to_narrow(
+    // CHECK: uint3 bid
+    // CHECK-NEXT: uchar v0 = arg0;
+    // CHECK-NEXT: ushort v1 = arg0;
+    // CHECK-NEXT: return;
   }
 }
