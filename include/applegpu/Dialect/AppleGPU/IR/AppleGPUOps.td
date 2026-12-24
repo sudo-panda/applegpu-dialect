@@ -160,8 +160,9 @@ def AppleGPU_AtomicRMWOp : AppleGPU_Op<"atomic_rmw", [
     Atomically combines the value `ptr` points to with `value` as `kind`
     says, stores the outcome there, and returns the old value: MSL's
     `atomic_fetch_<kind>_explicit(ptr, value, memory_order_relaxed)`, and
-    Triton's `tt.atomic_rmw` for one thread. The ordering is relaxed, as
-    MSL's atomic functions take it; stronger orderings come from fences.
+    Triton's `tt.atomic_rmw` for one element. The order is relaxed, the only
+    one MSL's atomic functions take. An `applegpu.fence` before it makes it
+    a release, and one after it an acquire.
 
     The pointee is `i32`, `i64` or `f32`, MSL's atomic types. On `f32` only
     `add` and `exch` apply. `max` and `min` compare as signed, `umax` and
@@ -181,6 +182,30 @@ def AppleGPU_AtomicRMWOp : AppleGPU_Op<"atomic_rmw", [
   let assemblyFormat =
       "$kind $ptr `,` $value attr-dict `:` qualified(type($ptr))";
   let hasVerifier = 1;
+}
+
+def AppleGPU_FenceOp : AppleGPU_Op<"fence"> {
+  let summary = "Orders this thread's device memory accesses";
+  let description = [{
+    Orders this thread's accesses to device memory before the op against
+    those after it, as the threads of `scope` see them: its threadgroup or
+    the whole device. It is a sequentially consistent fence, so both an
+    acquire and a release fence: MSL's
+    `atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst,
+    thread_scope_device)`.
+
+    It has no acquire or release form, since `torch.mps.compile_shader`
+    compiles Metal 4.0, which has only this fence. It declares no memory
+    effects, so that passes neither move nor remove it.
+
+    ```mlir
+    applegpu.fence device
+    ```
+  }];
+
+  let arguments = (ins AppleGPU_ThreadScope:$scope);
+
+  let assemblyFormat = "$scope attr-dict";
 }
 
 def AppleGPU_ThreadgroupAllocOp : AppleGPU_Op<"threadgroup_alloc"> {

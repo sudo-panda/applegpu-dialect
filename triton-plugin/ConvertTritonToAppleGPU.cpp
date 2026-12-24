@@ -801,6 +801,188 @@ struct StoreOpConversion : OpConversionPattern<triton::StoreOp> {
   const DenseMap<Operation *, unsigned> &widths;
 };
 
+// Finds the bits of a thread's number (gpu.thread_id x) that only repeat
+// elements of `type`: the free lane and warp bits of its layout. For a
+// scalar, which every thread holds, they are all the bits. Zero when no two
+// threads hold one element.
+int32_t repeatedThreadBits(Type type, int threadsPerWarp, int numWarps) {
+  int32_t laneBits = threadsPerWarp - 1, warpBits = numWarps - 1;
+  if (auto tensor = dyn_cast<RankedTensorType>(type)) {
+    MLIRContext *ctx = type.getContext();
+    llvm::MapVector<StringAttr, int32_t> free =
+        triton::gpu::toLinearLayout(tensor).getFreeVariableMasks();
+    laneBits = free.lookup(StringAttr::get(ctx, "lane"));
+    warpBits = free.lookup(StringAttr::get(ctx, "warp"));
+  }
+  return warpBits << llvm::Log2_32(threadsPerWarp) | laneBits;
+}
+
+// Maps Triton's atomic `kind` on `element` to the applegpu.atomic_rmw kind
+// of the same name, with fadd as add and xchg as exch. Gives nothing for a
+// pair that the op's verifier rejects, since MSL has no such atomic.
+std::optional<applegpu::AtomicRMWKind> getAtomicKind(triton::RMWOp kind,
+                                                     Type element) {
+  using Kind = applegpu::AtomicRMWKind;
+  bool isInteger = element.isInteger(32) || element.isInteger(64);
+  if (kind == triton::RMWOp::FADD)
+    return element.isF32() ? std::optional(Kind::Add) : std::nullopt;
+  if (kind == triton::RMWOp::XCHG)
+    return isInteger || element.isF32() ? std::optional(Kind::Exch)
+                                        : std::nullopt;
+  if (!isInteger)
+    return std::nullopt;
+  switch (kind) {
+  case triton::RMWOp::AND:
+    return Kind::And;
+  case triton::RMWOp::OR:
+    return Kind::Or;
+  case triton::RMWOp::XOR:
+    return Kind::Xor;
+  case triton::RMWOp::ADD:
+    return Kind::Add;
+  case triton::RMWOp::MAX:
+    return Kind::Max;
+  case triton::RMWOp::MIN:
+    return Kind::Min;
+  case triton::RMWOp::UMAX:
+    return Kind::UMax;
+  case triton::RMWOp::UMIN:
+    return Kind::UMin;
+  default:
+    return std::nullopt;
+  }
+}
+
+// Lowers a tt.atomic_rmw to one scalar applegpu.atomic_rmw for each element
+// this thread holds, in an scf.if on its mask, since MSL has no vector
+// atomics. Only the thread whose repeatedThreadBits are zero updates an
+// element, so that each element is updated once.
+//
+// release puts a fence, a gpu.barrier and a fence before the atomics, and
+// acquire puts them after; acq_rel does both.
+//
+// Rejects the sys scope, which MSL's fences do not reach, and a used result
+// that several threads hold, since only one of them gets the old value.
+struct AtomicRMWOpConversion : OpConversionPattern<triton::AtomicRMWOp> {
+  AtomicRMWOpConversion(const TypeConverter &converter, MLIRContext *ctx,
+                        int threadsPerWarp, int numWarps)
+      : OpConversionPattern(converter, ctx), threadsPerWarp(threadsPerWarp),
+        numWarps(numWarps) {}
+
+  LogicalResult
+  matchAndRewrite(triton::AtomicRMWOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    std::optional<applegpu::AtomicRMWKind> kind =
+        getAtomicKind(op.getAtomicRmwOp(), getElementTypeOrSelf(op.getType()));
+    if (!kind)
+      return rewriter.notifyMatchFailure(op, "MSL has no such atomic");
+    if (op.getScope() == triton::MemSyncScope::SYSTEM)
+      return rewriter.notifyMatchFailure(op, "sys scope");
+    applegpu::ThreadScope scope = op.getScope() == triton::MemSyncScope::CTA
+                                      ? applegpu::ThreadScope::Threadgroup
+                                      : applegpu::ThreadScope::Device;
+    ValueRange ptrs = adaptor.getPtr(), values = adaptor.getVal(),
+               masks = adaptor.getMask();
+    if (ptrs.size() != values.size() ||
+        (!masks.empty() && masks.size() != ptrs.size()))
+      return rewriter.notifyMatchFailure(op, "operands differ in layout");
+    bool resultUsed = !op.getResult().use_empty();
+    int32_t repeated =
+        repeatedThreadBits(op.getPtr().getType(), threadsPerWarp, numWarps);
+    if (resultUsed && repeated)
+      return rewriter.notifyMatchFailure(
+          op, "result used, and several threads hold one element");
+
+    // firsts[register] = the first register holding the same element, which
+    // has the same part of the coordinates (registerParts).
+    SmallVector<int> firsts = {0};
+    if (auto tensor = dyn_cast<RankedTensorType>(op.getPtr().getType())) {
+      std::map<SmallVector<int32_t>, int> seen;
+      firsts.clear();
+      for (auto [reg, part] : llvm::enumerate(registerParts(
+               rewriter.getContext(), triton::gpu::toLinearLayout(tensor))))
+        firsts.push_back(seen.try_emplace(part, reg).first->second);
+    }
+
+    Location loc = op.getLoc();
+    triton::MemSemantic sem = op.getSem();
+    auto emitOrdering = [&] {
+      applegpu::FenceOp::create(rewriter, loc, scope);
+      gpu::BarrierOp::create(rewriter, loc, gpu::AddressSpace::Global);
+      applegpu::FenceOp::create(rewriter, loc, scope);
+    };
+    if (sem == triton::MemSemantic::RELEASE ||
+        sem == triton::MemSemantic::ACQUIRE_RELEASE)
+      emitOrdering();
+    Value unique;
+    if (repeated) {
+      Value thread = arith::IndexCastOp::create(
+          rewriter, loc, rewriter.getI32Type(),
+          gpu::ThreadIdOp::create(rewriter, loc, gpu::Dimension::x));
+      unique = arith::CmpIOp::create(
+          rewriter, loc, arith::CmpIPredicate::eq,
+          arith::AndIOp::create(rewriter, loc, thread,
+                                constantI32(rewriter, loc, repeated)),
+          constantI32(rewriter, loc, 0));
+    }
+    Value zero;
+    if (resultUsed && !masks.empty())
+      zero = arith::ConstantOp::create(
+          rewriter, loc,
+          cast<TypedAttr>(rewriter.getZeroAttr(values.front().getType())));
+
+    SmallVector<Value> olds;
+    for (auto [reg, first] : llvm::enumerate(firsts)) {
+      if (first != static_cast<int>(reg)) {
+        olds.push_back(olds[first]);
+        continue;
+      }
+      auto emitAtomic = [&](OpBuilder &b, Location loc) -> Value {
+        return applegpu::AtomicRMWOp::create(b, loc, *kind, ptrs[reg],
+                                             values[reg]);
+      };
+      Value condition = unique;
+      if (!masks.empty())
+        condition = condition ? arith::AndIOp::create(rewriter, loc, condition,
+                                                      masks[reg])
+                                    .getResult()
+                              : masks[reg];
+      if (!condition) {
+        olds.push_back(emitAtomic(rewriter, loc));
+      } else if (!resultUsed) {
+        scf::IfOp::create(rewriter, loc, condition,
+                          [&](OpBuilder &b, Location loc) {
+                            emitAtomic(b, loc);
+                            scf::YieldOp::create(b, loc);
+                          });
+        olds.push_back(Value());
+      } else {
+        auto ifOp = scf::IfOp::create(
+            rewriter, loc, condition,
+            [&](OpBuilder &b, Location loc) {
+              scf::YieldOp::create(b, loc, emitAtomic(b, loc));
+            },
+            [&](OpBuilder &b, Location loc) {
+              scf::YieldOp::create(b, loc, zero);
+            });
+        olds.push_back(ifOp.getResult(0));
+      }
+    }
+    if (sem == triton::MemSemantic::ACQUIRE ||
+        sem == triton::MemSemantic::ACQUIRE_RELEASE)
+      emitOrdering();
+    if (!resultUsed) {
+      rewriter.eraseOp(op);
+      return success();
+    }
+    rewriter.replaceOpWithMultiple(op, {olds});
+    return success();
+  }
+
+  int threadsPerWarp;
+  int numWarps;
+};
+
 // An elementwise arith or math op on tensors becomes the same op, with the
 // same attributes, on each element this thread holds. A scalar operand,
 // such as arith.select's condition, is used for every element.
@@ -1753,6 +1935,8 @@ struct ConvertTritonToAppleGPUPass
     patterns.add<ExpandDimsOpConversion, BroadcastOpConversion,
                  ReshapeOpConversion>(converter, ctx);
     patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx, widths);
+    patterns.add<AtomicRMWOpConversion>(converter, ctx, threadsPerWarp,
+                                        threadsPerProgram / threadsPerWarp);
     patterns.add<ElementwiseOpConversion, BarrierOpConversion, DotOpConversion>(
         converter, ctx);
     patterns.add<SimdgroupDotOpConversion>(converter, ctx);

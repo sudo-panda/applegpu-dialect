@@ -90,7 +90,8 @@ class AppleGPUWorker(WorkerBase):
 
         The size must fit in one Metal buffer, since vLLM allocates the KV
         cache as one tensor. The forward pass skips the sampler, since the
-        backend cannot compile its penalty kernels, which use atomics."""
+        backend cannot compile its penalty kernel _bincount_kernel, which
+        moves a tensor of pointers between layouts."""
         limit = max_buffer_length()
         requested = self.cache_config.kv_cache_memory_bytes
         if requested is not None:

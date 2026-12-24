@@ -639,3 +639,57 @@ module attributes {gpu.container_module} {
     }
   }
 }
+
+// -----
+
+// MSL has a threadgroup atomic_float only from Metal 4.1, which
+// torch.mps.compile_shader does not compile.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @threadgroup_float_atomic(%x: f32) kernel {
+      %t = applegpu.threadgroup_alloc 32 : !applegpu.ptr<f32, threadgroup>
+      // expected-error @+1 {{MSL has no atomic 'add' through '!applegpu.ptr<f32, threadgroup>'}}
+      %0 = applegpu.atomic_rmw add %t, %x : !applegpu.ptr<f32, threadgroup>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL's 64-bit atomics are only max and min on atomic_ulong.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @long_add(%l: !applegpu.ptr<i64, device>, %j: i64) kernel {
+      // expected-error @+1 {{MSL has no atomic 'add' through '!applegpu.ptr<i64, device>'}}
+      %0 = applegpu.atomic_rmw add %l, %j : !applegpu.ptr<i64, device>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @long_signed_max(%l: !applegpu.ptr<i64, device>, %j: i64) kernel {
+      // expected-error @+1 {{MSL has no atomic 'max' through '!applegpu.ptr<i64, device>'}}
+      %0 = applegpu.atomic_rmw max %l, %j : !applegpu.ptr<i64, device>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// They return nothing, so their old value cannot be used.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @long_max_result(%l: !applegpu.ptr<i64, device>, %j: i64) kernel {
+      // expected-error @+1 {{MSL's 64-bit atomics return nothing, but the result is used}}
+      %0 = applegpu.atomic_rmw umax %l, %j : !applegpu.ptr<i64, device>
+      applegpu.store %0, %l : i64, !applegpu.ptr<i64, device>
+      gpu.return
+    }
+  }
+}

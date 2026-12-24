@@ -337,3 +337,38 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32}
     tt.return
   }
 }
+
+// -----
+
+// MSL's fences reach at most the device, not the system.
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @atomic_sys_scope(%p: !tt.ptr<i32>, %v: i32) {
+    // expected-error @+1 {{failed to legalize operation 'tt.atomic_rmw'}}
+    %old = tt.atomic_rmw add, relaxed, sys, %p, %v : (!tt.ptr<i32>, i32) -> i32
+    tt.return
+  }
+}
+
+// -----
+
+// MSL has no atomics on half.
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @atomic_half(%p: !tt.ptr<f16>, %v: f16) {
+    // expected-error @+1 {{failed to legalize operation 'tt.atomic_rmw'}}
+    %old = tt.atomic_rmw fadd, relaxed, gpu, %p, %v : (!tt.ptr<f16>, f16) -> f16
+    tt.return
+  }
+}
+
+// -----
+
+// Every thread holds a scalar, and only thread 0 updates it, so the other
+// threads have no old value to use.
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @atomic_result_in_several_threads(%p: !tt.ptr<i32>, %v: i32) {
+    // expected-error @+1 {{failed to legalize operation 'tt.atomic_rmw'}}
+    %old = tt.atomic_rmw add, relaxed, gpu, %p, %v : (!tt.ptr<i32>, i32) -> i32
+    tt.store %p, %old : !tt.ptr<i32>
+    tt.return
+  }
+}
