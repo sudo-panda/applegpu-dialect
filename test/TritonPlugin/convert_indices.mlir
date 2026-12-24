@@ -1,4 +1,5 @@
-// convert-triton-to-applegpu: program and thread indices.
+// Checks that convert-triton-to-applegpu converts the program's index, the
+// number of programs and the thread's indices to gpu ops, cast to i32.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file --convert-triton-to-applegpu > %t.mlir
 // RUN: FileCheck %s < %t.mlir
@@ -62,6 +63,26 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32,
   tt.func public @program_ids() {
     %y = tt.get_program_id y : i32
     %z = tt.get_program_id z : i32
+    tt.return
+  }
+}
+
+// -----
+
+// The number of programs along each axis is the grid's size in threadgroups
+// along that axis.
+// CHECK-LABEL: gpu.func @num_programs
+// CHECK: %[[X:.*]] = gpu.grid_dim x
+// CHECK: arith.index_cast %[[X]] : index to i32
+// CHECK: %[[Y:.*]] = gpu.grid_dim y
+// CHECK: arith.index_cast %[[Y]] : index to i32
+// CHECK: %[[Z:.*]] = gpu.grid_dim z
+// CHECK: arith.index_cast %[[Z]] : index to i32
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @num_programs() {
+    %x = tt.get_num_programs x : i32
+    %y = tt.get_num_programs y : i32
+    %z = tt.get_num_programs z : i32
     tt.return
   }
 }

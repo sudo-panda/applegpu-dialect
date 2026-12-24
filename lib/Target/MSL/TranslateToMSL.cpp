@@ -298,10 +298,17 @@ private:
     os << "kernel void " << func.getName() << "(\n";
     for (const KernelArgument &arg : *arguments)
       emitArgument(arg);
-    // The thread's position in its threadgroup, for gpu.thread_id, and the
-    // threadgroup's in the grid, for gpu.block_id.
+    // The built-in inputs: tid for gpu.thread_id, bid for gpu.block_id and
+    // grid for gpu.grid_dim. Only a kernel that reads gpu.grid_dim declares
+    // grid, so other kernels keep their signature.
+    bool readsGridDim =
+        func.walk([](gpu::GridDimOp) { return WalkResult::interrupt(); })
+            .wasInterrupted();
     os << "    uint3 tid [[thread_position_in_threadgroup]],\n"
-       << "    uint3 bid [[threadgroup_position_in_grid]]) {\n";
+       << "    uint3 bid [[threadgroup_position_in_grid]]";
+    if (readsGridDim)
+      os << ",\n    uint3 grid [[threadgroups_per_grid]]";
+    os << ") {\n";
 
     // Body: one MSL line per operation.
     os.indent();
@@ -314,7 +321,7 @@ private:
     return success();
   }
 
-  // Reads one dimension of the kernel's built-in position `builtin`.
+  // Reads one dimension of the kernel's built-in input `builtin`.
   LogicalResult emitId(Value result, StringRef builtin, gpu::Dimension dim) {
     os << "uint " << newName(result) << " = " << builtin << "."
        << gpu::stringifyDimension(dim) << ";\n";
@@ -1239,6 +1246,9 @@ private:
         })
         .Case<gpu::BlockIdOp>([&](gpu::BlockIdOp id) {
           return emitId(id.getResult(), "bid", id.getDimension());
+        })
+        .Case<gpu::GridDimOp>([&](gpu::GridDimOp dim) {
+          return emitId(dim.getResult(), "grid", dim.getDimension());
         })
         .Case([&](gpu::BarrierOp op) { return emitBarrier(op); })
         .Case([&](gpu::ShuffleOp op) { return emitShuffle(op); })

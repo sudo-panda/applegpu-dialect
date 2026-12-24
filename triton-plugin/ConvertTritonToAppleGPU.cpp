@@ -311,19 +311,21 @@ struct ReturnOpConversion : OpConversionPattern<triton::ReturnOp> {
   }
 };
 
-// The program's index along an axis is the threadgroup's position in the
-// grid.
-struct GetProgramIdOpConversion : OpConversionPattern<triton::GetProgramIdOp> {
-  using OpConversionPattern::OpConversionPattern;
+// Converts a Triton query of the grid along one axis to `GridOp` on the same
+// axis, cast to i32: tt.get_program_id to gpu.block_id and
+// tt.get_num_programs to gpu.grid_dim, since each program is one threadgroup.
+template <typename SourceOp, typename GridOp>
+struct GridQueryOpConversion : OpConversionPattern<SourceOp> {
+  using OpConversionPattern<SourceOp>::OpConversionPattern;
 
   LogicalResult
-  matchAndRewrite(triton::GetProgramIdOp op, OpAdaptor adaptor,
+  matchAndRewrite(SourceOp op, typename SourceOp::Adaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     static constexpr gpu::Dimension dims[] = {
         gpu::Dimension::x, gpu::Dimension::y, gpu::Dimension::z};
-    Value id =
-        gpu::BlockIdOp::create(rewriter, op.getLoc(), dims[op.getAxisAsInt()]);
-    rewriter.replaceOpWithNewOp<arith::IndexCastOp>(op, op.getType(), id);
+    Value value =
+        GridOp::create(rewriter, op.getLoc(), dims[op.getAxisAsInt()]);
+    rewriter.replaceOpWithNewOp<arith::IndexCastOp>(op, op.getType(), value);
     return success();
   }
 };
@@ -1699,7 +1701,11 @@ struct ConvertTritonToAppleGPUPass
                                                          target);
     patterns.add<FuncOpConversion>(converter, ctx, gpuModule, threadsPerProgram,
                                    threadgroupSizes);
-    patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
+    patterns
+        .add<ReturnOpConversion,
+             GridQueryOpConversion<triton::GetProgramIdOp, gpu::BlockIdOp>,
+             GridQueryOpConversion<triton::GetNumProgramsOp, gpu::GridDimOp>>(
+            converter, ctx);
     patterns.add<SplatOpConversion, ConstantOpConversion, AddPtrOpConversion,
                  BitcastOpConversion>(converter, ctx);
     patterns.add<ExpandDimsOpConversion, BroadcastOpConversion,
