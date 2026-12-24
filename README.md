@@ -24,7 +24,8 @@ Triton and standard MLIR share the same dialect, passes and emitters. Standard M
 - **Passes:** `applegpu-expand-subgroup-reduce` expands the `gpu.subgroup_reduce` ops MSL has no function for, reductions over clusters smaller than the SIMD-group and the NaN-propagating `minimumf` and `maximumf`, into `gpu.shuffle` and arithmetic, with upstream MLIR's patterns. `applegpu-opt` runs it, and so does the Triton plugin on each kernel it lowers.
 - **MSL emitter:** `applegpu-translate --mlir-to-msl` prints kernels with integer and float arithmetic, casts between integer types, between `float`, `half` and `bfloat`, and from 32-bit and 64-bit integers to these three, minima and maxima (those of floats skip NaN), `math` functions, comparisons, pointers, vector loads, stores and constants, threadgroup memory, `gpu.barrier`, `gpu.shuffle` and `gpu.subgroup_reduce` across the whole SIMD-group (sums, products, minima and maxima that skip NaN, and bitwise reductions; clustered ones of `float`, `half` and 32-bit integers once expanded), `simdgroup_matrix` loads, stores and multiply-accumulates, and each thread's two elements of a `simdgroup_matrix`, `scf.if`, `scf.for` and `scf.while`. Its output is compiled with Apple's Metal compiler and run on the GPU in the tests. `applegpu-translate --mlir-to-msl-metadata` prints, as JSON, what a launcher needs: each argument's buffer slot, name and type, the threads per threadgroup and the threadgroup memory. The Triton plugin stores the MSL and this JSON on the module, as `applegpu.msl` and `applegpu.metadata`.
 - **Triton:** a plugin running inside Triton gives `tt.dot` Apple's `simdgroup_matrix` layout and lowers kernels to per-thread IR: elementwise operations, tensors of one value (`tl.zeros`, `tl.full`), `expand_dims` and `broadcast` (as in 2-D offsets, `rows[:, None] * stride + cols[None, :]`), `reshape` (as in `tl.sum(x)` and `tl.max(x)` without an axis), masked and vector loads and stores, reductions (across SIMD-groups through threadgroup memory), layout conversions (through threadgroup memory unless each thread keeps its elements), buffers in threadgroup memory written from and read into tensors (`ttg.local_alloc` and `ttg.local_load`, swizzled or not), matrix multiplications on `simdgroup_matrix` (f16, bf16 or f32 operands into f32, sizes multiples of 8), as one multiply-accumulate per 8x8 block of the result and 8 of K, matrix multiplications that do not use `simdgroup_matrix`, as one `fma` per product in each thread (operands and result all f32 or all f16, or f16 or bf16 operands extended to f32 for an f32 result), `for` loops that carry tensors, such as an accumulator and its pointers, and early returns (`if ...: return`), lifted to `scf.if`. Triton's vector add, a 2-D transpose, FMA dots of f32, f16 and bf16, `simdgroup_matrix` dots of f32, f16 and bf16, a loop that adds up a row's tiles, a tile's column sums and row maxima, and a kernel whose programs return early compile to MSL in Triton's process and run on the GPU. A GEMM of `f16` matrices compiles to MSL too, not yet run on the GPU. A test harness, `test/runners/run_kernel.py`, loads a compiled kernel's MSL with `torch.mps.compile_shader`, runs it on PyTorch's MPS tensors with the arguments bound as the JSON says, and compares the results with torch on the CPU; vector add passes through it in f32, f16 and bf16, and vLLM's attention (`kernel_unified_attention` in its 2-D and 3-D modes, the 3-D mode followed by `reduce_segments`, with Qwen3-0.6B's shapes in bf16) matches a torch attention over the same paged KV cache within its rounding to bf16.
-- **Not yet:** printing the NaN-propagating `minimumf` and `maximumf` of `arith` in MSL, and so the reductions that use them, and a Triton backend that launches kernels called from PyTorch. The steps are in the [plan](docs/plan.md).
+- **Triton backend:** `triton-applegpu`, a Python package in `triton-plugin/`, makes Triton itself compile and launch kernels for Apple GPUs. A plain `kernel[grid](...)` call on PyTorch's MPS tensors compiles the kernel in Triton's process and stores it in Triton's cache. Then it loads the MSL with `torch.mps.compile_shader` and runs the kernel on PyTorch's MPS stream. Vector add runs this way in f32, f16 and bf16. Triton's autotuner cannot run yet, since the backend has no benchmarker.
+- **Not yet:** printing the NaN-propagating `minimumf` and `maximumf` of `arith` in MSL, and so the reductions that use them, and vLLM's attention through the Triton backend. The steps are in the [plan](docs/plan.md).
 
 ## Roadmap
 
@@ -60,7 +61,8 @@ applegpu-dialect/
                       Triton's prebuilt LLVM and MLIR, if ~/.triton has no copy
   deps/triton/        Triton at the pinned tag (about 7 GB)
   deps/vllm-metal/    vllm-metal at the pinned tag, with --with-vllm
-  .venv/              Python venv: lit, and Triton (editable) unless --no-triton
+  .venv/              Python venv: lit, and, unless --no-triton, Triton and our
+                      Triton backend triton-applegpu (both editable)
 ```
 
 - **LLVM** is the one Triton uses: the commit in Triton's `cmake/llvm-info.json` for the Triton tag in `utils/pins.txt`, prebuilt by the Triton project. The script uses Triton's own copy in `~/.triton/llvm/` (or `$TRITON_HOME/.triton/llvm/`) when it is there, otherwise downloads it (about 400 MB) and checks it against the checksum in `llvm-info.json`. Nothing of LLVM is built.
@@ -84,6 +86,13 @@ ninja -C build check-applegpu
 ```
 
 `ninja -C build mlir-doc` builds the dialect documentation from its TableGen description.
+
+To launch Triton kernels through our Triton backend, set `APPLEGPU_TRITON_PLUGIN` to the plugin that the build makes, then use the venv's Python:
+
+```sh
+export APPLEGPU_TRITON_PLUGIN=$PWD/build/triton-plugin/libAppleTritonPlugin.dylib
+.venv/bin/python my_kernel.py
+```
 
 The `cmake` output includes the lines `Triton build: '...'` and `Triton for tests: python='...' triton-opt='...' plugin='...'`. Empty paths mean Triton was not found in `.venv` and `deps/triton`. When Triton is found, the build also compiles our Triton plugin (`triton-plugin/`) with Triton's own LLVM and compiler. To use a Triton somewhere else, pass `-DAPPLEGPU_TRITON_BUILD_DIR=<Triton's CMake build folder>`, `-DAPPLEGPU_TRITON_PYTHON=<python that can import triton>` and, if needed, `-DAPPLEGPU_TRITON_OPT=<triton-opt from the same build>`.
 

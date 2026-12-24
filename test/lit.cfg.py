@@ -82,13 +82,16 @@ config.substitutions.append(("%applegpu_test_dir", '"%s"' % config.test_exec_roo
 
 
 # Triton is never linked into this project. Its tests run Triton's own Python
-# and triton-opt as outside programs, and are unsupported without them.
+# and triton-opt as outside programs, and are unsupported without them. The
+# import skips the backends that Triton finds through entry points, such as
+# triton-applegpu: an error in one of them must fail the tests, not hide them.
 def triton_available(python, triton_opt):
     if not (os.path.isfile(python) and os.path.isfile(triton_opt)):
         return False
     try:
         subprocess.run([python, "-c", "import triton"], check=True,
-                       capture_output=True, timeout=120)
+                       capture_output=True, timeout=120,
+                       env=dict(os.environ, TRITON_BACKENDS_IN_TREE="1"))
         return True
     except Exception:
         return False
@@ -105,10 +108,28 @@ if config.applegpu_enable_triton and triton_available(config.triton_python, conf
             os.path.join(config.test_source_root, "runners", "triton_to_ttgir.py"),
             config.triton_opt)))
 
+    # Puts test/runners and triton-plugin/ on PYTHONPATH, so that the .py tests
+    # can import the helpers, such as run_kernel, and this checkout's
+    # triton_applegpu package, ahead of an installed copy.
+    config.environment["PYTHONPATH"] = os.pathsep.join(
+        [os.path.join(config.test_source_root, "runners"),
+         os.path.join(os.path.dirname(config.test_source_root), "triton-plugin")])
+
     # The Apple Triton plugin (triton-plugin/), built with the tests.
     if config.apple_triton_plugin:
         config.available_features.add("apple-triton-plugin")
         config.substitutions.append(("%apple_triton_plugin", '"%s"' % config.apple_triton_plugin))
+
+    # Sets the triton-applegpu feature when the Triton Python has the entry point
+    # of the triton-applegpu package (utils/setup.sh installs it), through which
+    # Triton finds the backend.
+    result = subprocess.run(
+        [config.triton_python, "-c",
+         "from importlib.metadata import entry_points; "
+         "print(any(e.name == 'applegpu' for e in entry_points(group='triton.backends')))"],
+        capture_output=True, text=True)
+    if result.stdout.strip() == "True":
+        config.available_features.add("triton-applegpu")
 
     # vLLM's sources, for its Triton kernels (utils/setup.sh --with-vllm).
     result = subprocess.run(
@@ -122,7 +143,7 @@ if config.applegpu_enable_triton and triton_available(config.triton_python, conf
 
     # Sets the mps feature when the Triton Python has PyTorch and PyTorch's MPS
     # backend works (utils/setup.sh --with-vllm), for the tests that run
-    # kernels through test/runners/run_kernel.py.
+    # kernels on MPS tensors.
     try:
         subprocess.run(
             [config.triton_python, "-c", "import torch; assert torch.backends.mps.is_available()"],

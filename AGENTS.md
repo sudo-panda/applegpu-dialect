@@ -43,6 +43,8 @@ Each term has one meaning in this file.
 - **TTIR and TTGIR**: Triton's IR before and after Triton gives each tensor a layout.
 - **Layout**: the rule that says which thread holds which element of a tensor.
 - **Plugin**: our library in `triton-plugin/`, which Triton loads when it runs.
+- **Triton backend**: the Python package `triton_applegpu` in `triton-plugin/`. Through it, Triton compiles and launches kernels for Apple GPUs.
+- **Entry point**: a name that an installed Python package registers, so that another package can find it. Triton finds backends this way.
 - **SIMD-group**: 32 threads that run the same instruction together. Triton calls it a warp.
 - **Threadgroup**: a group of threads that share fast threadgroup memory. Triton calls it a program.
 - **`simdgroup_matrix`**: an MSL type for an 8x8 matrix that one SIMD-group holds and multiplies.
@@ -70,6 +72,7 @@ Each term has one meaning in this file.
 | Operations, types, attributes and passes | Their TableGen descriptions: `include/applegpu/Dialect/AppleGPU/IR/*.td`, `include/applegpu/Conversion/Passes.td` and `triton-plugin/AppleTT.td`. `ninja -C build mlir-doc` makes documents from them. |
 | How the emitter prints each kind of operation | The header and the comments of `lib/Target/MSL/TranslateToMSL.cpp` |
 | How `convert-triton-to-applegpu` lowers each Triton operation | The comment on each conversion pattern in `triton-plugin/ConvertTritonToAppleGPU.cpp` |
+| How the Triton backend compiles and launches kernels | The usage texts of `triton-plugin/triton_applegpu/compiler.py` and `driver.py` |
 | How to use a test helper | Its usage text: `test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py`, `test/runners/run_kernel.py` |
 | What a test checks | The header of the test file. `test/Target/MSL/` shows what the emitter prints. `test/TritonPlugin/convert_*.mlir` shows what `convert-triton-to-applegpu` converts. |
 
@@ -143,7 +146,8 @@ Some rules state facts. A label shows the status of a fact:
 - `applegpu-opt` and `applegpu-translate` do not link Triton.
 - A Triton kernel compiles fully inside Triton's process. The plugin runs these parts, in this order: Triton's passes, our lowering, our passes and the MSL emitter.
 - The plugin stores the MSL and the kernel metadata on the module, as string attributes. Nothing goes from one process to another as text. Text is only for tests, debugging and other frontends.
-- Use Triton's passes. Do not write them again. The passes are the TTIR and TTGIR passes in `make_ttir` and `make_ttgir` in `test/runners/triton_to_ttgir.py`. They run in Triton's process, with the target `apple:<family>` and 32 threads per warp.
+- Use Triton's passes. Do not write them again. The passes are the TTIR and TTGIR passes in `make_ttir` and `make_ttgir` in `triton-plugin/triton_applegpu/compiler.py`. They run in Triton's process, with the target `apple:<family>` and 32 threads per warp.
+- The Triton backend and the test helpers compile with the same stages. Change the passes only in `compiler.py`.
 - Do not use these Triton passes:
   - NVIDIA's or AMD's `accelerate_matmul`: it fails an assertion with an Apple target;
   - pipelining: it makes asynchronous copies;
@@ -202,7 +206,8 @@ build/              the build of this project (git ignores it)
 deps/llvm-<hash>-<platform>-<build>/  Triton's prebuilt LLVM and MLIR, when ~/.triton/llvm has no copy
 deps/triton/        Triton sources and build, at the pinned tag
 deps/vllm-metal/    vllm-metal sources, at the pinned tag (--with-vllm)
-.venv/              the venv: lit (requirements.txt), and Triton (editable) unless --no-triton
+.venv/              the venv: lit (requirements.txt), and, unless --no-triton, Triton
+                    and the Triton backend triton-applegpu (both editable)
 ```
 
 ### Build and run the tests
@@ -265,6 +270,7 @@ Lit features:
 | `gpu` | the Metal toolchain works, and lit has no `-D applegpu_gpu=0` |
 | `triton` | Triton support is on, and the Triton Python and `triton-opt` work |
 | `apple-triton-plugin` | the build has the Triton plugin |
+| `triton-applegpu` | the Triton Python finds the entry point of the Triton backend |
 | `vllm` | the Triton Python can find `vllm` |
 | `mps` | the Triton Python has PyTorch, and PyTorch's MPS backend works |
 
@@ -281,7 +287,10 @@ Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%trito
   4. FileCheck or `diff` checks the output.
 - Some tests in `test/Integration/Triton/` use `test/runners/run_kernel.py` instead. It runs the kernel on MPS tensors and compares the results with torch.
   - These tests need the lit feature `mps`.
-  - lit puts `test/runners/` on `PYTHONPATH` for them.
+- `test/Integration/Triton/vector_add_launch.py` launches a kernel through Triton itself, with the Triton backend.
+  - It needs the lit feature `triton-applegpu`.
+  - It gives the backend the plugin in the environment variable `APPLEGPU_TRITON_PLUGIN`.
+- lit puts `test/runners/` and `triton-plugin/` on `PYTHONPATH` for the Triton tests. So they import the `triton_applegpu` of their own checkout, not the installed one.
 - `test/Integration/` needs the full Xcode, the Metal toolchain and a GPU. It runs only when lit has the feature `gpu`. Without it, lit reports these tests as unsupported, not as failed.
 - `lit -D applegpu_gpu=0` turns off `gpu`. `test/gpu_support.mlir` checks this.
 - CI gives `-D applegpu_gpu=0`. **Expected**: the virtual GPU of a hosted macOS runner cannot run the GPU tests.
@@ -326,6 +335,8 @@ tools/
 triton-plugin/             the Triton plugin (only with APPLEGPU_ENABLE_TRITON): the Apple
                            matrix layout, apple-accelerate-matmul and convert-triton-to-applegpu.
                            It links the applegpu libraries. applegpu-opt never links it.
+  triton_applegpu/         the Triton backend (compiler.py, driver.py), installed through
+                           pyproject.toml
 test/
   Dialect/AppleGPU/        ops.mlir, invalid.mlir, commandline.mlir
   Conversion/              one folder for each pass

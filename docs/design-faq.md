@@ -99,6 +99,12 @@ With one shared LLVM, bytecode would work, and it parses faster than text. But c
 **Why not patch Triton?**
 A patched Triton is a fork to maintain forever. The plugin interface exists so that out-of-tree backends do not need one.
 
+**Why is the Triton backend in `triton-plugin/`?**
+All Apple-specific Triton code lives there, and the backend is the Python side of the plugin: it loads the plugin and runs its passes. A wheel of the backend will ship the plugin library next to it.
+
+**Why does the Triton backend use the front-end settings of CUDA's sm80?**
+Triton's front end needs code generation functions, a module map and option values from a backend. Our passes and tests were checked with CUDA's sm80 settings, and the TTIR does not depend on the GPU otherwise. Apple settings come when a kernel needs them, for example fp8 conversions or `libdevice` functions.
+
 ## Layouts and lowering
 
 **Why lower from Triton's layouts straight to per-thread code?**
@@ -156,7 +162,7 @@ Mac memory is shared by the CPU and GPU, so the data is already where the GPU ca
 Both run at the same speed. A C++ extension must be rebuilt for every torch version, and vllm-metal pins a nightly torch.
 
 **Why test kernels through a Python harness and not only `run-grid`?**
-Attention and MoE need fp16 and bf16 tensors, block tables and a reference result. A harness that loads kernels with `torch.mps.compile_shader` and compares with torch on the CPU covers all of that, and it exercises the same launch path vLLM will use. It compiles the MSL at run time with the Metal framework, so it needs no Xcode, which is also what the plan prefers for the plug-in.
+Attention and MoE need fp16 and bf16 tensors, block tables and a reference result. A harness that loads kernels with `torch.mps.compile_shader` and compares with torch on the CPU covers all of that, and it exercises the same launch path vLLM will use. It compiles the MSL at run time with the Metal framework, so it needs no Xcode. The Triton backend loads kernels the same way, with the same code.
 
 **Why does our Triton launcher take tensors instead of `data_ptr()`?**
 On MPS, `data_ptr()` loses the `MTLBuffer` a Metal kernel needs. The tensor still has it, with the byte offset.

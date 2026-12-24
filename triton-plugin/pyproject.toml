@@ -1,0 +1,22 @@
+# triton-applegpu: the Triton backend in triton_applegpu/. utils/setup.sh
+# installs it into .venv as an editable package, without dependencies, so
+# that pip keeps the Triton that the script built.
+#
+# The entry point lets Triton find the backend. Triton imports
+# triton_applegpu.compiler and triton_applegpu.driver from it.
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "triton-applegpu"
+version = "0.1.0"
+description = "A Triton backend for Apple GPUs"
+dependencies = ["triton", "torch"]
+
+[project.entry-points."triton.backends"]
+applegpu = "triton_applegpu"
+
+[tool.setuptools]
+packages = ["triton_applegpu"]

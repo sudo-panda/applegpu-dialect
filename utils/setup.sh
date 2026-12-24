@@ -3,8 +3,9 @@
 # tests. Dependencies go into deps/ and the Python venv into .venv (both
 # ignored by git), at the versions in utils/pins.txt:
 #
-#   .venv                     Python venv: lit (requirements.txt), and Triton
-#                             (editable) unless --no-triton
+#   .venv                     Python venv: lit (requirements.txt), and, unless
+#                             --no-triton, Triton and the Triton backend
+#                             triton-applegpu (triton-plugin/), both editable
 #   deps/triton               Triton (about 7 GB, ~30 min)
 #   LLVM and MLIR             the prebuilt LLVM that Triton's TRITON_TAG uses
 #                             (its cmake/llvm-info.json): Triton's own copy in
@@ -113,6 +114,11 @@ if [[ $with_triton == 1 ]]; then
   (cd "$triton" && env TRITON_EXT_ENABLED=1 ${jobs:+MAX_JOBS=$jobs} \
       "$venv/bin/pip" install -q -e . --no-build-isolation)
   llvm_info=$(cat "$triton/cmake/llvm-info.json")
+
+  step "Installing the Triton backend triton-applegpu (editable)"
+  # Its entry point lets Triton find the backend. --no-deps keeps the Triton
+  # just built: pip would otherwise replace it.
+  "$venv/bin/pip" install -q -e "$ROOT/triton-plugin" --no-deps --no-build-isolation
 else
   step "Skipping Triton (--no-triton): building without Triton support"
   llvm_info=$(curl -fsSL "https://raw.githubusercontent.com/triton-lang/triton/$TRITON_TAG/cmake/llvm-info.json") \
