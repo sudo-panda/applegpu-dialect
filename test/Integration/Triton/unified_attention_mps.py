@@ -21,20 +21,11 @@
 # (tokens, 16 query heads). vLLM picks this mode for batches of at most 16
 # sequences (128 / 8 KV heads), with at most 8 new tokens in each sequence.
 #
-# The reference computes in f32 from the same bf16 inputs, with keys and
-# values gathered through the block table. Both modes round to bf16 twice:
-# the softmax weight w_j of each key j before the P.V dot, and the output.
-# Each rounding has a relative error of at most 2^-8. So each output element
-# is within 2^-8 * (sum of w_j * |V_j| + |reference|) of the reference, where
-# V_j is the same element of key j's value. The f32 sums and exp add far
-# smaller errors, so the check allows 1.1 times this bound. The output and
-# the segment outputs start as NaN, so an element that no program stores
-# fails.
-#
-# Each batch also prints its RMS (root mean square) error divided by the RMS
-# error of the exact answer rounded to bf16, the best that a bf16 output can
-# do. No CHECK line tests this ratio; it shows how much the kernel's roundings
-# add.
+# paged_attention.make_batch, in test/runners/, makes each batch.
+# paged_attention.check compares each output with a torch attention in f32,
+# within the bound of the kernel's two roundings to bf16. It also prints the
+# RMS error ratio, which no CHECK line tests. The output and the segment
+# outputs start as NaN, so an element that no program stores fails.
 #
 # REQUIRES: apple-triton-plugin, mps, vllm
 # RUN: %triton_python %s %apple_triton_plugin | FileCheck %s
@@ -43,22 +34,18 @@ import sys
 
 import torch
 
+import paged_attention
 import run_kernel
 import triton_to_ttgir
+from paged_attention import BLOCK_SIZE, HEAD_SIZE, KV_HEADS, Q_HEADS
 
 # vLLM's kernels load only with a Triton backend named "cpu", as the usage
 # text of triton_to_ttgir.py says, so this comes before vLLM's import.
 triton_to_ttgir.keep_vllm_triton_on()
 from vllm.v1.attention.ops import triton_unified_attention  # noqa: E402
 
-Q_HEADS, KV_HEADS, HEAD_SIZE, BLOCK_SIZE = 16, 8, 128, 16
 BLOCK_Q = 8  # tokens in each program's 16 query rows
 SEGMENTS = 16  # segments of each sequence in the 3-D mode
-NUM_BLOCKS = 64  # KV blocks in the cache, shared by the sequences of a batch
-# The kernel reads the block table entry of each slot of a tile without a
-# mask, so each sequence's row covers whole tiles. Its width is a multiple of
-# 16, as its stride is declared.
-TABLE_WIDTH = 48
 
 SIGNATURE = {
     "output_ptr": "*bf16", "query_ptr": "*bf16", "key_cache_ptr": "*bf16",
@@ -112,64 +99,21 @@ reduce_segments = run_kernel.Kernel(
     divisible=("output_stride_0", "output_stride_1", "block_table_stride"), num_warps=4)
 
 
-def reference(query, key_cache, value_cache, table, starts, seq_lens, scale):
-    """Returns the f32 attention of each query token, and the sum of
-    w_j * |V_j| over the keys it attends to."""
-    output = torch.empty(query.shape)
-    weighted = torch.empty(query.shape)
-    for i, seq_len in enumerate(seq_lens):
-        first, end = starts[i], starts[i + 1]
-        cached = seq_len - (end - first)
-        positions = torch.arange(seq_len)
-        blocks = table[i, positions // BLOCK_SIZE].long()
-        keys = key_cache[blocks, positions % BLOCK_SIZE].float()
-        values = value_cache[blocks, positions % BLOCK_SIZE].float()
-        keys = keys.repeat_interleave(Q_HEADS // KV_HEADS, dim=1)
-        values = values.repeat_interleave(Q_HEADS // KV_HEADS, dim=1)
-        scores = torch.einsum("thd,shd->hts", query[first:end].float(), keys) * scale
-        visible = positions[None, :] <= cached + torch.arange(end - first)[:, None]
-        weights = torch.softmax(scores.masked_fill(~visible, float("-inf")), dim=-1)
-        output[first:end] = torch.einsum("hts,shd->thd", weights, values)
-        weighted[first:end] = torch.einsum("hts,shd->thd", weights, values.abs())
-    return output, weighted
-
-
 def check_batch(label, query_lens, seq_lens, is_3d=False):
-    """Runs one batch, whose sequence i has query_lens[i] new tokens after
-    seq_lens[i] - query_lens[i] cached ones, in the 3-D mode if is_3d and in
-    the 2-D mode if not. Checks it and prints its RMS ratio."""
-    torch.manual_seed(0)
-    starts = [0]
-    for query_len in query_lens:
-        starts.append(starts[-1] + query_len)
-    tokens, seqs = starts[-1], len(seq_lens)
-    # Each sequence takes the next of the KV blocks in a random order.
-    order = torch.randperm(NUM_BLOCKS, dtype=torch.int32)
-    table = torch.zeros(seqs, TABLE_WIDTH, dtype=torch.int32)
-    used = 0
-    for i, seq_len in enumerate(seq_lens):
-        count = -(-seq_len // BLOCK_SIZE)
-        table[i, :count] = order[used:used + count]
-        used += count
-    query = torch.randn(tokens, Q_HEADS, HEAD_SIZE, dtype=torch.bfloat16)
-    key_cache = torch.randn(NUM_BLOCKS, BLOCK_SIZE, KV_HEADS, HEAD_SIZE, dtype=torch.bfloat16)
-    value_cache = torch.randn_like(key_cache)
-    scale = HEAD_SIZE ** -0.5
-    expected, weighted = reference(query, key_cache, value_cache, table, starts, seq_lens,
-                                   scale)
-
-    # The same inputs, on the GPU.
-    query, key_cache, value_cache, table = (
-        t.to("mps") for t in (query, key_cache, value_cache, table))
-    starts = torch.tensor(starts, dtype=torch.int32, device="mps")
-    seq_lens = torch.tensor(seq_lens, dtype=torch.int32, device="mps")
+    """Runs one batch of paged_attention.make_batch(query_lens, seq_lens), in
+    the 3-D mode if is_3d and in the 2-D mode if not, and checks it."""
+    batch = paged_attention.make_batch(query_lens, seq_lens)
+    tokens, seqs = batch.query.shape[0], len(seq_lens)
+    query, key_cache, value_cache, table, starts, seq_lens = (
+        t.to("mps") for t in (batch.query, batch.key_cache, batch.value_cache, batch.table,
+                              batch.starts, batch.seq_lens))
     output = torch.full_like(query, float("nan"))
     one = torch.ones(1, device="mps")  # the unused FP8 scales
     arguments = dict(
         output_ptr=output, query_ptr=query, key_cache_ptr=key_cache,
         value_cache_ptr=value_cache, block_tables_ptr=table, seq_lens_ptr=seq_lens,
-        scale=scale, q_scale=one, k_scale=one, v_scale=one, out_scale=1.0, softcap=0.0,
-        block_table_stride=table.stride(0), query_stride_0=query.stride(0),
+        scale=paged_attention.SCALE, q_scale=one, k_scale=one, v_scale=one, out_scale=1.0,
+        softcap=0.0, block_table_stride=table.stride(0), query_stride_0=query.stride(0),
         query_stride_1=query.stride(1), output_stride_0=output.stride(0),
         output_stride_1=output.stride(1), qq_bias_stride_0=0,
         rswa_prefix_lens_ptr=seq_lens, stride_k_cache_0=key_cache.stride(0),
@@ -193,15 +137,7 @@ def check_batch(label, query_lens, seq_lens, is_3d=False):
                         seq_lens_ptr=seq_lens, num_seqs=seqs, out_scale_inv=1.0,
                         output_stride_0=output.stride(0), output_stride_1=output.stride(1),
                         block_table_stride=table.stride(0), query_start_len_ptr=starts)
-
-    # check compares each error, divided by its bound, with 0 within 1.
-    error = (output.cpu().float() - expected).abs()
-    bound = 1.1 * 2**-8 * (weighted + expected.abs())
-    ok = run_kernel.check(label, error / bound, torch.zeros_like(bound), atol=1.0)
-    best = expected.bfloat16().float() - expected
-    ratio = error.pow(2).mean().sqrt() / best.pow(2).mean().sqrt()
-    print(f"{label}: RMS error {ratio:.2f} times that of the exact answer in bf16")
-    return ok
+    return paged_attention.check(label, output, batch)
 
 
 passed = True

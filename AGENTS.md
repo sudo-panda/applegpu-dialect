@@ -73,7 +73,7 @@ Each term has one meaning in this file.
 | How the emitter prints each kind of operation | The header and the comments of `lib/Target/MSL/TranslateToMSL.cpp` |
 | How `convert-triton-to-applegpu` lowers each Triton operation | The comment on each conversion pattern in `triton-plugin/ConvertTritonToAppleGPU.cpp` |
 | How the Triton backend compiles and launches kernels | The usage texts of `triton-plugin/triton_applegpu/compiler.py` and `driver.py` |
-| How to use a test helper | Its usage text: `test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py`, `test/runners/run_kernel.py` |
+| How to use a test helper | The docstring of each function, or the usage text of a command-line tool: `test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py`, `test/runners/run_kernel.py`, `test/runners/paged_attention.py` |
 | What a test checks | The header of the test file. `test/Target/MSL/` shows what the emitter prints. `test/TritonPlugin/convert_*.mlir` shows what `convert-triton-to-applegpu` converts. |
 
 ## Rules
@@ -287,9 +287,9 @@ Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%trito
   4. FileCheck or `diff` checks the output.
 - Some tests in `test/Integration/Triton/` use `test/runners/run_kernel.py` instead. It runs the kernel on MPS tensors and compares the results with torch.
   - These tests need the lit feature `mps`.
-- `test/Integration/Triton/vector_add_launch.py` launches a kernel through Triton itself, with the Triton backend.
-  - It needs the lit feature `triton-applegpu`.
-  - It gives the backend the plugin in the environment variable `APPLEGPU_TRITON_PLUGIN`.
+- Tests whose names end in `_launch.py` launch kernels through Triton itself, with the Triton backend.
+  - They need the lit feature `triton-applegpu`.
+  - They give the backend the plugin in the environment variable `APPLEGPU_TRITON_PLUGIN`.
 - lit puts `test/runners/` and `triton-plugin/` on `PYTHONPATH` for the Triton tests. So they import the `triton_applegpu` of their own checkout, not the installed one.
 - `test/Integration/` needs the full Xcode, the Metal toolchain and a GPU. It runs only when lit has the feature `gpu`. Without it, lit reports these tests as unsupported, not as failed.
 - `lit -D applegpu_gpu=0` turns off `gpu`. `test/gpu_support.mlir` checks this.
@@ -344,7 +344,8 @@ test/
   Triton/                  needs Triton, no GPU (plugin loading, TTGIR capture)
   TritonPlugin/            tests of triton-plugin/, in Triton's tools
   Integration/             runs on the GPU (Triton/ for Triton kernels, .py tests)
-  runners/                 run_grid.mm, triton_to_ttgir.py and run_kernel.py (helpers, not tests)
+  runners/                 run_grid.mm, triton_to_ttgir.py, run_kernel.py and paged_attention.py
+                           (helpers, not tests)
 benchmarks/                vLLM serves Qwen3-0.6B on vllm-metal: run_all.sh, run_arm.sh,
                            ablate_attention.py, summarize.py (usage in each header)
   runs/                    the raw outputs of each run, <date>-<chip> (git ignores it)
@@ -396,6 +397,9 @@ Also:
 - Write one idea in each sentence.
 - Use "it", "which" and "each" only when the noun that they refer to is clear.
 - Keep comments to a few lines.
+- Put each comment at the code that it describes: a function, a class, a constant or a conversion pattern.
+- Start a file with one or two sentences that say what the file is for. Do not describe its functions there, and do not give an example. A command-line tool also has a usage text: its command line and its options.
+- Write only what a reader needs to use or change the code. Leave out what the code already shows.
 - Do not name a chip, such as M4, in a comment. State what you expect on every Apple GPU, with the reason in one clause.
   - Example: "Every Apple GPU is expected to round to nearest, since Apple's compiler fixes the rounding in AIR."
   - Put the evidence in `docs/plan.md`: measurements on one chip, and sources such as Mesa.
