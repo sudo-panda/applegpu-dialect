@@ -897,6 +897,85 @@ private:
     return success();
   }
 
+  // Prints an applegpu.atomic_rmw as MSL's atomic function for its kind, on
+  // the pointer cast to the atomic type of its pointee, with
+  // memory_order_relaxed, the only order those functions take:
+  // `uint v2 = atomic_fetch_add_explicit((device atomic_uint*)v0, v1,
+  // memory_order_relaxed);`. An unused result gets no variable.
+  // - i32 in device or threadgroup memory: atomic_uint, or atomic_int for
+  //   max and min, whose value and result pass through as_type<int> and
+  //   as_type<uint>. exch is atomic_exchange_explicit, the other kinds
+  //   atomic_fetch_<kind>_explicit, with umax and umin as max and min.
+  // - f32: add and exch on atomic_float, in device memory only. MSL has a
+  //   threadgroup atomic_float only from Metal 4.1, which
+  //   torch.mps.compile_shader does not compile.
+  // - i64: umax and umin as atomic_max_explicit and atomic_min_explicit on
+  //   atomic_ulong, in device memory. They return nothing, so the result
+  //   must be unused. MSL has no other 64-bit atomics.
+  LogicalResult emitAtomicRMW(applegpu::AtomicRMWOp op) {
+    using Kind = applegpu::AtomicRMWKind;
+    applegpu::PtrType ptrType = op.getPtr().getType();
+    Type pointee = ptrType.getPointee();
+    Kind kind = op.getKind();
+    bool isDevice = ptrType.getAddressSpace() == applegpu::AddressSpace::Device;
+    bool isSigned = kind == Kind::Max || kind == Kind::Min;
+    bool isUnsignedMinMax = kind == Kind::UMax || kind == Kind::UMin;
+    StringRef atomicType;
+    if (pointee.isInteger(32))
+      atomicType = isSigned ? "atomic_int" : "atomic_uint";
+    else if (pointee.isF32() && isDevice)
+      atomicType = "atomic_float";
+    else if (pointee.isInteger(64) && isDevice && isUnsignedMinMax)
+      atomicType = "atomic_ulong";
+    else
+      return op.emitError()
+             << "MSL has no atomic '" << applegpu::stringifyAtomicRMWKind(kind)
+             << "' through " << ptrType;
+    bool returnsValue = !pointee.isInteger(64);
+    if (!returnsValue && !op.getResult().use_empty())
+      return op.emitError("MSL's 64-bit atomics return nothing, but the "
+                          "result is used");
+
+    std::string key;
+    if (kind == Kind::Exch)
+      key = "exchange";
+    else if (isSigned || isUnsignedMinMax)
+      key = kind == Kind::Max || kind == Kind::UMax ? "max" : "min";
+    else
+      key = applegpu::stringifyAtomicRMWKind(kind).str();
+    std::string function =
+        kind == Kind::Exch
+            ? "atomic_exchange_explicit"
+            : (returnsValue ? "atomic_fetch_" : "atomic_") + key + "_explicit";
+    std::string value = names[op.getValue()];
+    if (isSigned)
+      value = "as_type<int>(" + value + ")";
+    std::string call =
+        function + "((" +
+        applegpu::stringifyAddressSpace(ptrType.getAddressSpace()).str() + " " +
+        atomicType.str() + "*)" + names[op.getPtr()] + ", " + value +
+        ", memory_order_relaxed)";
+    if (op.getResult().use_empty()) {
+      os << call << ";\n";
+      return success();
+    }
+    if (failed(emitDeclaration(op)))
+      return failure();
+    os << (isSigned ? "as_type<uint>(" + call + ")" : call) << ";\n";
+    return success();
+  }
+
+  // Prints an applegpu.fence as MSL's sequentially consistent fence on
+  // device memory, for the threads of its scope:
+  // `atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst,
+  // thread_scope_device);`.
+  LogicalResult emitFence(applegpu::FenceOp op) {
+    os << "atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, "
+          "thread_scope_"
+       << applegpu::stringifyThreadScope(op.getScope()) << ");\n";
+    return success();
+  }
+
   // Whether MSL's SIMD-group shuffles and reductions take `t`, as a value or
   // as a vector's element: float, half and integers of at most 32 bits, but
   // no bool, bfloat or long.
@@ -1317,6 +1396,8 @@ private:
              << names[op.getValue()] << ";\n";
           return success();
         })
+        .Case([&](applegpu::AtomicRMWOp op) { return emitAtomicRMW(op); })
+        .Case([&](applegpu::FenceOp op) { return emitFence(op); })
         .Case([&](applegpu::ThreadgroupAllocOp op) -> LogicalResult {
           // An MSL array in threadgroup memory, aligned to 32 bytes as the op
           // promises, then a pointer to its first element as the result.

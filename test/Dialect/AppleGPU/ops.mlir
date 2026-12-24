@@ -111,6 +111,16 @@ module attributes {gpu.container_module} {
       gpu.return
     }
 
+    // A fence for each thread scope.
+    // CHECK-LABEL: gpu.func @fences
+    // CHECK: applegpu.fence threadgroup
+    // CHECK-NEXT: applegpu.fence device
+    gpu.func @fences() kernel {
+      applegpu.fence threadgroup
+      applegpu.fence device
+      gpu.return
+    }
+
     // CHECK-LABEL: gpu.func @threadgroup_memory
     // CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 256 : !applegpu.ptr<f32, threadgroup>
     // CHECK: applegpu.store %{{.*}}, %[[BUF]] : f32, !applegpu.ptr<f32, threadgroup>

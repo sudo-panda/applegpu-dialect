@@ -151,6 +151,15 @@ M5's matrix units are reached through Metal 4 tensor operations, whose fragment 
 **Why split float atomics in the lowering?**
 Triton has no target information for Apple GPUs, so `coalesce` widens float atomic adds to several elements per thread. Metal atomics work on one element, so the lowering turns them back into scalar atomics.
 
+**Why do atomics with acquire or release order get barriers and sequentially consistent fences?**
+MSL's atomic functions take only the relaxed order, so the order comes from `atomic_thread_fence`. `torch.mps.compile_shader` compiles Metal 4.0, which has only the sequentially consistent fence. That fence is both an acquire and a release fence, so it is stronger than each order Triton asks for, never weaker. Triton's order covers the whole program, not one thread. So a barrier joins the program's threads before a release and after an acquire, as in Triton's NVIDIA and AMD backends. MSL's barrier orders memory only within the threadgroup. The specification does not say if a fence in one thread orders what the barrier passed to it from the others. So a fence goes on each side of the barrier:
+
+- The fence between the atomics and the barrier orders the atomics of the thread that does them with what the barrier passes between threads.
+- The other fence orders each thread's own accesses.
+
+**Why does only one thread update an element that several threads hold?**
+Triton's layouts can give one element to several threads, and every thread holds a scalar. If each of them did the atomic, the update would happen several times. As in Triton's NVIDIA backend, the threads whose lane and warp bits only repeat an element skip it.
+
 **Why is software pipelining deferred?**
 Triton's pipelining relies on asynchronous copies, which Metal does not have. Apple GPUs hide memory latency by running many SIMD-groups at once. An Apple version, prefetching the next loop iteration into registers, is added only if measurements show a loss.
 

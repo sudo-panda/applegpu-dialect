@@ -47,6 +47,18 @@ def AppleGPU_AtomicRMWKind : I32EnumAttr<"AtomicRMWKind",
 }
 
 //===----------------------------------------------------------------------===//
+// Thread scopes
+//===----------------------------------------------------------------------===//
+
+def AppleGPU_ThreadScope : I32EnumAttr<"ThreadScope",
+    "The threads for which a fence orders memory accesses", [
+      I32EnumAttrCase<"Threadgroup", 0, "threadgroup">,
+      I32EnumAttrCase<"Device", 1, "device">
+    ]> {
+  let cppNamespace = "::mlir::applegpu";
+}
+
+//===----------------------------------------------------------------------===//
 // Pointer type
 //===----------------------------------------------------------------------===//
 
