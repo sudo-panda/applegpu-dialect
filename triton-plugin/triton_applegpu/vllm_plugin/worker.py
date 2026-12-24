@@ -13,18 +13,21 @@ from vllm.v1.worker.gpu import block_table
 from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
-from triton_applegpu.driver import gpu_address, max_buffer_length
+from triton_applegpu.driver import gpu_address, max_buffer_length, pointer_table
 
 
 def make_ptr_tensor(self, tensors):
     """Gives vLLM's table of the GPU addresses of `tensors`, in place of
-    their data_ptr() values, which are not GPU addresses on MPS. Rejects an
-    address that is not a multiple of 16 bytes, since vLLM's kernels read
-    each table entry as a pointer aligned to 16 bytes."""
-    addresses = [gpu_address(t) for t in tensors]
-    if any(address % 16 for address in addresses):
+    their data_ptr() values, which are not GPU addresses on MPS. The table
+    comes from the driver's pointer_table, so each launch that takes it makes
+    `tensors` resident first.
+
+    Rejects an address that is not a multiple of 16 bytes, since vLLM's
+    kernels read each table entry as a pointer aligned to 16 bytes."""
+    tensors = list(tensors)
+    if any(gpu_address(t) % 16 for t in tensors):
         raise ValueError("a tensor in a vLLM pointer table is not aligned to 16 bytes")
-    return torch.tensor(addresses, dtype=torch.uint64, device=self.device)
+    return pointer_table(tensors, self.device)
 
 
 def install():
@@ -35,7 +38,8 @@ def install():
     - torch.cuda.get_device_capability returns (8, 0), since vLLM's KV-cache
       write picks its tile size from it: tiles of at most 512 elements.
     - BlockTables._make_ptr_tensor becomes make_ptr_tensor above, so vLLM's
-      pointer tables hold GPU addresses.
+      pointer tables hold GPU addresses, and each launch that takes a table
+      makes its tensors resident.
     """
     torch.cuda.Stream = torch.Stream
     torch.cuda.Event = partial(torch.Event, device="mps")

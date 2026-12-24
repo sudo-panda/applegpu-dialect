@@ -1,11 +1,13 @@
 # Checks that a read of an MPS tensor sees each earlier write to it, when the
-# write, the read or both go through a pointer table, so that Metal sees no
-# binding that links them. A stale read would mean that the read ran early.
+# write, the read or both go through a table from pointer_table. A kernel
+# that goes through the table does not take the tensor as an argument. Only
+# the dispatch just before it, which makes the tensor resident, binds the
+# tensor. A stale read would mean that the read ran early.
 #
 # In round r, a slow kernel writes r into x[:M] after a loop of 20000 steps,
 # and the read comes at once. So a read that runs before the write ends
 # gives r - 1. x is 64 MB, so PyTorch puts it in a heap apart from the table
-# and y, the only other tensors that the kernels bind.
+# and y, the only other tensors that the kernels take as arguments.
 #
 # REQUIRES: apple-triton-plugin, triton-applegpu, mps
 # RUN: rm -rf %t
@@ -19,7 +21,7 @@ import torch
 import triton
 import triton.language as tl
 
-from triton_applegpu.driver import gpu_address, objc_send
+from triton_applegpu.driver import objc_send, pointer_table
 
 
 @triton.jit
@@ -67,7 +69,7 @@ send = objc_send()
 heap = lambda t: send(t.untyped_storage().data_ptr(), b"heap")
 x = torch.zeros(1 << 24, dtype=torch.int32, device="mps")
 y = torch.zeros(M, dtype=torch.int32, device="mps")
-table = torch.tensor([gpu_address(x)], dtype=torch.uint64, device="mps")
+table = pointer_table([x], "mps")
 if heap(x) in (heap(table), heap(y)):
     sys.exit("x shares a heap with the table or y")
 blit_src = torch.ones(16, dtype=torch.int32, device="mps")

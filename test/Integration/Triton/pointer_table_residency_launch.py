@@ -1,7 +1,9 @@
-# Checks when a kernel's write through a pointer table reaches an MPS tensor
-# in a new Metal heap, and when Metal's shader validation reports it. A kernel
-# writes 41, 42, ... into the middle of a 64 MB tensor through the table, and
-# torch then reads the tensor.
+# Checks that a kernel's write through a pointer table reaches an MPS tensor
+# in a new Metal heap only when the table comes from pointer_table, and that
+# Metal's shader validation then reports nothing. A kernel writes 41, 42, ...
+# into the middle of a 64 MB tensor through the table, and torch then reads
+# the tensor. The kernel runs in a later command buffer than the one that
+# builds the table, as when vLLM builds its tables once.
 #
 # Each case runs in its own process, so its 64 MB tensor is the first large
 # one, and PyTorch gives it a new heap. The script checks that the heap is
@@ -14,14 +16,18 @@
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s later | FileCheck --check-prefix=LATER %s
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
-# RUN:     %triton_python %s same_encoder | FileCheck --check-prefix=SAME %s
+# RUN:     MTL_SHADER_VALIDATION=1 MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1 \
+# RUN:     %triton_python %s validate_raw 2>&1 | FileCheck --check-prefix=VRAW %s
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     MTL_SHADER_VALIDATION=1 MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1 \
-# RUN:     %triton_python %s validate_later 2>&1 | FileCheck --check-prefix=VLATER %s
+# RUN:     %triton_python %s validate_later 2>&1 \
+# RUN:   | FileCheck --check-prefix=VLATER --implicit-check-not=Invalid \
+# RUN:         --implicit-check-not=resident:No %s
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     MTL_SHADER_VALIDATION=1 MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1 \
-# RUN:     %triton_python %s validate_same_encoder 2>&1 \
-# RUN:   | FileCheck --check-prefix=VSAME --implicit-check-not="Invalid store" %s
+# RUN:     %triton_python %s validate_many 2>&1 \
+# RUN:   | FileCheck --check-prefix=VMANY --implicit-check-not=Invalid \
+# RUN:         --implicit-check-not=resident:No %s
 
 import sys
 
@@ -29,12 +35,12 @@ import torch
 import triton
 import triton.language as tl
 
-from triton_applegpu.driver import gpu_address, objc_send
+from triton_applegpu.driver import gpu_address, objc_send, pointer_table
 
 
 @triton.jit
-def write_through(table_ptr, value, BLOCK: tl.constexpr):
-    ptr = tl.multiple_of(tl.cast(tl.load(table_ptr), tl.pointer_type(tl.int32)), 16)
+def write_through(table_ptr, entry, value, BLOCK: tl.constexpr):
+    ptr = tl.multiple_of(tl.cast(tl.load(table_ptr + entry), tl.pointer_type(tl.int32)), 16)
     offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     tl.store(ptr + offs, value + offs)
 
@@ -42,46 +48,48 @@ def write_through(table_ptr, value, BLOCK: tl.constexpr):
 M, BLOCK = 1 << 16, 256
 send = objc_send()
 case = sys.argv[1]
-table = torch.zeros(1, dtype=torch.uint64, device="mps")
 fresh = torch.empty(1 << 24, dtype=torch.int32, device="mps")
-buffer = fresh.untyped_storage().data_ptr()
-if send(buffer, b"heap") == send(table.untyped_storage().data_ptr(), b"heap"):
-    sys.exit("the 64 MB tensor shares the heap of the table")
 middle = fresh[fresh.numel() // 2:]
 
-# The table holds the address that gpu_address gives, but no GPU work has
-# used the heap, so the write never reaches the tensor.
-if case == "raw":
-    table.fill_(send(buffer, b"gpuAddress") + middle.storage_offset() * 4)
-# gpu_address copies one element of the tensor first.
+# In the "raw" cases, the table holds the tensor's address, but pointer_table
+# did not build it. So no dispatch makes the tensor resident, and the write
+# never reaches it.
+if case.endswith("raw"):
+    table = torch.tensor([gpu_address(middle)], dtype=torch.uint64, device="mps")
+# In the "later" cases, the table comes from pointer_table. So the launch
+# first makes the tensor resident in the kernel's compute encoder.
+elif case.endswith("later"):
+    table = pointer_table([middle], "mps")
+# In the "many" case, the table from pointer_table has 30 other tensors
+# before the 64 MB one. One dispatch makes at most 30 tensors resident, so
+# the 64 MB tensor is in a second dispatch.
 else:
-    table.fill_(gpu_address(middle))
-# In the "later" cases, the write comes in a later command buffer, as when
-# vLLM builds its tables once. In the "same_encoder" cases, torch's copy and
-# the kernel share one compute encoder.
-if not case.endswith("same_encoder"):
-    torch.mps.synchronize()
-write_through[(M // BLOCK, )](table, 41, BLOCK=BLOCK)
+    small = torch.zeros(4, dtype=torch.int32, device="mps")
+    table = pointer_table([small] * 30 + [middle], "mps")
+heap = lambda t: send(t.untyped_storage().data_ptr(), b"heap")
+if heap(fresh) == heap(table):
+    sys.exit("the 64 MB tensor shares the heap of the table")
+torch.mps.synchronize()
+write_through[(M // BLOCK, )](table, table.numel() - 1, 41, BLOCK=BLOCK)
 torch.mps.synchronize()
 
-# In a later command buffer, the shader validation reports the write, since
-# the kernel's encoder did not make the buffer resident. The validation also
-# stops the write, so this case reads nothing.
-if case == "validate_later":
+# The shader validation reports the write, since no dispatch made the buffer
+# resident. The validation also stops the write, so this case reads nothing.
+if case == "validate_raw":
     sys.exit(0)
-# VLATER: Invalid store in 'device' or 'constant' address space
-# VLATER-SAME: executing compute function: "write_through"
-# VLATER: resident:No
+# VRAW: Invalid store in 'device' or 'constant' address space
+# VRAW-SAME: executing compute function: "write_through"
+# VRAW: resident:No
 
-# In the copy's compute encoder, the buffer is resident, so the validation
+# The dispatch before the kernel made the buffer resident, so the validation
 # reports nothing.
-if case == "validate_same_encoder":
-    print("validate_same_encoder: no report")
+if case == "validate_later":
+    print("validate_later: no report")
     sys.exit(0)
-# VSAME: validate_same_encoder: no report
+# VLATER: validate_later: no report
 
 landed = torch.equal(middle[:M].cpu(), 41 + torch.arange(M, dtype=torch.int32))
 print(f"{case}: the write {'lands' if landed else 'is lost'}")
 # RAW: raw: the write is lost
 # LATER: later: the write lands
-# SAME: same_encoder: the write lands
+# VMANY: validate_many: the write lands
