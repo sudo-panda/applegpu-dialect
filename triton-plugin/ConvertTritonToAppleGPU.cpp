@@ -38,12 +38,19 @@ class AppleGPUTypeConverter : public TypeConverter {
 public:
   AppleGPUTypeConverter() {
     addConversion([](Type type) { return type; });
-    // Triton's global memory is MSL's device memory. Other pointers (to
-    // tensor descriptors, or Triton's constant space) have no conversion.
+    // Converts a pointer in Triton's global memory to a pointer in MSL's
+    // device memory. A pointer to i1 becomes a pointer to i8, because Triton
+    // and torch store each boolean in one byte. Pointers in Triton's constant
+    // space, and pointers to what MSL cannot load (f64, tensor descriptors),
+    // have no conversion.
     addConversion([](triton::PointerType ptr) -> Type {
-      if (ptr.getAddressSpace() != triton::PtrAddrSpace::Global)
+      Type pointee = ptr.getPointeeType();
+      if (pointee.isInteger(1))
+        pointee = IntegerType::get(ptr.getContext(), 8);
+      if (ptr.getAddressSpace() != triton::PtrAddrSpace::Global ||
+          !applegpu::PtrType::isValidPointee(pointee))
         return {};
-      return applegpu::PtrType::get(ptr.getContext(), ptr.getPointeeType(),
+      return applegpu::PtrType::get(ptr.getContext(), pointee,
                                     applegpu::AddressSpace::Device);
     });
     // A tensor with a layout becomes the elements this thread holds: one
@@ -576,6 +583,34 @@ struct AddPtrOpConversion : OpConversionPattern<triton::AddPtrOp> {
   }
 };
 
+// Replaces a tt.bitcast of a pointer, or of each element of a pointer tensor,
+// with an applegpu.ptr_cast. A pointer to i1 and a pointer to i8 convert to
+// the same type, so the bitcast between them, which Triton puts before each
+// load or store of a bool tensor, disappears. Bitcasts of numbers have no
+// conversion, since no tested kernel uses them.
+struct BitcastOpConversion : OpConversionPattern<triton::BitcastOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::BitcastOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Type element = getElementTypeOrSelf(op.getType());
+    if (!isa<triton::PointerType>(element))
+      return rewriter.notifyMatchFailure(op, "not a pointer bitcast");
+    Type type = getTypeConverter()->convertType(element);
+    if (!type)
+      return rewriter.notifyMatchFailure(op, "unsupported pointer");
+    SmallVector<Value> results;
+    for (Value ptr : adaptor.getSrc())
+      results.push_back(
+          ptr.getType() == type
+              ? ptr
+              : applegpu::PtrCastOp::create(rewriter, op.getLoc(), type, ptr));
+    rewriter.replaceOpWithMultiple(op, {results});
+    return success();
+  }
+};
+
 // How many adjacent elements one access through `ptr` moves, as Triton's
 // NVIDIA backend decides it: the elements a thread holds that are adjacent
 // and aligned in memory (AxisInfo's contiguity), as far as `mask` is the same
@@ -615,13 +650,16 @@ void emitStore(OpBuilder &b, Location loc, Value ptr, ValueRange values) {
   applegpu::StoreOp::create(b, loc, value, ptr);
 }
 
-// The elements a thread holds are loaded in groups of the op's vector width,
-// each through the pointer of its first element. MSL has no masked access,
-// so a masked group is loaded in an scf.if on its first element's mask, the
-// same for the whole group; a masked-off element is `other`, or zero without
-// it, as in Triton's NVIDIA and AMD backends. A cache policy is a hint MSL
-// has no counterpart for, so it is dropped; volatile loads have no
-// conversion.
+// Loads the elements a thread holds in groups of the op's vector width, each
+// through the pointer of its first element. MSL has no masked access, so a
+// masked group is loaded in an scf.if on its first element's mask, the same
+// for the whole group; a masked-off element is `other`, or zero without it,
+// as in Triton's NVIDIA and AMD backends. A cache policy is a hint MSL has no
+// counterpart for, so it is dropped.
+//
+// Volatile loads have no conversion. Loads of i1 have none either, since a
+// pointer to i1 becomes a pointer to bytes, and Triton's frontend loads a
+// bool tensor as i8.
 struct LoadOpConversion : OpConversionPattern<triton::LoadOp> {
   LoadOpConversion(const TypeConverter &converter, MLIRContext *ctx,
                    const DenseMap<Operation *, unsigned> &widths)
@@ -632,6 +670,8 @@ struct LoadOpConversion : OpConversionPattern<triton::LoadOp> {
                   ConversionPatternRewriter &rewriter) const override {
     if (op.getIsVolatile())
       return rewriter.notifyMatchFailure(op, "volatile load");
+    if (getElementTypeOrSelf(op.getType()).isInteger(1))
+      return rewriter.notifyMatchFailure(op, "load of i1");
     Location loc = op.getLoc();
     ValueRange ptrs = adaptor.getPtr(), masks = adaptor.getMask(),
                others = adaptor.getOther();
@@ -676,9 +716,10 @@ struct LoadOpConversion : OpConversionPattern<triton::LoadOp> {
   const DenseMap<Operation *, unsigned> &widths;
 };
 
-// The elements are stored in groups of the op's vector width, as loads are,
-// in an scf.if on the group's mask when there is one. A cache policy is
-// dropped, as for loads.
+// Stores the elements in groups of the op's vector width, as loads are, in
+// an scf.if on the group's mask when there is one. A cache policy is
+// dropped, as for loads. Stores of i1 have no conversion, as loads of i1:
+// Triton's frontend extends a bool tensor to i8 before it stores it.
 struct StoreOpConversion : OpConversionPattern<triton::StoreOp> {
   StoreOpConversion(const TypeConverter &converter, MLIRContext *ctx,
                     const DenseMap<Operation *, unsigned> &widths)
@@ -687,6 +728,8 @@ struct StoreOpConversion : OpConversionPattern<triton::StoreOp> {
   LogicalResult
   matchAndRewrite(triton::StoreOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    if (getElementTypeOrSelf(op.getValue().getType()).isInteger(1))
+      return rewriter.notifyMatchFailure(op, "store of i1");
     Location loc = op.getLoc();
     ValueRange ptrs = adaptor.getPtr(), values = adaptor.getValue(),
                masks = adaptor.getMask();
@@ -1657,8 +1700,8 @@ struct ConvertTritonToAppleGPUPass
     patterns.add<FuncOpConversion>(converter, ctx, gpuModule, threadsPerProgram,
                                    threadgroupSizes);
     patterns.add<ReturnOpConversion, GetProgramIdOpConversion>(converter, ctx);
-    patterns.add<SplatOpConversion, ConstantOpConversion, AddPtrOpConversion>(
-        converter, ctx);
+    patterns.add<SplatOpConversion, ConstantOpConversion, AddPtrOpConversion,
+                 BitcastOpConversion>(converter, ctx);
     patterns.add<ExpandDimsOpConversion, BroadcastOpConversion,
                  ReshapeOpConversion>(converter, ctx);
     patterns.add<LoadOpConversion, StoreOpConversion>(converter, ctx, widths);

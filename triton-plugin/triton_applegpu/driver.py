@@ -9,7 +9,7 @@ A launch binds each argument as the kernel's entry in the metadata JSON
 gives it (bind):
 - The argument in slot i binds to [[buffer(i)]].
 - A buffer takes an MPS tensor of the JSON type, bound at the tensor's
-  storage offset.
+  storage offset. An i8 buffer also takes a bool tensor.
 - A scalar takes a Python number: an int for i32 and i64, a float for f32,
   f16 and bf16.
 Each program of the grid is one threadgroup of the JSON's
@@ -27,11 +27,14 @@ from triton.backends.driver import DriverBase
 
 from .compiler import THREADS_PER_WARP
 
-# Gives the torch dtype name of a buffer of each JSON type. torch is imported
-# only when a kernel launches, because Triton imports this module whenever it
-# looks for backends.
-TENSOR_TYPES = {"f32": "float32", "f16": "float16", "bf16": "bfloat16", "i64": "int64",
-                "i32": "int32", "i16": "int16", "i8": "int8"}
+# Gives the torch dtype names that a buffer of each JSON type accepts. An i8
+# buffer also takes a bool tensor, because the kernel's pointer to i1 became a
+# pointer to i8 (one byte for each boolean). torch is imported only when a
+# kernel launches, because Triton imports this module whenever it looks for
+# backends.
+TENSOR_TYPES = {"f32": ("float32",), "f16": ("float16",), "bf16": ("bfloat16",),
+                "i64": ("int64",), "i32": ("int32",), "i16": ("int16",),
+                "i8": ("int8", "bool")}
 # Gives the arg_casts entry that torch needs for each scalar type. torch passes
 # an int as 8 bytes and a float as 4 bytes, so i64 and f32 need none.
 SCALAR_CASTS = {"i64": None, "i32": "int32", "f32": None, "f16": "fp16", "bf16": "bf16"}
@@ -57,14 +60,15 @@ def bind(arguments, values):
     for argument, value in zip(arguments, values, strict=True):
         name, element = argument["name"], argument["type"]
         if argument["kind"] == "buffer":
-            dtype = TENSOR_TYPES.get(element)
-            if dtype is None:
+            dtypes = TENSOR_TYPES.get(element)
+            if dtypes is None:
                 raise TypeError(f"'{name}': the applegpu backend has no tensor type for "
                                 f"{element} buffers")
             if not isinstance(value, torch.Tensor) or value.device.type != "mps":
                 raise TypeError(f"'{name}' must be an MPS tensor")
-            if value.dtype != getattr(torch, dtype):
-                raise TypeError(f"'{name}' must be torch.{dtype}, got {value.dtype}")
+            if value.dtype not in [getattr(torch, dtype) for dtype in dtypes]:
+                accepted = " or ".join(f"torch.{dtype}" for dtype in dtypes)
+                raise TypeError(f"'{name}' must be {accepted}, got {value.dtype}")
             bound.append(value)
             continue
         if element not in SCALAR_CASTS:
