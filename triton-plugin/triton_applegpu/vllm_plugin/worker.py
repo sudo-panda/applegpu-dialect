@@ -9,7 +9,7 @@ import torch
 from vllm.config import set_current_vllm_config
 from vllm.distributed import ensure_model_parallel_initialized, init_distributed_environment
 from vllm.utils.torch_utils import set_random_seed
-from vllm.v1.worker.gpu import block_table, input_batch, model_runner
+from vllm.v1.worker.gpu import block_table
 from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
@@ -26,21 +26,6 @@ def token_requests(query_start_loc, num_reqs, num_tokens):
     ends = query_start_loc[1:num_reqs + 1].long()
     requests = torch.searchsorted(ends, tokens, right=True)
     return tokens, requests.clamp(max=max(num_reqs - 1, 0)), requests < num_reqs
-
-
-def prepare_pos_seq_lens(idx_mapping, query_start_loc, num_computed_tokens, pos, seq_lens):
-    """Writes each request's sequence length (computed tokens + new tokens)
-    and each new token's position, as _prepare_pos_seq_lens_kernel does.
-    seq_lens past the batch become 0, and positions of padding tokens stay."""
-    num_reqs = idx_mapping.shape[0]
-    computed = num_computed_tokens[idx_mapping.long()].long()
-    starts = query_start_loc[:num_reqs].long()
-    seq_lens[:num_reqs] = (computed + query_start_loc[1:num_reqs + 1].long() - starts).to(seq_lens.dtype)
-    seq_lens[num_reqs:] = 0
-    tokens, requests, real = token_requests(query_start_loc, num_reqs, pos.shape[0])
-    if num_reqs > 0:
-        positions = computed[requests] + tokens - starts[requests]
-        pos.copy_(torch.where(real, positions.to(pos.dtype), pos))
 
 
 def gather_block_tables(self, idx_mapping, num_reqs_padded, out=None, out_ptrs=None,
@@ -111,9 +96,9 @@ def install():
       names CUDA streams and events.
     - torch.cuda.get_device_capability returns (8, 0), since vLLM's KV-cache
       write picks its tile size from it: tiles of at most 512 elements.
-    - prepare_pos_seq_lens, BlockTables.gather_block_tables and
-      BlockTables.compute_slot_mappings run in torch (the functions above),
-      since the backend cannot compile their kernels.
+    - BlockTables.gather_block_tables and BlockTables.compute_slot_mappings
+      run in torch (the functions above), since their kernels read tables of
+      data_ptr() values, which are not GPU addresses on MPS.
     """
     torch.cuda.Stream = torch.Stream
     torch.cuda.Event = partial(torch.Event, device="mps")
@@ -121,8 +106,6 @@ def install():
     torch.cuda.set_stream = partial(torch.accelerator.set_stream)
     torch.cuda.stream = lambda stream: contextlib.nullcontext() if stream is None else stream
     torch.cuda.get_device_capability = lambda device=None: (8, 0)
-    input_batch.prepare_pos_seq_lens = prepare_pos_seq_lens
-    model_runner.prepare_pos_seq_lens = prepare_pos_seq_lens
     block_table.BlockTables.gather_block_tables = gather_block_tables
     block_table.BlockTables.compute_slot_mappings = compute_slot_mappings
 
