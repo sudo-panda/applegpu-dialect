@@ -125,10 +125,10 @@ class AppleGPULauncher:
 
 
 @functools.cache
-def max_threadgroup_memory():
-    """Returns maxThreadgroupMemoryLength of the system's default Metal
+def metal_device_limit(name):
+    """Returns the limit `name`, in bytes, of the system's default Metal
     device, the device that PyTorch's MPS backend uses. torch does not give
-    this limit, so it comes from Metal through the Objective-C runtime."""
+    these limits, so they come from Metal through the Objective-C runtime."""
     objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
     metal = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal")
     metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
@@ -137,7 +137,18 @@ def max_threadgroup_memory():
     send = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(
         ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value)
     device = metal.MTLCreateSystemDefaultDevice()
-    return send(device, objc.sel_registerName(b"maxThreadgroupMemoryLength"))
+    return send(device, objc.sel_registerName(name))
+
+
+def max_threadgroup_memory():
+    """Returns the threadgroup memory that one threadgroup can use."""
+    return metal_device_limit(b"maxThreadgroupMemoryLength")
+
+
+def max_buffer_length():
+    """Returns the size of the largest Metal buffer, so of the largest MPS
+    tensor."""
+    return metal_device_limit(b"maxBufferLength")
 
 
 class AppleGPUUtils:

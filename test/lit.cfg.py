@@ -151,3 +151,23 @@ if config.applegpu_enable_triton and triton_available(config.triton_python, conf
         config.available_features.add("mps")
     except Exception:
         pass
+
+    # Sets vllm-applegpu when the Triton Python has the entry point of the vLLM
+    # platform plugin.
+    result = subprocess.run(
+        [config.triton_python, "-c",
+         "from importlib.metadata import entry_points; "
+         "print(any(e.name == 'applegpu' for e in entry_points(group='vllm.platform_plugins')))"],
+        capture_output=True, text=True)
+    if result.stdout.strip() == "True":
+        config.available_features.add("vllm-applegpu")
+
+    # Sets qwen3-0.6b when Hugging Face's cache has the weights of
+    # Qwen/Qwen3-0.6B, so that no test downloads them.
+    result = subprocess.run(
+        [config.triton_python, "-c",
+         "from huggingface_hub import try_to_load_from_cache as f; "
+         "print(isinstance(f('Qwen/Qwen3-0.6B', 'model.safetensors'), str))"],
+        capture_output=True, text=True)
+    if result.stdout.strip() == "True":
+        config.available_features.add("qwen3-0.6b")
