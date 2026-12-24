@@ -184,7 +184,7 @@ Some of vLLM's own kernels read tensors through a table of their addresses, for 
 - The platform's worker needs no copy of vLLM's logic in torch code.
 - Later kernels that read pointer tables need nothing new.
 
-The risk is residency. Metal's rules say that a kernel must make each buffer that it reaches through an address resident, with `useResource:` or `useHeap:` on its encoder. `torch.mps.compile_shader` gives no access to the encoder. **Tested**: a kernel reads and writes tensors this way without it. **Not tested**: that this always works. Plan step 1.17 has the details.
+The risk is residency. Metal's rules say that a kernel must make each buffer that it reaches through an address resident, with `useResource:` or `useHeap:` on its encoder. `torch.mps.compile_shader` gives no access to the encoder. **Tested**: a write into a heap that no GPU work has used is lost. So `gpu_address` copies one element of the tensor on the GPU first. After that, kernels read and write the tensor correctly, but Metal's shader validation reports each access from a later encoder. Plan step 1.17 has the details.
 
 **Why ship one `applegpu-compile` binary instead of `applegpu-opt` and `applegpu-translate`?**
 Each tool links LLVM statically, so shipping two would package LLVM twice.

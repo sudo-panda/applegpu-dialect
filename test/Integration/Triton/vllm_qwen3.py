@@ -90,6 +90,8 @@ sys.exit(0 if ok else 1)
 # CHECK: platform: AppleGPUPlatform
 # CHECK: compiled by applegpu:
 # CHECK-SAME: _apply_write_kernel
+# CHECK-SAME: _compute_slot_mappings_kernel
+# CHECK-SAME: _gather_block_tables_kernel
 # CHECK-SAME: _gumbel_sample_kernel
 # CHECK-SAME: _post_update_kernel
 # CHECK-SAME: _prepare_pos_seq_lens_kernel

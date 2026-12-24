@@ -56,7 +56,9 @@ class AppleGPUPlatform(Platform):
     def check_and_update_config(cls, vllm_config) -> None:
         """Turns off torch.compile and CUDA graphs, and picks AppleGPUWorker
         in one process. Rejects tensor and pipeline parallelism, which need
-        several GPUs.
+        several GPUs. Rejects context parallelism, since vLLM fills its block
+        tables of that mode with data_ptr() values, which are not GPU
+        addresses on MPS.
 
         It gives KV-cache blocks of 16 tokens unless the user picked a size,
         since TRITON_ATTN needs multiples of 16. It turns async scheduling off
@@ -68,6 +70,8 @@ class AppleGPUPlatform(Platform):
         parallel = vllm_config.parallel_config
         if parallel.tensor_parallel_size > 1 or parallel.pipeline_parallel_size > 1:
             raise NotImplementedError("the applegpu platform runs on one GPU only")
+        if parallel.prefill_context_parallel_size > 1 or parallel.decode_context_parallel_size > 1:
+            raise NotImplementedError("the applegpu platform has no context parallelism")
         vllm_config.compilation_config.mode = CompilationMode.NONE
         vllm_config.compilation_config.cudagraph_mode = CUDAGraphMode.NONE
         if vllm_config.model_config is not None:

@@ -13,80 +13,18 @@ from vllm.v1.worker.gpu import block_table
 from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
-from triton_applegpu.driver import max_buffer_length
-
-PAD_SLOT_ID = -1
+from triton_applegpu.driver import gpu_address, max_buffer_length
 
 
-def token_requests(query_start_loc, num_reqs, num_tokens):
-    """Gives, for each of the first num_tokens tokens, the index of its
-    request in query_start_loc, and whether the token belongs to a request:
-    tokens at or after query_start_loc[num_reqs] are padding."""
-    tokens = torch.arange(num_tokens, device=query_start_loc.device)
-    ends = query_start_loc[1:num_reqs + 1].long()
-    requests = torch.searchsorted(ends, tokens, right=True)
-    return tokens, requests.clamp(max=max(num_reqs - 1, 0)), requests < num_reqs
-
-
-def gather_block_tables(self, idx_mapping, num_reqs_padded, out=None, out_ptrs=None,
-                        num_computed_tokens=None):
-    """Copies the batch's block-table rows into the forward pass's tables,
-    as _gather_block_tables_kernel does: each row's first num_blocks entries,
-    with entries below a sliding window as block 0, and padded rows all 0.
-    Entries past num_blocks stay."""
-    if self.num_kv_cache_groups == 0:
-        return ()
-    mask_window = self.has_sliding_window_groups and num_computed_tokens is not None
-    num_reqs = idx_mapping.shape[0]
-    num_rows = num_reqs_padded
-    if out is None:
-        out = tuple(self.input_block_tables)
-        num_rows = max(num_rows, self._num_dirty_rows)
-        self._num_dirty_rows = num_reqs
-    requests = idx_mapping.long()
-    for group, (src, dst) in enumerate(zip(self.block_tables, out)):
-        width = dst.shape[1]
-        columns = torch.arange(width, device=dst.device)
-        num_blocks = self.num_blocks.gpu[group, requests].long()[:, None]
-        rows = src.gpu[requests, :width]
-        reach = self._sliding_window_reach[group]
-        if mask_window and reach > 0:
-            first = num_computed_tokens[requests].long()
-            num_null = (first - reach).clamp(min=0) // self.block_sizes[group]
-            rows = torch.where(columns >= num_null[:, None], rows, 0)
-        dst[:num_reqs] = torch.where(columns < num_blocks, rows, dst[:num_reqs])
-        dst[num_reqs:num_rows] = 0
-    return tuple(bt[:num_reqs_padded] for bt in out)
-
-
-def compute_slot_mappings(self, idx_mapping, query_start_loc, positions, num_tokens_padded,
-                          out=None):
-    """Writes each new token's KV-cache slot (block number * block size +
-    offset in the block), as _compute_slot_mappings_kernel does without
-    context parallelism. Tokens of no request, of a dummy request (index
-    -1) or of a group without slot mapping get PAD_SLOT_ID."""
-    slot_mappings = self.slot_mappings if out is None else out
-    if self.num_kv_cache_groups == 0:
-        return slot_mappings[:, :num_tokens_padded]
-    if self.cp_size != 1:
-        raise NotImplementedError("the applegpu platform has no context parallelism")
-    num_reqs = idx_mapping.shape[0]
-    count = min(positions.shape[0], slot_mappings.shape[1])
-    _, requests, real = token_requests(query_start_loc, num_reqs, count)
-    states = idx_mapping[requests].long() if num_reqs > 0 else requests
-    real &= states >= 0
-    tokens = positions[:count].long()
-    for group, table in enumerate(self.block_tables):
-        slot_mappings[group, count:] = PAD_SLOT_ID
-        if not self._slot_mapping_enabled[group]:
-            slot_mappings[group, :count] = PAD_SLOT_ID
-            continue
-        size = self.block_sizes[group]
-        index = (tokens // size).clamp(0, table.gpu.shape[1] - 1)
-        blocks = table.gpu[states.clamp(min=0), index].long()
-        slots = torch.where(real, blocks * size + tokens % size, PAD_SLOT_ID)
-        slot_mappings[group, :count] = slots
-    return slot_mappings[:, :num_tokens_padded]
+def make_ptr_tensor(self, tensors):
+    """Gives vLLM's table of the GPU addresses of `tensors`, in place of
+    their data_ptr() values, which are not GPU addresses on MPS. Rejects an
+    address that is not a multiple of 16 bytes, since vLLM's kernels read
+    each table entry as a pointer aligned to 16 bytes."""
+    addresses = [gpu_address(t) for t in tensors]
+    if any(address % 16 for address in addresses):
+        raise ValueError("a tensor in a vLLM pointer table is not aligned to 16 bytes")
+    return torch.tensor(addresses, dtype=torch.uint64, device=self.device)
 
 
 def install():
@@ -96,9 +34,8 @@ def install():
       names CUDA streams and events.
     - torch.cuda.get_device_capability returns (8, 0), since vLLM's KV-cache
       write picks its tile size from it: tiles of at most 512 elements.
-    - BlockTables.gather_block_tables and BlockTables.compute_slot_mappings
-      run in torch (the functions above), since their kernels read tables of
-      data_ptr() values, which are not GPU addresses on MPS.
+    - BlockTables._make_ptr_tensor becomes make_ptr_tensor above, so vLLM's
+      pointer tables hold GPU addresses.
     """
     torch.cuda.Stream = torch.Stream
     torch.cuda.Event = partial(torch.Event, device="mps")
@@ -106,8 +43,7 @@ def install():
     torch.cuda.set_stream = partial(torch.accelerator.set_stream)
     torch.cuda.stream = lambda stream: contextlib.nullcontext() if stream is None else stream
     torch.cuda.get_device_capability = lambda device=None: (8, 0)
-    block_table.BlockTables.gather_block_tables = gather_block_tables
-    block_table.BlockTables.compute_slot_mappings = compute_slot_mappings
+    block_table.BlockTables._make_ptr_tensor = make_ptr_tensor
 
 
 class AppleGPUModelRunner(GPUModelRunner):
