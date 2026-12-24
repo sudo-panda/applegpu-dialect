@@ -406,6 +406,8 @@ Also:
 - Put each comment at the code that it describes: a function, a class, a constant or a conversion pattern.
 - Start a file with one or two sentences that say what the file is for. Do not describe its functions there, and do not give an example. A command-line tool also has a usage text: its command line and its options.
 - Write only what a reader needs to use or change the code. Leave out what the code already shows.
+- Do not argue that the code is correct, for example by saying that Triton's other backends do the same. The reasons for limits, rejections and hardware facts stay. A test still says why its expected values are correct.
+- Do not refer to other documents, such as `docs/design-faq.md` or `docs/plan.md`.
 - Do not name a chip, such as M4, in a comment. State what you expect on every Apple GPU, with the reason in one clause.
   - Example: "Every Apple GPU is expected to round to nearest, since Apple's compiler fixes the rounding in AIR."
   - Put the evidence in `docs/plan.md`: measurements on one chip, and sources such as Mesa.
