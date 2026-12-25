@@ -67,6 +67,29 @@ if "metal" in config.available_features and run_on_gpu:
     config.available_features.add("gpu")
 
 
+# Runs each test under the sanitizers of the build (LLVM_USE_SANITIZER), on
+# macOS, when lit has the feature asan or ubsan. Each test process loads the
+# sanitizer runtime first, through DYLD_INSERT_LIBRARIES, because the plugin
+# runs in Triton's tools and Python, which do not link the runtime. These
+# options come first in ASAN_OPTIONS and UBSAN_OPTIONS, so the options in the
+# environment override them:
+# - strip_env=0 keeps the runtime in the environment of child processes, such
+#   as the triton-opt that triton_to_ttgir.py starts;
+# - halt_on_error=1 and print_stacktrace=1 make UBSan stop at its first
+#   report and print the stack. ASan always stops at its first report.
+sanitizer = next((s for s in ("asan", "ubsan") if s in config.available_features), None)
+if sanitizer and "system-darwin" in config.available_features:
+    runtime = subprocess.run(
+        [config.host_cxx, "-print-file-name=libclang_rt.%s_osx_dynamic.dylib" % sanitizer],
+        check=True, capture_output=True, text=True).stdout.strip()
+    if not os.path.isfile(runtime):
+        lit_config.fatal("%s has no sanitizer runtime %s" % (config.host_cxx, runtime))
+    config.environment["DYLD_INSERT_LIBRARIES"] = runtime
+    for name, defaults in (("ASAN_OPTIONS", "strip_env=0"),
+                           ("UBSAN_OPTIONS", "strip_env=0:halt_on_error=1:print_stacktrace=1")):
+        config.environment[name] = ":".join(filter(None, [defaults, os.environ.get(name)]))
+
+
 # Triton support (APPLEGPU_ENABLE_TRITON). Without it, lit does not see the
 # Triton test folders (test/Triton, test/TritonPlugin, test/Integration/Triton)
 # at all. "lit -D applegpu_enable_triton=0|1" overrides the build's setting.

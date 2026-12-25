@@ -61,6 +61,7 @@ Each term has one meaning in this file.
 - **Pin**: a fixed version of a dependency, written in `utils/pins.txt`.
 - **CI** (continuous integration): GitHub Actions builds and tests each push to `main` and each pull request.
 - **venv**: the Python environment in `.venv/`.
+- **ASan and UBSan**: AddressSanitizer and UndefinedBehaviorSanitizer. The compiler adds checks for memory errors and undefined behavior to the code.
 - **Refactor**: a change to the structure of code that does not change what the code does.
 
 ## Where to find information
@@ -231,6 +232,27 @@ To run one test, build the tools first:
 ninja -C build applegpu-opt applegpu-translate
 .venv/bin/lit -v build/test/Target/MSL/msl_emit.mlir
 ```
+
+### Sanitizers
+
+To run the tests under ASan and UBSan, build in a separate folder, `build-asan/` (git ignores it):
+
+```sh
+cmake -G Ninja -S . -B build-asan \
+    -DMLIR_DIR=<llvm-build>/lib/cmake/mlir \
+    -DLLVM_EXTERNAL_LIT=$PWD/.venv/bin/lit \
+    -DMLIR_INCLUDE_TESTS=ON -DAPPLEGPU_ENABLE_TRITON=ON \
+    -DLLVM_USE_SANITIZER="Address;Undefined"
+ninja -C build-asan check-applegpu
+```
+
+- `LLVM_USE_SANITIZER` instruments our libraries, our tools, `run-grid` and the plugin.
+- LLVM, MLIR and Triton are prebuilt, so they are not instrumented.
+- The plugin runs in `triton-opt` and in Python, which do not link the sanitizer runtime. So lit loads the runtime into each test process with `DYLD_INSERT_LIBRARIES`. This works only on macOS.
+- With Triton support, `cmake` accepts only `Address`, `Undefined` or both, on macOS. Triton must be built with the same compiler as this project.
+- The first error stops the test and prints its stack.
+- `ASAN_OPTIONS` and `UBSAN_OPTIONS` in the environment override the defaults in `test/lit.cfg.py`.
+- ASan cannot check for leaks on Apple silicon: it rejects `detect_leaks=1`. Use `leaks --atExit -- <command>` instead.
 
 ### CMake
 
