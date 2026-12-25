@@ -6,8 +6,12 @@
 #
 # REQUIRES: apple-triton-plugin, triton-applegpu, mps
 # RUN: rm -rf %t
+#
+# Metal's API validation (MTL_DEBUG_LAYER=1) stops the process when a buffer
+# slot has no buffer, or a buffer bound at its end. Each launch binds the
+# tensors of its table to make them resident, so it must skip empty ones.
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
-# RUN:     %triton_python %s | FileCheck %s
+# RUN:     MTL_DEBUG_LAYER=1 %triton_python %s | FileCheck %s
 
 import sys
 
@@ -55,4 +59,14 @@ passed = run_kernel.check("first tensor", first_mps, first * 3)
 passed &= run_kernel.check("view at an offset", around, expected_around)
 # CHECK: first tensor: ok
 # CHECK-NEXT: view at an offset: ok
+
+# A table that also holds the two kinds of empty tensor: one with no storage,
+# which PyTorch binds with no buffer, and the empty end of `around`, which
+# PyTorch binds at the end of its buffer. Only program row 0 runs, so the
+# kernel writes only through the first entry, and multiplies it by 3 again.
+empty_table = pointer_table([first_mps, torch.empty(0, dtype=torch.int32, device="mps"),
+                             around[N + 2 * OFFSET:]], "mps")
+table_kernel[(1, triton.cdiv(N, BLOCK))](empty_table, N, BLOCK=BLOCK)
+passed &= run_kernel.check("table with empty tensors", first_mps, first * 9)
+# CHECK-NEXT: table with empty tensors: ok
 sys.exit(0 if passed else 1)

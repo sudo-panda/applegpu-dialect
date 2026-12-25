@@ -111,9 +111,11 @@ def residency_kernel(count):
 
 def make_resident(tensors):
     """Adds to PyTorch's MPS stream one dispatch of residency_kernel, of one
-    thread, for each MAX_RESIDENT of `tensors`. The tensors are then resident
-    only for the later dispatches in the same compute encoder, so the kernel
-    must come next on the stream, with no blit or sync between."""
+    thread, for each MAX_RESIDENT of `tensors` that have elements. They are
+    then resident only for the later dispatches in the same compute encoder,
+    so the kernel must come next on the stream, with no blit or sync between.
+    Skips empty tensors, since API validation rejects them as bindings."""
+    tensors = [t for t in tensors if t.numel()]
     for start in range(0, len(tensors), MAX_RESIDENT):
         chunk = tensors[start:start + MAX_RESIDENT]
         residency_kernel(len(chunk))(*chunk, 0, threads=1, group_size=1)
