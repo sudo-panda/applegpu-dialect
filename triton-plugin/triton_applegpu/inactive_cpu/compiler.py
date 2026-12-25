@@ -1,4 +1,4 @@
-"""The compiler of the inactive "cpu" backend (see __init__.py)."""
+"""Defines the compiler of the inactive "cpu" backend (see __init__.py)."""
 
 from triton.backends.compiler import BaseBackend
 

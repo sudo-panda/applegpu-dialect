@@ -1,5 +1,5 @@
-"""The vLLM worker of the plugin: vLLM's GPU model runner on PyTorch's MPS
-device."""
+"""Defines the plugin's vLLM worker, which runs vLLM's GPU model runner on
+PyTorch's MPS device."""
 
 import contextlib
 import time
@@ -17,13 +17,10 @@ from triton_applegpu.driver import gpu_address, max_buffer_length, pointer_table
 
 
 def make_ptr_tensor(self, tensors):
-    """Gives vLLM's table of the GPU addresses of `tensors`, in place of
-    their data_ptr() values, which are not GPU addresses on MPS. The table
-    comes from the driver's pointer_table, so each launch that takes it makes
-    `tensors` resident first.
-
-    Rejects an address that is not a multiple of 16 bytes, since vLLM's
-    kernels read each table entry as a pointer aligned to 16 bytes."""
+    """Gives vLLM the driver's pointer_table of `tensors` in place of their
+    data_ptr() values, which are not GPU addresses on MPS. Rejects an address
+    that is not a multiple of 16 bytes, since vLLM's kernels read each table
+    entry as a pointer aligned to 16 bytes."""
     tensors = list(tensors)
     if any(gpu_address(t) % 16 for t in tensors):
         raise ValueError("a tensor in a vLLM pointer table is not aligned to 16 bytes")
@@ -31,21 +28,15 @@ def make_ptr_tensor(self, tensors):
 
 
 def install():
-    """Changes torch and vLLM so that vLLM's GPU model runner runs on MPS:
-    - torch.cuda.Stream, Event, current_stream, set_stream and the context
-      torch.cuda.stream(s) become PyTorch's MPS versions, since the runner
-      names CUDA streams and events.
-    - torch.cuda.get_device_capability returns (8, 0), since vLLM's KV-cache
-      write picks its tile size from it: tiles of at most 512 elements.
-    - BlockTables._make_ptr_tensor becomes make_ptr_tensor above, so vLLM's
-      pointer tables hold GPU addresses, and each launch that takes a table
-      makes its tensors resident.
-    """
+    """Changes torch and vLLM so that vLLM's GPU model runner runs on MPS."""
+    # Maps CUDA streams and events to MPS ones, since the runner names them.
     torch.cuda.Stream = torch.Stream
     torch.cuda.Event = partial(torch.Event, device="mps")
     torch.cuda.current_stream = partial(torch.accelerator.current_stream)
     torch.cuda.set_stream = partial(torch.accelerator.set_stream)
     torch.cuda.stream = lambda stream: contextlib.nullcontext() if stream is None else stream
+    # vLLM's KV-cache write picks its tile size from the capability: (8, 0)
+    # gives tiles of at most 512 elements.
     torch.cuda.get_device_capability = lambda device=None: (8, 0)
     block_table.BlockTables._make_ptr_tensor = make_ptr_tensor
 
@@ -86,16 +77,13 @@ class AppleGPUWorker(WorkerBase):
         self.model_runner.load_model()
 
     def determine_available_memory(self):
-        """Gives the KV cache's size in bytes: kv_cache_memory_bytes if the
-        user set it, or else gpu_memory_utilization times Metal's recommended
-        working set, less the memory that MPS holds after the weights and a
-        forward pass of the largest batch. MPS keeps freed blocks, so that
-        memory includes the activations.
-
-        The size must fit in one Metal buffer, since vLLM allocates the KV
-        cache as one tensor. The forward pass skips the sampler, since the
-        backend cannot compile its penalty kernel _bincount_kernel, which
-        moves a tensor of pointers between layouts."""
+        """Gives the KV cache's size in bytes: kv_cache_memory_bytes, or else
+        gpu_memory_utilization times Metal's recommended working set, less the
+        memory that MPS holds with the weights, after a forward pass of the
+        largest batch. MPS keeps freed blocks, so that memory includes the
+        activations."""
+        # vLLM allocates the KV cache as one tensor, so it must fit in one
+        # Metal buffer.
         limit = max_buffer_length()
         requested = self.cache_config.kv_cache_memory_bytes
         if requested is not None:
@@ -103,6 +91,9 @@ class AppleGPUWorker(WorkerBase):
                 raise ValueError(f"kv_cache_memory_bytes={requested} does not fit in one "
                                  f"Metal buffer of at most {limit} bytes")
             return requested
+        # Runs vLLM's profile_run without its sampler warm-up, which runs
+        # _bias_kernel: the backend cannot convert its tl.debug_barrier, which
+        # also fences tensor memory.
         with set_current_vllm_config(self.vllm_config):
             self.model_runner._dummy_run(self.model_runner.max_num_tokens, skip_attn=True,
                                          is_profile=True)

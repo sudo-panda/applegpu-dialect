@@ -1,7 +1,6 @@
-# triton-applegpu: the Triton backend and the vLLM platform plugin in
-# triton_applegpu/. utils/setup.sh installs it into .venv as an editable
-# package, without dependencies, so that pip keeps the Triton that the script
-# built.
+# Packages the Triton backend and the vLLM platform plugin in triton_applegpu/
+# as triton-applegpu. utils/setup.sh installs it into .venv, editable and
+# without dependencies, so that pip keeps the Triton that the script built.
 
 [build-system]
 requires = ["setuptools"]

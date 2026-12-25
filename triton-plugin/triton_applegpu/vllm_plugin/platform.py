@@ -1,4 +1,5 @@
-"""The vLLM platform of the plugin: the model on PyTorch's MPS device."""
+"""Defines the plugin's vLLM platform, which runs the model on PyTorch's MPS
+device."""
 
 import torch
 from vllm.platforms.interface import Platform, PlatformEnum
@@ -56,20 +57,14 @@ class AppleGPUPlatform(Platform):
     def check_and_update_config(cls, vllm_config) -> None:
         """Turns off torch.compile and CUDA graphs, and picks AppleGPUWorker
         in one process. Rejects tensor and pipeline parallelism, which need
-        several GPUs. Rejects context parallelism, since vLLM fills its block
-        tables of that mode with data_ptr() values, which are not GPU
-        addresses on MPS.
-
-        It gives KV-cache blocks of 16 tokens unless the user picked a size,
-        since TRITON_ATTN needs multiples of 16. It turns async scheduling off
-        unless the user turned it on, since async scheduling overlaps steps on
-        separate streams, and MPS has one queue.
-        """
+        several GPUs."""
         from vllm.config.compilation import CompilationMode, CUDAGraphMode
 
         parallel = vllm_config.parallel_config
         if parallel.tensor_parallel_size > 1 or parallel.pipeline_parallel_size > 1:
             raise NotImplementedError("the applegpu platform runs on one GPU only")
+        # vLLM fills the block tables of context parallelism with data_ptr()
+        # values, which are not GPU addresses on MPS.
         if parallel.prefill_context_parallel_size > 1 or parallel.decode_context_parallel_size > 1:
             raise NotImplementedError("the applegpu platform has no context parallelism")
         vllm_config.compilation_config.mode = CompilationMode.NONE
@@ -77,8 +72,11 @@ class AppleGPUPlatform(Platform):
         if vllm_config.model_config is not None:
             vllm_config.model_config.enforce_eager = True
         cache = vllm_config.cache_config
+        # TRITON_ATTN needs KV-cache blocks of a multiple of 16 tokens.
         if not cache.user_specified_block_size and cache.num_gpu_blocks is None:
             cache.block_size = 16
+        # Async scheduling overlaps steps on separate streams, and MPS has one
+        # queue.
         if vllm_config.scheduler_config.async_scheduling is None:
             vllm_config.scheduler_config.async_scheduling = False
         if parallel.worker_cls == "auto":

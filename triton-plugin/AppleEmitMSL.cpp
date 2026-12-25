@@ -1,3 +1,6 @@
+// Defines the pass apple-emit-msl, which stores the module's MSL and kernel
+// metadata on the module.
+
 #include "AppleTT.h"
 
 #include "applegpu/Target/MSL/MSLEmitter.h"

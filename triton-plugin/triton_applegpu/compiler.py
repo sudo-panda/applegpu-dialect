@@ -1,18 +1,6 @@
-"""Compiles Triton kernels to MSL in Triton's process, as the applegpu backend.
-
-A kernel goes through four stages, each a pass pipeline on the module:
-- ttir: Triton's target-independent TTIR passes (make_ttir).
-- ttgir: Triton's target-independent TTGIR passes, with the target
-  apple:<chip>, 32 threads per warp and the plugin's TTGIR pass
-  (make_ttgir).
-- applegpu: the plugin's lowering to per-thread gpu + applegpu + standard
-  IR, then MLIR's canonicalizer (make_applegpu).
-- msl: the plugin's MSL emitter, which stores the MSL and the kernel's
-  metadata JSON on the module as applegpu.msl and applegpu.metadata
-  (make_msl).
-
-The Triton passes are only those that AGENTS.md allows: no NVIDIA or AMD
-pass, no pipelining and no prefetch.
+"""Compiles Triton kernels to MSL in Triton's process, for the applegpu Triton
+backend, with Triton's passes, the plugin's passes and the MSL emitter. Loads
+the plugin library from the path in APPLEGPU_TRITON_PLUGIN.
 """
 
 import dataclasses
@@ -35,12 +23,10 @@ PLUGIN_VARIABLE = "APPLEGPU_TRITON_PLUGIN"
 @functools.cache
 def load_plugin(path):
     """Loads the plugin's dialects and passes into this process, and returns
-    its TTGIR passes for make_ttgir.
-
-    Loads each path only once, since a second load registers no new passes
-    and so fails the check below. The dialects reach only MLIR contexts that
-    Triton creates after this call.
-    """
+    its TTGIR passes for make_ttgir. Loads each path only once, since a
+    second load registers no new passes and so fails the check below. The
+    dialects reach only the MLIR contexts that Triton creates after this
+    call."""
     before = set(dir(passes.plugin))
     ir.extend_dialects_with(path)
     passes.plugin.extend_with(path)
@@ -65,6 +51,10 @@ def make_ttir(mod):
 
 
 def make_ttgir(mod, target, num_warps, plugin_passes):
+    """Runs Triton's target-independent TTGIR passes and `plugin_passes`. Runs
+    no NVIDIA or AMD pass, since their accelerate_matmul fails on an Apple
+    target. Runs no pipelining or prefetch, since convert-triton-to-applegpu
+    has no lowering for the asynchronous copies and buffer views they make."""
     common, ttir, ttgpuir = passes.common, passes.ttir, passes.ttgpuir
     pm = ir.pass_manager(mod.context)
     pm.enable_debug()
@@ -118,13 +108,11 @@ def make_msl(mod):
 
 @dataclasses.dataclass(frozen=True)
 class AppleGPUOptions:
-    """Holds the options of a compile: the ones that Triton's front end and
-    launch code read, and the launch options that a caller can pass.
-
-    The front-end values are those of Triton's CUDA backend for sm80, so
-    that both front ends give the same TTIR. num_stages and enable_fp_fusion
-    have no effect, because the backend does no pipelining and no fusion.
-    """
+    """Holds the options of a compile, which Triton's front end, its launch
+    code and the caller read. The front-end values are those of Triton's CUDA
+    backend for sm80, so that both front ends give the same TTIR. num_stages
+    and enable_fp_fusion have no effect, because the backend does no
+    pipelining and no fusion."""
     num_warps: int = 4
     num_ctas: int = 1
     num_stages: int = 1
@@ -152,15 +140,11 @@ class AppleGPUOptions:
 
 
 class AppleGPUBackend(BaseBackend):
-    """Compiles for GPUTarget("metal", <chip>, 32), such as ("metal", "m4", 32).
-
-    The last stage gives the MSL as bytes, and Triton's cache stores it as
-    <kernel>.msl. It also puts the kernel's entry of the metadata JSON in
-    Triton's metadata as "applegpu", which the driver binds arguments from.
-
-    Rejects Gluon kernels and num_ctas other than 1, because the backend has
-    no lowering for them.
-    """
+    """Compiles for GPUTarget("metal", <arch>, 32), with the arch that the
+    driver gives. The last stage gives the MSL as bytes, which Triton caches
+    as <kernel>.msl, and puts the kernel's entry of the metadata JSON in
+    Triton's metadata as "applegpu", for the driver. Rejects Gluon kernels and
+    num_ctas other than 1, because the backend has no lowering for them."""
     binary_ext = "msl"
 
     @staticmethod

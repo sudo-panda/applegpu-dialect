@@ -1,28 +1,6 @@
-"""Launches kernels that the applegpu backend compiled, on PyTorch's MPS tensors.
-
-The driver is active when PyTorch's MPS backend works. It loads a kernel's
-MSL with torch.mps.compile_shader, which compiles MSL with the Metal
-framework at run time, without Xcode. Each launch adds the kernel to
-PyTorch's current MPS stream, and does not wait for it.
-
-A launch binds each argument as the kernel's entry in the metadata JSON
-gives it (bind):
-- The argument in slot i binds to [[buffer(i)]].
-- A buffer takes an MPS tensor of the JSON type, bound at the tensor's
-  storage offset. An i64 buffer also takes a uint64 tensor, and an i8
-  buffer a bool tensor. A tensor with no elements binds a placeholder
-  tensor of one element instead (placeholder).
-- A scalar takes a Python number: an int for i32 and i64, a float for f32,
-  f16 and bf16.
-Each program of the grid is one threadgroup of the JSON's
-threads_per_threadgroup.
-
-A kernel can read and write tensors that are not its arguments, through a
-table of their GPU addresses that pointer_table builds. Each launch that
-takes such a table first makes the table's tensors resident, in the
-kernel's own compute encoder (make_resident).
-
-The driver has no benchmarker, so Triton's autotuner cannot run.
+"""Launches the kernels of the applegpu Triton backend on PyTorch's MPS tensors
+and stream. Imports torch only inside functions, because Triton imports this
+module whenever it looks for backends.
 """
 
 import ctypes
@@ -35,11 +13,8 @@ from triton.backends.driver import DriverBase
 from .compiler import THREADS_PER_WARP
 
 # Gives the torch dtype names that a buffer of each JSON type accepts. An i64
-# buffer also takes a uint64 tensor, the type of vLLM's pointer tables. An i8
-# buffer also takes a bool tensor, because the kernel's pointer to i1 became a
-# pointer to i8 (one byte for each boolean). torch is imported only when a
-# kernel launches, because Triton imports this module whenever it looks for
-# backends.
+# buffer also takes uint64, the type of vLLM's pointer tables. An i8 buffer
+# also takes bool, because the kernel's pointer to i1 became a pointer to i8.
 TENSOR_TYPES = {"f32": ("float32",), "f16": ("float16",), "bf16": ("bfloat16",),
                 "i64": ("int64", "uint64"), "i32": ("int32",), "i16": ("int16",),
                 "i8": ("int8", "bool")}
@@ -55,25 +30,19 @@ MAX_RESIDENT = 30
 
 
 def load(msl, name):
-    """Compiles `msl` and returns its kernel `name`, a torch function that
-    dispatches the kernel on PyTorch's MPS stream."""
+    """Compiles `msl` with the Metal framework, so without Xcode, and returns
+    its kernel `name`: a torch function that dispatches the kernel on
+    PyTorch's MPS stream."""
     import torch
     return getattr(torch.mps.compile_shader(msl), name)
 
 
 def bind(arguments, values):
-    """Checks `values`, one for each entry of `arguments` (a kernel's
-    "arguments" in the metadata JSON). Returns the values to pass, the
-    arg_casts that torch needs for them, and the tensors that the kernel must
-    find resident: the tensors of each table from pointer_table among the
-    values.
-
-    Looks for tables only in i64 buffers that get a uint64 tensor, the type
-    of pointer_table's tables. Finds no tensors for a view or a copy of a
-    table, since only the table itself has TARGETS.
-
-    Raises TypeError or ValueError on a value that does not fit its
-    argument."""
+    """Checks `values` against `arguments`, a kernel's "arguments" in the
+    metadata JSON. Returns the values to pass, with a placeholder for each
+    tensor with no elements, the arg_casts that torch needs for them, and the
+    tensors of each table from pointer_table among them, which must be
+    resident. Raises TypeError or ValueError on a value that does not fit."""
     import torch
     bound, casts, resident = [], {}, []
     for argument, value in zip(arguments, values, strict=True):
@@ -119,10 +88,10 @@ def placeholder(dtype):
 
 
 def dispatch(function, threads_per_threadgroup, grid, bound, casts, resident):
-    """Adds `function` to PyTorch's MPS stream, with a grid of `grid`
-    threadgroups (3 sizes) of `threads_per_threadgroup` threads. Makes the
-    tensors in `resident` resident first (make_resident), if there are
-    any."""
+    """Adds `function` to PyTorch's MPS stream, without waiting for it, with a
+    grid of `grid` threadgroups (3 sizes) of `threads_per_threadgroup`
+    threads. Makes the tensors in `resident` resident first (make_resident),
+    if there are any."""
     if resident:
         make_resident(resident)
     threads = [g * t for g, t in zip(grid, threads_per_threadgroup, strict=True)]
@@ -132,14 +101,8 @@ def dispatch(function, threads_per_threadgroup, grid, bound, casts, resident):
 @functools.cache
 def residency_kernel(count):
     """Returns a kernel that takes `count` buffers and then the int 0, and
-    changes nothing. For a count of 1:
-
-        kernel void resident(device uchar* b0 [[buffer(0)]],
-                             constant ulong& never [[buffer(1)]])
-        { if (never) { b0[0] = 0; } }
-
-    The kernel writes the first byte of each buffer only when the int is not
-    0, so it uses every buffer."""
+    changes nothing. It writes the first byte of each buffer only when the
+    int is not 0, so that it uses every buffer."""
     buffers = "".join(f"device uchar* b{i} [[buffer({i})]], " for i in range(count))
     stores = "".join(f" b{i}[0] = 0;" for i in range(count))
     return load(f"kernel void resident({buffers}constant ulong& never [[buffer({count})]])\n"
@@ -147,27 +110,20 @@ def residency_kernel(count):
 
 
 def make_resident(tensors):
-    """Adds to PyTorch's MPS stream one dispatch of residency_kernel for each
-    MAX_RESIDENT tensors of `tensors`, with one thread each.
-
-    The tensors are then resident only for the later dispatches in the same
-    compute encoder. So the kernel must come next on the stream, with no
-    blit or sync between."""
+    """Adds to PyTorch's MPS stream one dispatch of residency_kernel, of one
+    thread, for each MAX_RESIDENT of `tensors`. The tensors are then resident
+    only for the later dispatches in the same compute encoder, so the kernel
+    must come next on the stream, with no blit or sync between."""
     for start in range(0, len(tensors), MAX_RESIDENT):
         chunk = tensors[start:start + MAX_RESIDENT]
         residency_kernel(len(chunk))(*chunk, 0, threads=1, group_size=1)
 
 
 class AppleGPULauncher:
-    """Launches one compiled kernel with the arguments of Triton's launch code.
-
-    Triton gives every parameter of the kernel, in order, constexprs
-    included. The launcher picks each JSON argument by its name. A grid with
-    no programs launches nothing.
-
-    Rejects kernels that Triton compiled from an IR file, because they have
-    no Python parameters to pick the arguments from.
-    """
+    """Launches one compiled kernel with the arguments of Triton's launch code,
+    which gives every parameter of the kernel, constexprs included. Picks each
+    JSON argument by its name. Rejects kernels that Triton compiled from an
+    IR file, because they have no parameter names to pick by."""
 
     def __init__(self, src, metadata):
         self.kernel = metadata.applegpu
@@ -218,18 +174,11 @@ def metal_device_limit(name):
 
 
 def gpu_address(tensor):
-    """Returns the Metal GPU address of the first element of `tensor`.
-
-    On MPS, the storage's data_ptr() is its id<MTLBuffer>, not an address. So
-    the address is the buffer's gpuAddress plus the tensor's storage offset
-    in bytes.
-
-    A kernel that reaches the tensor through this address needs the tensor
-    resident, or a write can be lost without an error. So give kernels the
-    address in a table from pointer_table, whose launches make it resident.
-
-    Raises TypeError if `tensor` is not an MPS tensor, since only those have
-    a Metal buffer."""
+    """Returns the Metal GPU address of the first element of `tensor`, an MPS
+    tensor, from its buffer's gpuAddress, since data_ptr() on MPS gives the
+    id<MTLBuffer>. Give it to kernels in a table from pointer_table, whose
+    launches make the tensor resident: without that, a write through the
+    address can be lost without an error."""
     import torch
     if not isinstance(tensor, torch.Tensor) or tensor.device.type != "mps":
         raise TypeError("gpu_address needs an MPS tensor")
@@ -238,14 +187,11 @@ def gpu_address(tensor):
 
 
 def pointer_table(tensors, device):
-    """Returns a uint64 tensor on `device` of the GPU addresses of `tensors`
-    (gpu_address), for a kernel that reads them with tt.int_to_ptr.
-
-    The table keeps `tensors` in its attribute TARGETS, so they live as long
-    as the table, and no longer. Each launch that takes the table as an
-    argument makes them resident first (bind, make_resident). A view or a
-    copy of the table has no TARGETS, so a launch with one does not make the
-    tensors resident."""
+    """Returns a uint64 tensor on `device` of the GPU addresses of `tensors`,
+    for a kernel that reads them with tt.int_to_ptr. The table keeps
+    `tensors` alive in its attribute TARGETS, and each launch that takes it
+    makes them resident first. A view or a copy of the table has no TARGETS,
+    so a launch with one does not make them resident."""
     import torch
     tensors = tuple(tensors)
     table = torch.tensor([gpu_address(t) for t in tensors], dtype=torch.uint64, device=device)
@@ -284,8 +230,9 @@ class AppleGPUUtils:
 
 
 class AppleGPUDriver(DriverBase):
-    """Gives Triton the target GPUTarget("metal", <chip>, 32). The chip comes
-    from the name of PyTorch's MPS device: "Apple M4 Pro" gives "m4"."""
+    """Gives Triton the target GPUTarget("metal", <arch>, 32). The arch is the
+    letter M and the number after "Apple " in the name of PyTorch's MPS
+    device, in lower case, without the rest of the name."""
 
     def __init__(self):
         super().__init__()

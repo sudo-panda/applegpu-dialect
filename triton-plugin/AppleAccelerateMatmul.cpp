@@ -1,3 +1,6 @@
+// Defines the pass apple-accelerate-matmul, which gives the
+// #apple_tt.simdgroup_mma layout to each tt.dot that fits it.
+
 #include "AppleTT.h"
 
 #include "applegpu/Hardware.h"
@@ -36,8 +39,9 @@ bool canUseSimdgroupMatrix(DotOp dot) {
   return m % kTile == 0 && n % kTile == 0 && k % kTile == 0;
 }
 
-// NVIDIA's getMmaV2WarpsPerCTA with 8x8 tiles: double the SIMD-groups along
-// the dimension with more tiles left per SIMD-group, ties toward M.
+// Places SIMD-groups as NVIDIA's getMmaV2WarpsPerCTA places warps, with 8x8
+// tiles: doubles them along the dimension with more tiles left per
+// SIMD-group, ties toward M.
 SmallVector<unsigned> balancedWarps(ArrayRef<int64_t> shape, int numWarps) {
   SmallVector<int64_t> reps = {(shape[0] + kTile - 1) / kTile,
                                (shape[1] + kTile - 1) / kTile};
@@ -55,10 +59,10 @@ SmallVector<unsigned> balancedWarps(ArrayRef<int64_t> shape, int numWarps) {
   return warps;
 }
 
-// NVIDIA's warpsPerTileV2: a dot that feeds or is fed by another dot (as in
-// attention) puts all SIMD-groups on one axis, so that row reductions
-// between the two dots stay inside one SIMD-group, and reuses the placement
-// of a chained dot that already has one.
+// Places SIMD-groups as NVIDIA's warpsPerTileV2 places warps. A dot chained
+// to other dots, as in attention, reuses the placement of one that has it
+// already, or else puts all SIMD-groups along its larger dimension (M on a
+// tie), so that row reductions between the dots stay inside one SIMD-group.
 SmallVector<unsigned> warpsPerTile(DotOp dot, ArrayRef<int64_t> shape,
                                    int numWarps) {
   auto filter = [&dot](Operation *op) {
@@ -86,16 +90,11 @@ Value convertTo(OpBuilder &b, Value v, Attribute encoding) {
                                  type.cloneWithEncoding(encoding), v);
 }
 
-// Puts an arith.extf to f32 on a and b of a dot that keeps its blocked
-// layout (an FMA dot) when a and b are f16 or bf16 and the result is f32:
-// tensor<4x16xf16, #ttg.dot_op<...>> becomes tensor<4x16xf32,
-// #ttg.dot_op<...>>, in the same layout. Triton's decomposeMixedModeDotOp
-// does the same for its FMA dots. The dot then has one type, which
-// convert-triton-to-applegpu needs.
-//
-// fp8 and integer operands stay as they are, because
-// convert-triton-to-applegpu converts neither tt.fp_to_fp, which Triton uses
-// to extend fp8, nor a dot of integers.
+// Extends a and b of an FMA dot (one that keeps its blocked layout) from f16
+// or bf16 to f32, in their own layouts, when the result is f32, since
+// convert-triton-to-applegpu needs one type. fp8 and integer operands stay,
+// since it converts neither tt.fp_to_fp, which Triton uses to extend fp8, nor
+// a dot of integers.
 void promoteFmaOperands(DotOp dot) {
   auto is16BitFloat = [](Value v) {
     Type element = cast<RankedTensorType>(v.getType()).getElementType();

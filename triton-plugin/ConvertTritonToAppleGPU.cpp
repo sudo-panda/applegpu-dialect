@@ -1,3 +1,6 @@
+// Defines the pass convert-triton-to-applegpu, which lowers TTGIR to
+// per-thread IR. The comment on each conversion pattern gives its lowering.
+
 #include "AppleTT.h"
 
 #include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"
@@ -33,7 +36,7 @@ namespace mlir::apple_tt {
 
 namespace {
 
-// Triton's types as the per-thread IR has them.
+// Converts Triton's types to the types of the per-thread IR.
 class AppleGPUTypeConverter : public TypeConverter {
 public:
   AppleGPUTypeConverter() {
@@ -41,8 +44,8 @@ public:
     // Converts a pointer in Triton's global memory to a pointer in MSL's
     // device memory. A pointer to i1 becomes a pointer to i8, because Triton
     // and torch store each boolean in one byte. Pointers in Triton's constant
-    // space, and pointers to what MSL cannot load (f64, tensor descriptors),
-    // have no conversion.
+    // space, and to what MSL cannot load (f64, tensor descriptors), have no
+    // conversion.
     addConversion([](triton::PointerType ptr) -> Type {
       Type pointee = ptr.getPointeeType();
       if (pointee.isInteger(1))
@@ -53,7 +56,7 @@ public:
       return applegpu::PtrType::get(ptr.getContext(), pointee,
                                     applegpu::AddressSpace::Device);
     });
-    // A tensor with a layout becomes the elements this thread holds: one
+    // Converts a tensor with a layout to the elements this thread holds: one
     // value per register of its LinearLayout.
     addConversion(
         [this](RankedTensorType tensor,
@@ -67,8 +70,8 @@ public:
           types.append(numRegisters(tensor), element);
           return success();
         });
-    // A buffer in Triton's shared memory, which is MSL's threadgroup memory,
-    // becomes a pointer to its first element. Buffers in other memory, and
+    // Converts a buffer in Triton's shared memory, which is MSL's threadgroup
+    // memory, to a pointer to its first element. Buffers in other memory, and
     // of elements MSL cannot keep in threadgroup memory, have no conversion.
     addConversion([](triton::gpu::MemDescType memDesc) -> Type {
       Type element = memDesc.getElementType();
@@ -91,11 +94,10 @@ Value constantI32(OpBuilder &b, Location loc, int32_t value) {
   return arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(value));
 }
 
-// The part of output dimension `outDim` that input `x` (a lane or warp
-// number, with `inDim`'s bits) contributes in `layout`: the XOR of the bases
-// of x's set bits. A run of input bits whose bases are consecutive single
-// bits becomes one shift and mask; other bases are multiplied in bit by bit.
-// Returns null when x contributes nothing.
+// Emits the part of output dimension `outDim` that input `x` (a lane or warp
+// number, with `inDim`'s bits) gives in `layout`: the XOR of the bases of x's
+// set bits. A run of bits whose bases are consecutive single bits becomes one
+// shift and mask. Returns null when x gives nothing.
 Value emitInputPart(OpBuilder &b, Location loc, const LinearLayout &layout,
                     StringAttr inDim, StringAttr outDim, Value x) {
   int numBits = layout.getInDimSizeLog2(inDim);
@@ -135,9 +137,10 @@ Value emitInputPart(OpBuilder &b, Location loc, const LinearLayout &layout,
   return part;
 }
 
-// The part of each element's coordinates in `layout` that its register gives,
-// whichever thread holds it: parts[register][dimension], the XOR of the bases
-// of the register number's set bits.
+// Returns the register part of each register of `layout`: the part of its
+// element's coordinates that the register number gives, whichever thread
+// holds it. parts[register][dimension] is the XOR of the bases of the
+// register number's set bits.
 SmallVector<SmallVector<int32_t>> registerParts(MLIRContext *ctx,
                                                 const LinearLayout &layout) {
   StringAttr kRegister = StringAttr::get(ctx, "register");
@@ -150,9 +153,9 @@ SmallVector<SmallVector<int32_t>> registerParts(MLIRContext *ctx,
   return parts;
 }
 
-// The first register of `type`'s layout with each register part
-// (registerParts). Registers whose basis is zero repeat an element, so
-// several registers can have one part.
+// Maps each register part of `type`'s layout (registerParts) to its first
+// register. A register whose basis is zero repeats an element, so several
+// registers can have one part.
 std::map<SmallVector<int32_t>, int> registersByPart(RankedTensorType type) {
   std::map<SmallVector<int32_t>, int> registers;
   for (auto [reg, part] : llvm::enumerate(
@@ -161,10 +164,10 @@ std::map<SmallVector<int32_t>, int> registersByPart(RankedTensorType type) {
   return registers;
 }
 
-// The coordinates of every element this thread holds in `layout`:
-// coordinates[register][dimension], as i32. A LinearLayout is XOR-linear,
-// so each coordinate is the register's part (registerParts) XOR the part the
-// thread's lane and warp give, which is computed once from gpu.thread_id.
+// Emits the coordinates of every element this thread holds in `layout`, as
+// i32: coordinates[register][dimension]. Each is the register part
+// (registerParts) XOR the part that the thread's lane and warp give, which is
+// computed once from gpu.thread_id.
 SmallVector<SmallVector<Value>> emitCoordinates(OpBuilder &b, Location loc,
                                                 const LinearLayout &layout,
                                                 int threadsPerWarp) {
@@ -204,10 +207,10 @@ SmallVector<SmallVector<Value>> emitCoordinates(OpBuilder &b, Location loc,
   return coordinates;
 }
 
-// A public tt.func becomes a gpu.func kernel in the gpu.module. When the
+// Converts a public tt.func to a gpu.func kernel in the gpu.module. When the
 // kernel needs threadgroup memory, its entry block starts with one i8
-// threadgroup_alloc of the size Triton's ModuleAllocation gives, in which
-// each op finds its buffer at its offset.
+// threadgroup_alloc of the size that Triton's ModuleAllocation gives, in
+// which each op finds its buffer at its offset.
 struct FuncOpConversion : OpConversionPattern<triton::FuncOp> {
   FuncOpConversion(const TypeConverter &converter, MLIRContext *ctx,
                    gpu::GPUModuleOp gpuModule, int threadsPerProgram,
@@ -263,8 +266,8 @@ struct FuncOpConversion : OpConversionPattern<triton::FuncOp> {
   const DenseMap<Operation *, int64_t> &threadgroupSizes;
 };
 
-// The kernel's threadgroup memory, which FuncOpConversion allocates at the
-// start of the gpu.func holding `op`, or null.
+// Returns the kernel's threadgroup memory, which FuncOpConversion allocates
+// at the start of the gpu.func that holds `op`, or null.
 Value findThreadgroupMemory(Operation *op) {
   auto func = op->getParentOfType<gpu::GPUFuncOp>();
   if (!func)
@@ -273,9 +276,10 @@ Value findThreadgroupMemory(Operation *op) {
   return allocs.empty() ? Value() : (*allocs.begin()).getResult();
 }
 
-// A ttg.barrier is a gpu.barrier that fences the same memory: Triton's local
-// memory is threadgroup memory (workgroup) and its global memory device
-// memory (global). Apple GPUs have no tensor memory.
+// Converts a ttg.barrier to a gpu.barrier that fences the same memory:
+// Triton's local memory is threadgroup memory (workgroup), and its global
+// memory is device memory (global). Rejects a barrier that fences tensor
+// memory, since Apple GPUs have none.
 struct BarrierOpConversion : OpConversionPattern<triton::gpu::BarrierOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -330,7 +334,7 @@ struct GridQueryOpConversion : OpConversionPattern<SourceOp> {
   }
 };
 
-// Each element of the range is its own index plus the start.
+// Converts a tt.make_range: each element is its own index plus the start.
 struct MakeRangeOpConversion : OpConversionPattern<triton::MakeRangeOp> {
   MakeRangeOpConversion(const TypeConverter &converter, MLIRContext *ctx,
                         int threadsPerWarp)
@@ -361,7 +365,7 @@ struct MakeRangeOpConversion : OpConversionPattern<triton::MakeRangeOp> {
   int threadsPerWarp;
 };
 
-// Every element of a splat is its scalar.
+// Converts a tt.splat: every element is its scalar.
 struct SplatOpConversion : OpConversionPattern<triton::SplatOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -377,9 +381,10 @@ struct SplatOpConversion : OpConversionPattern<triton::SplatOp> {
   }
 };
 
-// A tensor constant of one value (tl.zeros, tl.full) is that value's scalar
-// constant, used for every element. Other tensor constants have no
-// conversion: which of their values a thread holds depends on the thread.
+// Converts a tensor constant of one value (tl.zeros, tl.full) to that value's
+// scalar constant, used for every element. Other tensor constants have no
+// conversion, since which of their values a thread holds depends on the
+// thread.
 struct ConstantOpConversion : OpConversionPattern<arith::ConstantOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -400,15 +405,11 @@ struct ConstantOpConversion : OpConversionPattern<arith::ConstantOp> {
   }
 };
 
-// Checks whether each thread holds the source elements of the result
-// elements it holds, for an op whose result element at coordinates c is the
-// element of its source at project(c), in layouts `src` and `result`.
-//
-// The thread holds them when `project` maps each basis of `result` along the
-// inputs other than registers (lane, warp and block) to `src`'s. This needs a
-// linear `project`, with project(a ^ b) = project(a) ^ project(b): removing
-// or zeroing dimensions is linear, and so is a row-major reshape, since every
-// size is a power of 2.
+// Checks that each thread holds the source elements of its result elements,
+// for an op whose result element at coordinates c is the source element at
+// project(c). It holds them when `project` maps each lane, warp and block
+// basis of `result` to that of `src`. `project` must be linear in XOR, as
+// dropping or zeroing dimensions is, and a reshape of power-of-2 sizes is.
 [[maybe_unused]] bool holdsSourceElements(
     const LinearLayout &src, const LinearLayout &result,
     function_ref<SmallVector<int32_t>(ArrayRef<int32_t>)> project) {
@@ -426,16 +427,10 @@ struct ConstantOpConversion : OpConversionPattern<arith::ConstantOp> {
   return true;
 }
 
-// Replaces `op`, whose result element at coordinates c is the element of its
-// source at project(c), with elements each thread already holds: each
-// register of the result's layout takes the first register of the source's
-// whose part (registerParts) is its own part projected, its values in
-// `srcValues`.
-//
-// Triton's verifiers of tt.expand_dims, tt.broadcast and tt.reshape without
-// allow_reorder require that the thread holds that element
-// (holdsSourceElements), so it is only asserted. Fails when a projected part
-// has no source register.
+// Replaces `op`, whose result element at coordinates c is the source element
+// at project(c), with values from `srcValues`: each result register takes the
+// first source register whose part (registerParts) is its own part projected.
+// Fails when a projected part has no source register.
 LogicalResult replaceWithSourceRegisters(
     Operation *op, RankedTensorType srcType, ValueRange srcValues,
     function_ref<SmallVector<int32_t>(ArrayRef<int32_t>)> project,
@@ -464,12 +459,11 @@ LogicalResult replaceWithSourceRegisters(
   return success();
 }
 
-// A tt.expand_dims moves no data: each register of the result takes the
-// source register that holds the element at its coordinates without the new
-// axis (replaceWithSourceRegisters). The source's layout is a #ttg.slice of
-// the result's, and Triton's LLVM lowering keeps the source's registers as
-// they are; finding each element by its coordinates also holds when the
-// result has registers that repeat an element, which the #ttg.slice drops.
+// Converts a tt.expand_dims, which moves no data: each result register takes
+// the source register of the element at its coordinates without the new axis
+// (replaceWithSourceRegisters). Keeping the source's registers in order would
+// fail when the result has registers that repeat an element, which the
+// source's #ttg.slice layout drops.
 struct ExpandDimsOpConversion : OpConversionPattern<triton::ExpandDimsOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -488,11 +482,9 @@ struct ExpandDimsOpConversion : OpConversionPattern<triton::ExpandDimsOp> {
   }
 };
 
-// A tt.broadcast moves no data: each register of the result takes the source
-// register that holds the element at its coordinates with every dimension
-// where the source has size 1 set to 0 (replaceWithSourceRegisters), as in
-// Triton's LLVM lowering. A thread that holds several result elements along
-// such a dimension holds one source element for all of them.
+// Converts a tt.broadcast, which moves no data: each result register takes
+// the source register of the element at its coordinates, with 0 in each
+// dimension where the source has size 1 (replaceWithSourceRegisters).
 struct BroadcastOpConversion : OpConversionPattern<triton::BroadcastOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -514,16 +506,11 @@ struct BroadcastOpConversion : OpConversionPattern<triton::BroadcastOp> {
   }
 };
 
-// A tt.reshape moves no data. Without allow_reorder, each register of the
-// result takes the source register that holds the element with the same
+// Converts a tt.reshape, which moves no data. Without allow_reorder, each
+// result register takes the source register of the element with the same
 // row-major index (replaceWithSourceRegisters). allow_reorder permits any
-// order of the elements, and Triton's passes can then choose a result layout
-// in which a thread's elements have other row-major indices than its source
-// elements, as for tl.sum(x) of a 2-D x. So the result keeps the source's
-// registers in their order, as in Triton's LLVM lowering. Fails when the two
-// layouts differ in registers per thread or in which threads and registers
-// repeat an element (isExpensiveView), since the registers then do not match
-// one to one.
+// element order, so the result keeps the source's registers in their order;
+// fails when isExpensiveView says that they do not match one to one.
 struct ReshapeOpConversion : OpConversionPattern<triton::ReshapeOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -562,8 +549,8 @@ struct ReshapeOpConversion : OpConversionPattern<triton::ReshapeOp> {
   }
 };
 
-// A pointer moved by an offset: tt.addptr on a scalar pointer, or on each
-// element of a pointer tensor.
+// Converts a tt.addptr on a scalar pointer, or on each element of a pointer
+// tensor, to an applegpu.addptr.
 struct AddPtrOpConversion : OpConversionPattern<triton::AddPtrOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -653,11 +640,9 @@ struct PtrToIntOpConversion : OpConversionPattern<triton::PtrToIntOp> {
   }
 };
 
-// How many adjacent elements one access through `ptr` moves, as Triton's
-// NVIDIA backend decides it: the elements a thread holds that are adjacent
-// and aligned in memory (AxisInfo's contiguity), as far as `mask` is the same
-// for all of them, and as many of those as one applegpu.load or
-// applegpu.store moves.
+// Returns how many adjacent elements one access through `ptr` moves: those
+// that AxisInfo finds adjacent and aligned in memory, with one value of
+// `mask`, up to what one applegpu.load or applegpu.store can move.
 unsigned vectorWidth(triton::ModuleAxisInfoAnalysis &axisInfo, Value ptr,
                      Value mask) {
   unsigned width = axisInfo.getContiguity(ptr);
@@ -694,14 +679,9 @@ void emitStore(OpBuilder &b, Location loc, Value ptr, ValueRange values) {
 
 // Loads the elements a thread holds in groups of the op's vector width, each
 // through the pointer of its first element. MSL has no masked access, so a
-// masked group is loaded in an scf.if on its first element's mask, the same
-// for the whole group; a masked-off element is `other`, or zero without it,
-// as in Triton's NVIDIA and AMD backends. A cache policy is a hint MSL has no
-// counterpart for, so it is dropped.
-//
-// Volatile loads have no conversion. Loads of i1 have none either, since a
-// pointer to i1 becomes a pointer to bytes, and Triton's frontend loads a
-// bool tensor as i8.
+// masked group loads in an scf.if on its first element's mask, or else gives
+// `other`, or zero. Drops cache policies, which MSL lacks. Rejects volatile
+// loads, and loads of i1, since Triton's frontend loads a bool tensor as i8.
 struct LoadOpConversion : OpConversionPattern<triton::LoadOp> {
   LoadOpConversion(const TypeConverter &converter, MLIRContext *ctx,
                    const DenseMap<Operation *, unsigned> &widths)
@@ -853,14 +833,9 @@ std::optional<applegpu::AtomicRMWKind> getAtomicKind(triton::RMWOp kind,
   }
 }
 
-// Lowers a tt.atomic_rmw to one scalar applegpu.atomic_rmw for each element
-// this thread holds, in an scf.if on its mask, since MSL has no vector
-// atomics. Only the thread whose repeatedThreadBits are zero updates an
-// element, so that each element is updated once.
-//
-// release puts a fence, a gpu.barrier and a fence before the atomics, and
-// acquire puts them after; acq_rel does both.
-//
+// Converts a tt.atomic_rmw to one applegpu.atomic_rmw per element, in an
+// scf.if on its mask, since MSL has no vector atomics. Only the thread whose
+// repeatedThreadBits are zero updates an element, so that none updates twice.
 // Rejects the sys scope, which MSL's fences do not reach, and a used result
 // that several threads hold, since only one of them gets the old value.
 struct AtomicRMWOpConversion : OpConversionPattern<triton::AtomicRMWOp> {
@@ -906,6 +881,9 @@ struct AtomicRMWOpConversion : OpConversionPattern<triton::AtomicRMWOp> {
 
     Location loc = op.getLoc();
     triton::MemSemantic sem = op.getSem();
+    // Orders memory before the atomics for release, and after them for
+    // acquire. A fence goes on each side of the barrier, since MSL's barrier
+    // orders memory only within the threadgroup.
     auto emitOrdering = [&] {
       applegpu::FenceOp::create(rewriter, loc, scope);
       gpu::BarrierOp::create(rewriter, loc, gpu::AddressSpace::Global);
@@ -983,9 +961,9 @@ struct AtomicRMWOpConversion : OpConversionPattern<triton::AtomicRMWOp> {
   int numWarps;
 };
 
-// An elementwise arith or math op on tensors becomes the same op, with the
-// same attributes, on each element this thread holds. A scalar operand,
-// such as arith.select's condition, is used for every element.
+// Converts an elementwise arith or math op on tensors to the same op, with the
+// same attributes, on each element this thread holds. A scalar operand, such
+// as arith.select's condition, is used for every element.
 struct ElementwiseOpConversion : ConversionPattern {
   ElementwiseOpConversion(const TypeConverter &converter, MLIRContext *ctx)
       : ConversionPattern(converter, MatchAnyOpTypeTag(), /* benefit= */ 1,
@@ -1023,8 +1001,8 @@ struct ElementwiseOpConversion : ConversionPattern {
   }
 };
 
-// tt.reduce's combine region applied to `acc` and `cur`, one value per
-// operand each: the region's operations cloned on them, and the values its
+// Applies tt.reduce's combine region to `acc` and `cur`, one value per
+// operand each, by cloning its operations. Returns the values that its
 // tt.reduce.return gives.
 SmallVector<Value> emitCombine(OpBuilder &b, Region &combine, ValueRange acc,
                                ValueRange cur) {
@@ -1039,7 +1017,7 @@ SmallVector<Value> emitCombine(OpBuilder &b, Region &combine, ValueRange acc,
       [&](Value value) { return mapping.lookupOrDefault(value); });
 }
 
-// The register number whose bits `bits` hold `value`'s bits, in order.
+// Returns the register number whose bits `bits` hold `value`'s bits, in order.
 unsigned depositBits(unsigned value, ArrayRef<int> bits) {
   unsigned reg = 0;
   for (auto [i, bit] : llvm::enumerate(bits))
@@ -1048,7 +1026,7 @@ unsigned depositBits(unsigned value, ArrayRef<int> bits) {
   return reg;
 }
 
-// The bits `bits` of `reg`, in order: the inverse of depositBits.
+// Returns the bits `bits` of `reg`, in order: the inverse of depositBits.
 unsigned extractBits(unsigned reg, ArrayRef<int> bits) {
   unsigned value = 0;
   for (auto [i, bit] : llvm::enumerate(bits))
@@ -1057,13 +1035,13 @@ unsigned extractBits(unsigned reg, ArrayRef<int> bits) {
   return value;
 }
 
-// The number of dimensions a basis moves along.
+// Returns the number of dimensions that a basis moves along.
 int numDimsMoved(ArrayRef<int32_t> basis) {
   return llvm::count_if(basis, [](int32_t x) { return x != 0; });
 }
 
-// The bits of input dimension `inDim` whose bases in `layout` are not zero.
-// The others repeat elements: input i holds the element that input
+// Returns the bits of input dimension `inDim` whose bases in `layout` are not
+// zero. The others repeat elements: input i holds the element that input
 // extractBits(i, bits) holds in the layout without them
 // (removeZeroBasesAlongDim).
 SmallVector<int> nonZeroBits(const LinearLayout &layout, StringAttr inDim) {
@@ -1074,10 +1052,10 @@ SmallVector<int> nonZeroBits(const LinearLayout &layout, StringAttr inDim) {
   return bits;
 }
 
-// The gpu.subgroup_reduce reduction that does what `combine` does, when the
-// region has one operand and is a single operation that gpu.subgroup_reduce
-// has, on the region's two arguments in either order. Flags such as fastmath
-// are dropped, which only gives up optimizations they allow.
+// Returns the gpu.subgroup_reduce reduction that does what `combine` does,
+// when the region has one operand and is a single operation that
+// gpu.subgroup_reduce has, on its two arguments in either order. Drops flags
+// such as fastmath, which only give up the optimizations that they allow.
 std::optional<gpu::AllReduceOperation> getSubgroupReduction(Region &combine) {
   Block &block = combine.front();
   if (block.getNumArguments() != 2 ||
@@ -1110,14 +1088,10 @@ std::optional<gpu::AllReduceOperation> getSubgroupReduction(Region &combine) {
 }
 
 // Combines each element, one value per operand, with those of the lanes that
-// differ from this one only along the axis in `layout`. When the combine
-// region is one operation gpu.subgroup_reduce has (getSubgroupReduction),
-// each run of consecutive lane bits that move along the axis is one
-// gpu.subgroup_reduce, its cluster the lanes that differ in those bits, or no
-// cluster when they are all the SIMD-group's bits. The ops are not marked
-// uniform: nothing checks that every lane of the SIMD-group reaches the
-// tt.reduce. Otherwise the values go through gpu.shuffle xor, one lane bit
-// at a time from the highest, as Triton's LLVM lowering goes.
+// differ from this one only along `axis` of `layout`. A combine region that
+// getSubgroupReduction matches becomes one gpu.subgroup_reduce for each run
+// of consecutive lane bits along the axis, clustered on those bits. Other
+// regions combine gpu.shuffle xor results, one lane bit at a time.
 void emitLaneReduce(OpBuilder &b, Location loc, Region &combine,
                     const LinearLayout &layout, unsigned axis,
                     int threadsPerWarp,
@@ -1144,6 +1118,7 @@ void emitLaneReduce(OpBuilder &b, Location loc, Region &combine,
         std::optional<uint32_t> clusterSize;
         if (size != static_cast<uint32_t>(threadsPerWarp))
           clusterSize = size;
+        // Not uniform: nothing checks that every lane reaches the tt.reduce.
         acc.front() = gpu::SubgroupReduceOp::create(
             b, loc, acc.front(), *reduction, /* uniform= */ false, clusterSize,
             stride);
@@ -1164,20 +1139,18 @@ void emitLaneReduce(OpBuilder &b, Location loc, Region &combine,
   }
 }
 
-// The elements a move through threadgroup memory between two layouts of a
-// tensor keeps there: one per element of the tensor, at its position in the
+// Returns how many elements a move between two layouts of a tensor keeps in
+// threadgroup memory: one per element of the tensor, at its position in the
 // tensor flattened, not swizzled.
 unsigned numScratchElements(const LinearLayout &src, const LinearLayout &dst,
                             unsigned bitwidth) {
   return src.getTotalOutDimSize();
 }
 
-// For a ttg.convert_layout between two layouts in which each thread holds
-// the same elements, the register of `srcType`'s layout that holds the
-// element of each register of `dstType`'s, or std::nullopt when elements
-// move between threads. Each thread holds the same elements when Triton's
-// minimalCvtLayout of the two layouts, without their broadcast registers,
-// involves registers only.
+// Returns, for each register of `dstType`'s layout, the register of
+// `srcType`'s that holds its element, or std::nullopt when elements move
+// between threads. They stay in their threads when Triton's minimalCvtLayout
+// of the two layouts, without their broadcast registers, has only registers.
 std::optional<SmallVector<int>>
 getRegisterPermutation(RankedTensorType srcType, RankedTensorType dstType) {
   StringAttr kRegister = StringAttr::get(srcType.getContext(), "register");
@@ -1205,13 +1178,10 @@ getRegisterPermutation(RankedTensorType srcType, RankedTensorType dstType) {
   return permutation;
 }
 
-// Gives the type in which ttg.convert_layout keeps an element of type
-// `element` in threadgroup memory. A pointer becomes i64, its 64-bit GPU
-// address, since an !applegpu.ptr cannot point to a pointer. A type that an
-// !applegpu.ptr can point to stays as it is.
-//
-// Returns null for other types, such as i1, which have no move through
-// threadgroup memory.
+// Returns the type in which ttg.convert_layout keeps `element` in threadgroup
+// memory: i64 for a pointer (its GPU address), since an !applegpu.ptr cannot
+// point to a pointer, or `element` if an !applegpu.ptr can point to it.
+// Returns null for other types, such as i1.
 Type scratchElementType(Type element) {
   if (isa<triton::PointerType>(element))
     return IntegerType::get(element.getContext(), 64);
@@ -1220,18 +1190,11 @@ Type scratchElementType(Type element) {
   return {};
 }
 
-// Gives the bytes of threadgroup memory an op uses while it runs, its
-// scratch buffer in ModuleAllocation:
-// - tt.reduce: the most that any of its moves through threadgroup memory
-//   keeps there (numScratchElements of each operand);
-// - ttg.convert_layout: numScratchElements of the move between its layouts,
-//   each element in its scratchElementType, so 8 bytes for a pointer;
-// - other ops: Triton's default.
-//
-// A ttg.convert_layout in which each thread keeps its elements gets none,
-// since it moves no element. So does an op on a tensor without a layout, or
-// a ttg.convert_layout of an element without a scratchElementType, since
-// the conversion rejects both.
+// Returns the size in bytes of an op's scratch buffer (the threadgroup memory
+// it uses while it runs) for ModuleAllocation: numScratchElements for
+// tt.reduce and ttg.convert_layout, and Triton's default for other ops.
+// Returns 0 for an op that moves no element, or that the conversion rejects
+// (no layout, or an element without a scratchElementType).
 unsigned scratchSizeInBytes(Operation *op) {
   auto hasLayout = [](Type type) {
     auto tensor = dyn_cast<RankedTensorType>(type);
@@ -1257,7 +1220,7 @@ unsigned scratchSizeInBytes(Operation *op) {
   return triton::defaultAllocationAnalysisScratchSizeFn(op);
 }
 
-// A pointer to elements of `type` at `offset` bytes in the kernel's
+// Returns a pointer to elements of `type` at `offset` bytes in the kernel's
 // threadgroup memory.
 Value emitBuffer(OpBuilder &b, Location loc, Value threadgroupMemory,
                  int64_t offset, Type type) {
@@ -1273,12 +1236,10 @@ Value emitBuffer(OpBuilder &b, Location loc, Value threadgroupMemory,
 }
 
 // Moves `elements`, one value per operand for each register of `src`, to the
-// layout `dst` through an op's scratch buffer, at `offset` bytes in the
-// kernel's threadgroup memory. Each thread writes its elements, each at its
-// position in the tensor flattened, then, after a barrier, reads those `dst`
-// gives it. Lanes holding the same element write it to the same place. Each
-// operand, of type `types[i]`, has its part of the buffer at
-// `operandOffsets[i]` bytes from the buffer's start.
+// layout `dst` through the scratch buffer at `offset` bytes. Each thread
+// writes its elements at their flattened positions and, after a barrier,
+// reads those of `dst`. Operand i, of type `types[i]`, has its part of the
+// buffer at `operandOffsets[i]` bytes from the buffer's start.
 SmallVector<SmallVector<Value>> emitMoveThroughScratch(
     OpBuilder &b, Location loc, Value threadgroupMemory, int64_t offset,
     TypeRange types, ArrayRef<unsigned> operandOffsets, const LinearLayout &src,
@@ -1312,19 +1273,11 @@ SmallVector<SmallVector<Value>> emitMoveThroughScratch(
   return moved;
 }
 
-// A tt.reduce, computed as Triton's LLVM lowering computes it:
-// - each thread combines its elements that differ only along the axis, in a
-//   pairwise tree;
-// - it combines the result with those of the lanes that differ from it only
-//   along the axis (emitLaneReduce);
-// - while SIMD-groups hold elements at different positions along the axis,
-//   the results move through threadgroup memory to the layout Triton's
-//   getInterWarpReductionLayout gives, where lanes hold them instead, and
-//   the lanes combine them again;
-// - if the elements left are not in the result's layout, one more move
-//   through threadgroup memory puts them there.
-// The moves use the op's scratch buffer from ModuleAllocation, with a
-// gpu.barrier before each one that writes where the previous one read.
+// Converts a tt.reduce: each thread combines its own elements along the axis
+// in a pairwise tree, then those of its lanes (emitLaneReduce). While
+// SIMD-groups still differ along the axis, the results move through the
+// scratch buffer to getInterWarpReductionLayout, and lanes combine them again.
+// A last move puts the results in the result's layout, if they are not in it.
 struct ReduceOpConversion : OpConversionPattern<triton::ReduceOp> {
   ReduceOpConversion(const TypeConverter &converter, MLIRContext *ctx,
                      int threadsPerWarp,
@@ -1432,6 +1385,7 @@ struct ReduceOpConversion : OpConversionPattern<triton::ReduceOp> {
     emitLaneReduce(rewriter, loc, combine, layout, axis, threadsPerWarp,
                    elements);
     for (auto [i, move] : llvm::enumerate(moves)) {
+      // Each move writes where the previous one read.
       if (i > 0)
         gpu::BarrierOp::create(rewriter, loc, gpu::AddressSpace::Workgroup);
       ReduceOpHelper::ScratchConfig config =
@@ -1457,20 +1411,11 @@ struct ReduceOpConversion : OpConversionPattern<triton::ReduceOp> {
   const DenseMap<Operation *, int64_t> &scratchOffsets;
 };
 
-// Converts a ttg.convert_layout. When each thread holds the same elements in
-// both layouts, only the registers that hold them change
-// (getRegisterPermutation), which takes no code. Otherwise every element goes
-// through threadgroup memory (emitMoveThroughScratch): each thread writes its
-// elements to the op's scratch buffer from ModuleAllocation, flattened and
-// not swizzled. After a barrier, it reads those of the new layout.
-//
-// A pointer goes through threadgroup memory as its 64-bit GPU address
-// (scratchElementType): an applegpu.ptr_to_int before the store, and an
-// applegpu.int_to_ptr after the load.
-//
-// Elements also go through threadgroup memory within one SIMD-group, with no
-// shuffles. Rejects an element without a scratchElementType, such as i1,
-// since threadgroup memory cannot keep it.
+// Converts a ttg.convert_layout. When each thread keeps its elements, only
+// their registers change (getRegisterPermutation). Otherwise every element
+// moves through the scratch buffer (emitMoveThroughScratch), even within a
+// SIMD-group. A pointer moves as its GPU address. Rejects an element without
+// a scratchElementType, such as i1, since threadgroup memory cannot keep it.
 struct ConvertLayoutOpConversion
     : OpConversionPattern<triton::gpu::ConvertLayoutOp> {
   ConvertLayoutOpConversion(
@@ -1563,16 +1508,11 @@ LogicalResult checkLocalAccess(ConversionPatternRewriter &rewriter,
   return success();
 }
 
-// Stores `values`, the elements a thread holds of a tensor of type `tensor`,
-// one per register, to `buffer`, a pointer to the first element of a buffer
-// of type `memDesc`; with no values, loads them from it instead and returns
-// them. As in Triton's lowering, the tensor's layout, without the registers
-// that repeat an element (zero register bases), composed with the inverse of
-// the buffer's shared layout (invertAndComposeLocal) gives the offset of
-// each element in the buffer, swizzle included, from (register, lane,
-// warp); emitCoordinates emits it. A repeated element is stored once, and
-// loaded once for all the registers that hold it. Lanes and SIMD-groups
-// that hold the same element store the same value to the same place.
+// Stores `values`, this thread's elements of `tensor`, one per register, to
+// `buffer`, the first element of a buffer of type `memDesc`. With no values,
+// loads and returns them instead. invertAndComposeLocal gives the offset of
+// each element, swizzle included. An element that several registers hold is
+// stored once, and loaded once for all of them.
 SmallVector<Value> emitLocalAccess(OpBuilder &b, Location loc, Value buffer,
                                    triton::gpu::MemDescType memDesc,
                                    RankedTensorType tensor, ValueRange values,
@@ -1609,12 +1549,10 @@ SmallVector<Value> emitLocalAccess(OpBuilder &b, Location loc, Value buffer,
       [&](unsigned reg) { return loaded[extractBits(reg, bits)]; });
 }
 
-// A ttg.local_alloc of a tensor: its buffer is where Triton's
-// ModuleAllocation places it in the kernel's threadgroup memory
-// (emitBuffer), and each thread stores the elements it holds there
-// (emitLocalAccess). ModuleMembarAnalysis puts a ttg.barrier between these
-// stores and the reads of the buffer. A local_alloc without a tensor, whose
-// buffer other ops write, has no conversion.
+// Converts a ttg.local_alloc of a tensor: each thread stores its elements
+// (emitLocalAccess) in the buffer that ModuleAllocation places, and
+// ModuleMembarAnalysis puts a ttg.barrier before the reads. A local_alloc
+// without a tensor, whose buffer other ops write, has no conversion.
 struct LocalAllocOpConversion : OpConversionPattern<triton::gpu::LocalAllocOp> {
   LocalAllocOpConversion(const TypeConverter &converter, MLIRContext *ctx,
                          int threadsPerWarp,
@@ -1648,8 +1586,8 @@ struct LocalAllocOpConversion : OpConversionPattern<triton::gpu::LocalAllocOp> {
   const DenseMap<Operation *, int64_t> &allocOffsets;
 };
 
-// A ttg.local_load: each thread loads the elements it holds in the result's
-// layout from the buffer (emitLocalAccess).
+// Converts a ttg.local_load: each thread loads the elements it holds in the
+// result's layout from the buffer (emitLocalAccess).
 struct LocalLoadOpConversion : OpConversionPattern<triton::gpu::LocalLoadOp> {
   LocalLoadOpConversion(const TypeConverter &converter, MLIRContext *ctx,
                         int threadsPerWarp)
@@ -1672,22 +1610,11 @@ struct LocalLoadOpConversion : OpConversionPattern<triton::gpu::LocalLoadOp> {
   int threadsPerWarp;
 };
 
-// A tt.dot whose result has a #ttg.blocked layout: the dot
-// apple-accelerate-matmul leaves when simdgroup_matrix does not fit, which
-// Triton lowers with FMA (parametricConvertFMADot). Its operands then have
-// that layout's #ttg.dot_op layouts, in which lanes and SIMD-groups move
-// along M in a and along N in b as they do in the result, and each thread
-// holds all of K in registers. So each a[m][k] and b[k][n] a result element
-// needs is in the thread's own registers: the first whose registerParts are
-// the result register's, with k in place of n (a) or of m (b). Each result
-// element is its accumulator element followed by
-// c = math.fma(a[m][k], b[k][n], c) for k from 0 up, in the order Triton's
-// FMA lowering adds the products.
-//
-// a, b and c must have one float type, f32 or f16. The input precision is
-// ignored, as Triton's FMA lowering ignores it: it only allows rounding f32
-// operands (to tf32 or bf16), which FMA does not do. A nonzero
-// maxNumImpreciseAcc, which only fp8 dots use, has no conversion.
+// Converts a tt.dot with a #ttg.blocked result, which apple-accelerate-matmul
+// leaves when simdgroup_matrix does not fit: c = math.fma(a[m][k], b[k][n], c)
+// for k from 0 up, from this thread's registers, since it holds all of K.
+// Needs a, b and c of one type, f32 or f16. Ignores the input precision,
+// since it only permits rounding f32 operands.
 struct DotOpConversion : OpConversionPattern<triton::DotOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -1708,6 +1635,7 @@ struct DotOpConversion : OpConversionPattern<triton::DotOp> {
     if (aType.getElementType() != element || bType.getElementType() != element)
       return rewriter.notifyMatchFailure(op,
                                          "operand type is not the result's");
+    // Only fp8 dots use a nonzero maxNumImpreciseAcc.
     if (op.getMaxNumImpreciseAcc() != 0)
       return rewriter.notifyMatchFailure(op, "maxNumImpreciseAcc is not 0");
 
@@ -1746,16 +1674,10 @@ struct DotOpConversion : OpConversionPattern<triton::DotOp> {
 };
 
 // Finds, for each 8x8 fragment of `type` (one simdgroup_matrix), the two
-// registers this thread holds in it: fragments[top-left corner of the
-// fragment] = {left element, right element}.
-//
-// Each thread holds two side-by-side elements of every fragment. So a
-// register's fragment is its position in thread 0 rounded down to
-// multiples of 8, and an odd column means the right element.
-//
-// Correct only when both sizes of `type` are multiples of 8, as
-// SimdgroupDotOpConversion checks: below 8, toLinearLayout gives some lanes
-// a zero basis, and a fragment repeats elements.
+// registers this thread holds in it: fragments[top-left corner] = {left
+// element, right element}. A register's fragment is its position in thread 0
+// rounded down to multiples of 8, and an odd column means the right element.
+// Needs both sizes to be multiples of 8, or a fragment repeats elements.
 std::map<SmallVector<int32_t>, std::array<int, 2>>
 fragmentRegisters(RankedTensorType type) {
   constexpr int32_t size = applegpu::simdgroupMatrixSize;
@@ -1766,21 +1688,11 @@ fragmentRegisters(RankedTensorType type) {
   return fragments;
 }
 
-// Lowers a tt.dot whose result has the #apple_tt.simdgroup_mma layout to
-// SIMD-group matrix products, one 8x8 fragment of the result at a time.
-//
-// Each fragment of a, b and c becomes a simdgroup_matrix built from the two
-// registers this thread holds in it (fragmentRegisters). A result fragment
-// (m, n) starts as c's fragment (m, n), adds a(m, k) * b(k, n) for
-// k = 0, 8, 16, ... (applegpu.simdgroup_multiply_accumulate), and goes back
-// into two registers (applegpu.thread_elements).
-//
-// Only the dots apple-accelerate-matmul gives this layout convert: a and b
-// of one type (f16, bf16 or f32), c of f32, and M, N and K multiples of 8
-// (with K below 8, a fragment would repeat elements and count products
-// twice). f32 is multiplied in full f32
-// (test/Integration/Triton/simdgroup_dot.py), so the input precision is
-// ignored. A nonzero maxNumImpreciseAcc does not convert.
+// Converts a tt.dot with a #apple_tt.simdgroup_mma result to simdgroup_matrix
+// products: result fragment (m, n) is c(m, n) plus a(m, k) * b(k, n) for
+// k = 0, 8, 16, ... (fragmentRegisters). Needs a and b of f16, bf16 or f32, c
+// of f32, and M, N and K multiples of 8, since a smaller fragment repeats
+// elements. Ignores the input precision, so f32 multiplies in full f32.
 struct SimdgroupDotOpConversion : OpConversionPattern<triton::DotOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -1798,6 +1710,7 @@ struct SimdgroupDotOpConversion : OpConversionPattern<triton::DotOp> {
         bType.getElementType() != input || !resultType.getElementType().isF32())
       return rewriter.notifyMatchFailure(
           op, "operands are not one of f16, bf16 or f32, or result not f32");
+    // Only fp8 dots use a nonzero maxNumImpreciseAcc.
     if (op.getMaxNumImpreciseAcc() != 0)
       return rewriter.notifyMatchFailure(op, "maxNumImpreciseAcc is not 0");
     constexpr int32_t size = applegpu::simdgroupMatrixSize;
@@ -1864,17 +1777,11 @@ struct ConvertTritonToAppleGPUPass
     int threadsPerProgram =
         triton::gpu::lookupNumWarps(module) * threadsPerWarp;
 
-    // Lifts the blocks of each tt.func to scf ops with upstream's
-    // transformCFGToSCF, before Triton's analyses below, since MSL has no
-    // goto. Triton ends a kernel early with a cf.cond_br to a block that
-    // holds only tt.return. Each becomes an scf.if, with the rest of the
-    // kernel on its other side. Early returns that share one tt.return block
-    // also leave an empty scf.index_switch, which the canonicalizer after the
-    // conversion removes.
-    //
-    // An early return inside an if whose other path goes on leaves an
-    // scf.index_switch, which the emitter does not print. A loop of blocks
-    // with no exit fails in the lift; Triton's loops are scf ops.
+    // Lifts each tt.func's blocks to scf ops, since MSL has no goto: an early
+    // return (a cf.cond_br to a block with only tt.return) becomes an scf.if.
+    // Shared tt.return blocks also leave an empty scf.index_switch, which the
+    // canonicalizer after this pass removes. An early return inside an if
+    // whose other path goes on leaves a non-empty one that the emitter rejects.
     ControlFlowToSCFTransformation transformation;
     for (auto func : module.getOps<triton::FuncOp>()) {
       DominanceInfo dominance(func);
@@ -1882,9 +1789,9 @@ struct ConvertTritonToAppleGPUPass
         return signalPassFailure();
     }
 
-    // Triton's AxisInfo finds a value's results through its tt.func, so the
-    // vector width of each load and store is computed before the conversion
-    // moves the body into a gpu.func.
+    // Computes the vector width of each load and store before the conversion
+    // moves the body into a gpu.func, since Triton's AxisInfo finds a value's
+    // results through its tt.func.
     triton::ModuleAxisInfoAnalysis axisInfo(module);
     DenseMap<Operation *, unsigned> widths;
     module.walk([&](Operation *op) {
@@ -1894,14 +1801,11 @@ struct ConvertTritonToAppleGPUPass
         widths[op] = vectorWidth(axisInfo, store.getPtr(), store.getMask());
     });
 
-    // Triton's ModuleAllocation places the threadgroup memory each op uses
-    // while it runs (its scratch buffer), and the buffer of each
-    // ttg.local_alloc, in one buffer per kernel, and ModuleMembarAnalysis
-    // inserts a ttg.barrier where an op would write or read threadgroup
-    // memory before other threads are done with it. Both work on tt.func,
-    // so they run before the conversion too. In between, as in Triton's
-    // AllocateSharedMemory pass, each buffer's offset is attached to its op:
-    // a ttg.local_alloc of a tensor reports its write only once it has one.
+    // Places each op's scratch buffer and each ttg.local_alloc's buffer in one
+    // threadgroup buffer per kernel, then puts a ttg.barrier where threads
+    // could race on it. Both analyses work on tt.func, so they run before the
+    // conversion. The offsets go on the ops in between, since a
+    // ttg.local_alloc of a tensor reports its write only once it has one.
     ModuleAllocation allocation(module, scratchSizeInBytes);
     triton::gpu::attachAllocationSizeAndOffsetAttr(module, allocation);
     ModuleMembarAnalysis membar(allocation);
@@ -1942,15 +1846,10 @@ struct ConvertTritonToAppleGPUPass
     // The vectors of wide accesses.
     target.addLegalOp<vector::ExtractOp, vector::FromElementsOp>();
     RewritePatternSet patterns(ctx);
-    // An scf.for is converted by upstream's structural type conversion of scf
-    // ops, which applies the 1:N type conversion to the loop's iter_args, the
-    // arguments of its body and its results: in place of each tensor, the
-    // loop carries one iter_arg per element the thread holds, in the order
-    // of its registers, and its scf.yield yields them. Pointers carried
-    // become device pointers, and other scalars stay as they are; a loop
-    // without tensors or pointers is legal as it is, and only the ops in its
-    // body are converted. Its legality also keeps the scf.if of masked
-    // accesses, which the patterns below create with converted types.
+    // Converts scf ops with upstream's structural type conversion: in place of
+    // each tensor, an scf.for carries one iter_arg per element this thread
+    // holds, in register order. Its legality also keeps the scf.if ops of
+    // masked accesses, which the patterns below create with converted types.
     scf::populateSCFStructuralTypeConversionsAndLegality(converter, patterns,
                                                          target);
     patterns.add<FuncOpConversion>(converter, ctx, gpuModule, threadsPerProgram,

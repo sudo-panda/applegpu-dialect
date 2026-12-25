@@ -1,3 +1,6 @@
+// Declares the apple_tt dialect, its layout and its passes, which TableGen
+// generates from AppleTT.td.
+
 #ifndef APPLE_TT_H
 #define APPLE_TT_H
 
