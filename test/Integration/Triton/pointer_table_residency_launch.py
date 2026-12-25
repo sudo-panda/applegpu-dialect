@@ -1,20 +1,15 @@
 # Checks that a kernel's write through a pointer table reaches an MPS tensor
 # in a new Metal heap only when the table comes from pointer_table, and that
-# Metal's shader validation then reports nothing. A kernel writes 41, 42, ...
-# into the middle of a 64 MB tensor through the table, and torch then reads
-# the tensor. The kernel runs in a later command buffer than the one that
-# builds the table, as when vLLM builds its tables once.
-#
-# Each case runs in its own process, so its 64 MB tensor is the first large
-# one, and PyTorch gives it a new heap. The script checks that the heap is
-# not the one of the small table.
-#
-# The raw case turns the shader validation off, since its write is invalid on
-# purpose, and lit -D applegpu_metal_validation=shader fails a test with a
-# report.
+# Metal's shader validation then reports nothing. The kernel runs in a later
+# command buffer than the one that builds the table, as when vLLM builds its
+# tables once.
 #
 # REQUIRES: apple-triton-plugin, triton-applegpu, mps
 # RUN: rm -rf %t
+#
+# The raw case turns the shader validation off, because its write is invalid
+# on purpose, and lit -D applegpu_metal_validation=shader fails a test with a
+# report.
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     MTL_SHADER_VALIDATION=0 %triton_python %s raw | FileCheck --check-prefix=RAW %s
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
@@ -52,6 +47,8 @@ def write_through(table_ptr, entry, value, BLOCK: tl.constexpr):
 M, BLOCK = 1 << 16, 256
 send = objc_send()
 case = sys.argv[1]
+# Each case runs in its own process, so this 64 MB tensor is the first large
+# one, and PyTorch gives it a new heap.
 fresh = torch.empty(1 << 24, dtype=torch.int32, device="mps")
 middle = fresh[fresh.numel() // 2:]
 

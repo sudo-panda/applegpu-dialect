@@ -1,20 +1,13 @@
 # Checks, on the GPU, that a kernel launched through Triton's own
-# kernel[grid](...) reads and writes MPS tensors through a uint64 table of
-# their GPU addresses, which pointer_table builds. The kernel loads each
-# address as vLLM's _load_ptr does: tt.int_to_ptr to an int32 pointer, with
-# tl.multiple_of(ptr, 16).
-#
-# Program (t, j) replaces block j of tensor t with x * 3 + t, which int32
-# computes exactly, as torch does. Neither tensor is a kernel argument. The
-# second is a view 16 elements (64 bytes) into a tensor of -1, so its address
-# needs the storage offset, and the -1 around it must stay.
+# kernel[grid](...) reads and writes two MPS tensors that are not its
+# arguments, through a uint64 table of their GPU addresses from pointer_table.
+# It loads each address as vLLM's _load_ptr does. Program (t, j) replaces
+# block j of tensor t with x * 3 + t, exact in int32, as in torch.
 #
 # REQUIRES: apple-triton-plugin, triton-applegpu, mps
 # RUN: rm -rf %t
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s | FileCheck %s
-# CHECK: first tensor: ok
-# CHECK-NEXT: view at an offset: ok
 
 import sys
 
@@ -43,7 +36,9 @@ def table_kernel(table_ptr, n, BLOCK: tl.constexpr):
     tl.store(ptr + offs, x * 3 + t, mask=mask)
 
 
-# 4 blocks of 256 cover n = 1000, so the last block is partly masked.
+# 4 blocks of 256 cover n = 1000, so the last block is partly masked. The
+# second tensor is a view 16 elements (64 bytes) into a tensor of -1, so its
+# address needs the storage offset, and the -1 around it must stay.
 N, BLOCK, OFFSET = 1000, 256, 16
 first = torch.randint(-2**20, 2**20, (N, ), dtype=torch.int32)
 second = torch.randint(-2**20, 2**20, (N, ), dtype=torch.int32)
@@ -58,4 +53,6 @@ expected_around = torch.full((N + 2 * OFFSET, ), -1, dtype=torch.int32)
 expected_around[OFFSET:OFFSET + N] = second * 3 + 1
 passed = run_kernel.check("first tensor", first_mps, first * 3)
 passed &= run_kernel.check("view at an offset", around, expected_around)
+# CHECK: first tensor: ok
+# CHECK-NEXT: view at an offset: ok
 sys.exit(0 if passed else 1)

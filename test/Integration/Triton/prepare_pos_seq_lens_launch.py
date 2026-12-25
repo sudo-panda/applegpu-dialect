@@ -1,22 +1,15 @@
-# Checks that vLLM's own prepare_pos_seq_lens, which launches
-# _prepare_pos_seq_lens_kernel through Triton, gives on MPS tensors the
-# positions and sequence lengths that a torch reference gives, in every
-# element.
-#
-# The kernel runs one program for each request and one more, which writes 0
-# to every seq_lens entry past the batch. It finds the batch size from
-# tl.num_programs, so a wrong grid size or a wrong early return leaves a
-# stale entry. Each entry starts at 99 and each position at -7, so a missed
-# store shows. Positions of padding tokens, past the last request, stay -7.
-#
-# The test runs under Metal's API validation (MTL_DEBUG_LAYER=1), which
-# aborts the process when a buffer slot of the kernel has no buffer, or a
-# buffer bound at its end. The batches with no request have an empty
-# idx_mapping, which PyTorch binds in one of these two ways. So the launch
-# must bind another buffer in its slot.
+# Checks that vLLM's own prepare_pos_seq_lens gives a torch reference's
+# positions and sequence lengths on MPS tensors, in every element. Its kernel
+# runs one program for each request and one more, which writes 0 to each
+# seq_lens entry past the batch. Entries start at 99 and positions at -7, so
+# a missed store, or a wrong batch size from tl.num_programs, shows.
 #
 # REQUIRES: apple-triton-plugin, triton-applegpu, vllm, mps, vllm-applegpu
 # RUN: rm -rf %t
+#
+# Metal's API validation (MTL_DEBUG_LAYER=1) stops the process when a buffer
+# slot has no buffer, or a buffer bound at its end. PyTorch binds an empty
+# idx_mapping in one of these two ways, so the launch must bind another one.
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     MTL_DEBUG_LAYER=1 %triton_python %s | FileCheck %s
 

@@ -1,11 +1,8 @@
-// Threadgroup memory and gpu.barrier on the GPU, with one threadgroup of 1024
-// threads: 32 SIMD-groups. The kernel allocates bytes of threadgroup memory
-// and views them, 32 bytes in, as floats through applegpu.ptr_cast. Thread t
-// stores in[t] = t in float slot t, waits at the barrier, then reads slot
-// t ^ 512, written by a thread 16 SIMD-groups away, and stores what it read
-// minus its own value: 512 for the first half of the threads, -512 for the
-// second. 1024 threads make a missing barrier show, since SIMD-groups this
-// far apart are not expected to run in step.
+// Checks threadgroup memory and gpu.barrier on the GPU, with one threadgroup
+// of 1024 threads. Thread t stores t in float slot t, 32 bytes into the
+// allocation, waits at the barrier, then reads slot t ^ 512 and stores it
+// minus t: 512 in the first half, -512 in the second. 1024 threads make a
+// missing barrier show: SIMD-groups 16 apart are not expected to run in step.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: xcrun -sdk macosx metal -c %t.metal -o %t.air
 // RUN: xcrun -sdk macosx metallib %t.air -o %t.metallib

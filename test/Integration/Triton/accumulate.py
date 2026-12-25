@@ -1,28 +1,19 @@
-# End to end: a Triton kernel with a loop -> MSL in Triton's process ->
-# metallib -> GPU.
-#
-# Each program adds up its row of x, n elements, BLOCK at a time: an scf.for
-# from 0 to n (a runtime i32 argument) by BLOCK, carrying the accumulator
-# tile and the tile of pointers, which moves BLOCK elements on each
-# iteration. 4 SIMD-groups of 32 threads per program; with BLOCK = 512,
-# coalesce gives each thread 4 adjacent elements, so the loop carries 4
-# floats and 4 pointers per thread. n is declared a multiple of 16, as
-# Triton's launcher declares it when it is, so each load in the loop is a
-# float4.
+# Checks, on the GPU, a Triton kernel with a loop that carries tensors. Each
+# program adds up its row of x, BLOCK = 512 elements at a time, in an scf.for
+# that carries 4 sums and 4 pointers per thread. n is declared a multiple of
+# 16, as Triton's launcher declares it when it is, so each load is a float4.
+# Every sum is a whole number below 2^24, so exact in f32.
 # REQUIRES: apple-triton-plugin
 # RUN: %triton_to_ttgir %s accumulate_kernel \
 # RUN:   --signature 'x_ptr=*fp32,out_ptr=*fp32,n=i32' \
 # RUN:   --constexpr BLOCK=512 --num-warps 4 --plugin %apple_triton_plugin \
 # RUN:   --divisible n --emit msl > %t.metal
-#
-# MSL -> metallib:
 # RUN: xcrun -sdk macosx metal -c %t.metal -o %t.air
 # RUN: xcrun -sdk macosx metallib %t.air -o %t.metallib
 #
-# Run 2 programs (threadgroups of 128 threads) over rows of n = 2048, then
-# the same metallib with n = 1536: 4 and 3 iterations. The output starts as
-# -1 to show every element is written. Buffers follow the kernel's argument
-# order.
+# 2 programs of 128 threads, over rows of n = 2048 and then 1536: 4 and 3
+# iterations. The output starts as -1, so an element that is not written
+# shows.
 # RUN: %run_grid %t.metallib accumulate_kernel 2 128 \
 # RUN:   f32:4096:iota f32:1024:fill=-1 i32:2048 > %t.2048.out
 # RUN: %triton_python %s 2048 > %t.2048.expected
@@ -51,7 +42,7 @@ def accumulate_kernel(x_ptr, out_ptr, n, BLOCK: tl.constexpr):
 
 
 def reference(n, programs=2, block=512):
-    """Buffers after the run, printed in the runner's format."""
+    """Prints the buffers after the run, as run-grid prints them."""
     x = [float(i) for i in range(programs * n)]
     out = []
     for pid in range(programs):

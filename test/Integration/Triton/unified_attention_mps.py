@@ -1,31 +1,8 @@
 # Checks that vLLM's Triton attention, kernel_unified_attention, runs on MPS
-# tensors through test/runners/run_kernel.py in both of its modes, and matches
-# a torch attention over the same paged KV cache within the kernel's rounding.
-#
-# The constants are the ones vLLM's unified_attention picks for Qwen3-0.6B:
-# bf16, head size 128, 16 query heads and 8 KV heads, KV blocks of 16 tokens,
-# causal masks and BLOCK_M = 16 query rows (8 tokens of 2 query heads each).
-# Each stride here is a multiple of 16, and the kernels are compiled for that
-# (`divisible`), as Triton's launcher does for vLLM.
-#
-# The 2-D mode runs one program for each query block and KV head, over KV
-# tiles of 32 tokens. Its grid is vLLM's: (tokens // 8 + sequences, 8 KV
-# heads). This counts more programs than query blocks, and the extra ones
-# return early.
-#
-# The 3-D mode splits each sequence into at most 16 segments of whole KV
-# tiles of 16 tokens. The third grid size, 16, gives one program to each
-# segment. Each program stores its segment's unnormalized f32 output, softmax
-# maximum and sum of exponentials. A second kernel, reduce_segments, combines
-# the segments of each token and query head into the output, with the grid
-# (tokens, 16 query heads). vLLM picks this mode for batches of at most 16
-# sequences (128 / 8 KV heads), with at most 8 new tokens in each sequence.
-#
-# paged_attention.make_batch, in test/runners/, makes each batch.
-# paged_attention.check compares each output with a torch attention in f32,
-# within the bound of the kernel's two roundings to bf16. It also prints the
-# RMS error ratio, which no CHECK line tests. The output and the segment
-# outputs start as NaN, so an element that no program stores fails.
+# tensors through test/runners/run_kernel.py in both of its modes. Each output
+# matches a torch attention over the same paged KV cache, within the bound of
+# the kernel's two roundings to bf16 (paged_attention.check). The output and
+# the segment outputs start as NaN, so an element that no program stores fails.
 #
 # REQUIRES: apple-triton-plugin, mps, vllm
 # RUN: %triton_python %s %apple_triton_plugin | FileCheck %s
@@ -39,11 +16,14 @@ import run_kernel
 import triton_to_ttgir
 from paged_attention import BLOCK_SIZE, HEAD_SIZE, KV_HEADS, Q_HEADS
 
-# vLLM's kernels load only with a Triton backend named "cpu", as the usage
-# text of triton_to_ttgir.py says, so this comes before vLLM's import.
+# Adds an inactive Triton backend named "cpu" before vLLM's import, because
+# vLLM's macOS wheel turns Triton off without one.
 triton_to_ttgir.keep_vllm_triton_on()
 from vllm.v1.attention.ops import triton_unified_attention  # noqa: E402
 
+# The values that vLLM's unified_attention picks for Qwen3-0.6B: bf16, head
+# size 128, 16 query heads and 8 KV heads, KV blocks of 16 tokens, causal
+# masks and BLOCK_M = 16 query rows (8 tokens of 2 query heads each).
 BLOCK_Q = 8  # tokens in each program's 16 query rows
 SEGMENTS = 16  # segments of each sequence in the 3-D mode
 
@@ -68,6 +48,8 @@ CONSTEXPRS = {
     "MAX_MM_RANGES": 0, "R_SWA_WINDOW": 0, "USE_R_SWA": False, "stride_k_cache_3": 1,
     "stride_v_cache_3": 1, "BLOCK_Q": BLOCK_Q, "BLOCK_M": 16, "NUM_SEGMENTS_PER_SEQ": 1,
     "USE_FP8": False, "IS_3D": False}
+# Each of these strides is a multiple of 16, and the kernels are compiled for
+# that, as Triton's launcher does for vLLM.
 DIVISIBLE = ("block_table_stride", "query_stride_0", "query_stride_1", "output_stride_0",
              "output_stride_1", "stride_k_cache_0", "stride_k_cache_1", "stride_k_cache_2",
              "stride_v_cache_0", "stride_v_cache_1", "stride_v_cache_2")
@@ -121,10 +103,18 @@ def check_batch(label, query_lens, seq_lens, is_3d=False):
         stride_v_cache_0=value_cache.stride(0), stride_v_cache_1=value_cache.stride(1),
         stride_v_cache_2=value_cache.stride(2), query_start_len_ptr=starts,
         num_seqs=seqs)
+    # The 2-D mode runs one program for each query block and KV head, over KV
+    # tiles of 32 tokens. vLLM's grid, (tokens // 8 + sequences, 8 KV heads),
+    # counts more programs than query blocks, and the extra ones return early.
     blocks = tokens // BLOCK_Q + seqs
     if not is_3d:
         attention_2d((blocks, KV_HEADS), **arguments)
     else:
+        # The 3-D mode, which vLLM picks for at most 16 sequences with at most
+        # 8 new tokens each, splits each sequence into at most 16 segments of
+        # whole KV tiles of 16, one program each. reduce_segments combines the
+        # segments' f32 outputs, softmax maxima and sums of exponentials into
+        # the output, with the grid (tokens, 16 query heads).
         segments = dict(
             segm_output_ptr=torch.full((tokens, Q_HEADS, SEGMENTS, HEAD_SIZE),
                                        float("nan"), device="mps"),
@@ -162,23 +152,20 @@ passed &= check_batch("mixed", [20, 1, 9], [50, 33, 9])
 # CHECK-NEXT: mixed: ok
 # CHECK-NEXT: mixed: RMS error {{[0-9.]+}} times
 
-# The same decode batch in the 3-D mode. Each segment of a sequence has
-# ceil(length / 256) tiles of 16, since 16 segments of one tile cover 256
-# tokens. So 1 token fills only segment 0, and the other 15 programs return
-# early. 17 tokens fill 2 segments, and 100 tokens fill 7, the last with 4
-# tokens. 513 tokens take 3 tiles in each segment and fill 11 segments, the
-# last with 33 tokens.
+# The same decode batch in the 3-D mode. A segment has ceil(length / 256)
+# tiles of 16, since 16 segments of one tile cover 256 tokens. So 1 token
+# fills only segment 0, and the other 15 programs return early. 17 tokens
+# fill 2 segments, 100 fill 7, and 513 fill 11 segments of 3 tiles, the last
+# with 33 tokens.
 passed &= check_batch("3-D decode", [1, 1, 1, 1, 1], [1, 17, 64, 100, 513], is_3d=True)
 # CHECK-NEXT: 3-D decode: ok
 # CHECK-NEXT: 3-D decode: RMS error {{[0-9.]+}} times
 
 # Several new tokens in each sequence, in the 3-D mode, as when vLLM checks
 # speculative tokens: 8 after 29 cached ones (the most for this mode), 3
-# after 297, and a prompt of 5. The last segment of the first sequence holds
-# keys 32 to 36, so the query rows at positions 29 to 31 see no key in it.
-# For these rows, that segment stores a maximum of -inf, a sum of 0 and an
-# output of 0, without NaN. reduce_segments leaves it out of them, because
-# its sum is 0.
+# after 297, and a prompt of 5. The query rows at positions 29 to 31 see no
+# key in the first sequence's last segment (keys 32 to 36). For them it stores
+# -inf, 0 and 0, without NaN, and reduce_segments skips it, as its sum is 0.
 passed &= check_batch("3-D multi-token", [8, 3, 5], [37, 300, 5], is_3d=True)
 # CHECK-NEXT: 3-D multi-token: ok
 # CHECK-NEXT: 3-D multi-token: RMS error {{[0-9.]+}} times

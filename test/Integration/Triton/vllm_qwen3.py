@@ -1,16 +1,8 @@
 # Checks that vLLM serves Qwen/Qwen3-0.6B on the applegpu platform: vLLM finds
 # the platform through its entry point, the model runs in bf16 on MPS, and its
-# Triton kernels compile with the applegpu backend: vLLM's Triton attention,
-# its KV-cache write and the kernels of its GPU model runner.
-#
-# Greedy decoding is checked against Hugging Face transformers in f32 on the
-# CPU, fed the same tokens. At each step, vLLM's token must be within TOL =
-# 0.5 of the best f32 logit. bf16 weights and activations move the logits:
-# near 32, bf16 alone rounds a logit to a multiple of 0.125. So a near-tie
-# can pick another token, but a wrong kernel gives gaps of whole units.
-#
-# The engine runs in this process (VLLM_ENABLE_V1_MULTIPROCESSING=0), so
-# Triton's compile listener sees each kernel that the backend compiles.
+# Triton kernels compile with the applegpu backend. Greedy decoding is checked
+# against Hugging Face transformers in f32 on the CPU, fed the same tokens:
+# each of vLLM's tokens must be within TOL of the best f32 logit.
 #
 # REQUIRES: apple-triton-plugin, triton-applegpu, vllm, mps, vllm-applegpu, qwen3-0.6b
 # RUN: rm -rf %t
@@ -25,6 +17,9 @@ import torch
 import triton
 
 MODEL = "Qwen/Qwen3-0.6B"
+# bf16 weights and activations move the logits: near 32, bf16 alone rounds a
+# logit to a multiple of 0.125. So a near-tie can pick another token, but a
+# wrong kernel gives gaps of whole units.
 TOL = 0.5
 PROMPTS = [
     "The capital of France is",
@@ -36,6 +31,8 @@ PROMPTS = [
 compiled = set()
 
 
+# Records each kernel that Triton compiles. The engine runs in this process
+# (VLLM_ENABLE_V1_MULTIPROCESSING=0), so the listener sees them all.
 def listener(src, metadata, metadata_group, times, cache_hit):
     compiled.add(src.fn.__name__ if hasattr(src, "fn") else metadata["name"])
 
@@ -86,7 +83,7 @@ print("PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)
 
 # The runner's kernels, vLLM's attention and its KV-cache write all compile
-# with the backend. The listener prints the names in alphabetical order.
+# with the backend. The names print in alphabetical order.
 # CHECK: platform: AppleGPUPlatform
 # CHECK: compiled by applegpu:
 # CHECK-SAME: _apply_write_kernel

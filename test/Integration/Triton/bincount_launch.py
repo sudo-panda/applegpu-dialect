@@ -1,21 +1,13 @@
-# Checks that vLLM's own bincount, which launches _bincount_kernel through
-# Triton with BLOCK_SIZE 1024, gives on MPS tensors the prompt_bin_mask and
-# output_bin_counts that a torch reference gives, in every element.
-#
-# At BLOCK_SIZE 1024 the kernel moves its tensors of pointers between two
-# layouts before each atomic, through threadgroup memory. For each request in
-# the batch, bincount first zeroes its two rows. Then bit (token % 32) of
-# word (token // 32) of its prompt_bin_mask row is set for each token of its
-# prompt. Its output_bin_counts row counts each token after the prompt, up
-# to the prefill length. The rows of other requests keep their values, -1
-# and 99, so a write to the wrong row shows.
+# Checks that vLLM's own bincount gives a torch reference's prompt_bin_mask
+# and output_bin_counts on MPS tensors, in every element. At BLOCK_SIZE 1024,
+# _bincount_kernel moves its tensors of pointers to another layout before
+# each atomic, through threadgroup memory. The rows of requests outside the
+# batch keep their -1 and 99, so a write to the wrong row shows.
 #
 # REQUIRES: apple-triton-plugin, triton-applegpu, vllm, mps
 # RUN: rm -rf %t
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s | FileCheck %s
-# CHECK: prompt_bin_mask: ok
-# CHECK-NEXT: output_bin_counts: ok
 
 import sys
 
@@ -70,5 +62,7 @@ bincount(torch.tensor(BATCH, dtype=torch.int64, device="mps"), all_token_ids.to(
          int(prefill_len[BATCH].max()))
 ok = run_kernel.check("prompt_bin_mask", prompt_bin_mask, expected_mask)
 ok &= run_kernel.check("output_bin_counts", output_bin_counts, expected_counts)
+# CHECK: prompt_bin_mask: ok
+# CHECK-NEXT: output_bin_counts: ok
 
 sys.exit(0 if ok else 1)

@@ -1,30 +1,8 @@
-# Checks that vLLM's KV-cache write, reshape_and_cache_kernel_flash, runs on
-# MPS tensors through test/runners/run_kernel.py, and copies each token's key
-# and value into its slot of the paged KV cache.
-#
-# The constants are the ones vLLM's triton_reshape_and_cache_flash picks for
-# Qwen3-0.6B with kv_cache_dtype "auto": 8 KV heads, head size 128, KV blocks
-# of 16 tokens, TILE_SIZE = 1024 (the smallest power of 2 that holds 8 * 128
-# values) and 16 warps. The grid is vLLM's: (tokens, 1 tile). Each program
-# copies one token's 1024 keys and 1024 values. The test launches the kernel
-# itself, because that wrapper asks CUDA for the GPU's compute capability.
-#
-# The cache is laid out as vLLM's Triton attention backend views it in vLLM's
-# default layout. One tensor holds, for each block, slot and head, the 128
-# keys and then the 128 values. key_cache and value_cache are its two halves,
-# [blocks, 16 slots, 8 heads, 128]. key and value are views into one tensor of
-# each token's query, key and value, as the model's QKV projection makes them,
-# so their token stride is 4096, not 1024. Each stride is a multiple of 16,
-# and the kernel is compiled for that (`divisible`), as Triton's launcher does
-# for vLLM.
-#
-# Slot s is entry s % 16 of block s // 16. A slot of -1 marks a padding
-# token, which the kernel skips. The write only copies values, so the cache
-# must equal torch's copy exactly. The cache starts as NaN, so a slot that the
-# kernel writes by mistake, or misses, fails the check. One more NaN block on
-# each side of the cache (a margin block) is checked too. A token with slot -1
-# that the kernel did not skip would write the margin block before the cache,
-# since Triton's // and % round toward zero (block 0, entry -1).
+# Checks that vLLM's KV-cache write, reshape_and_cache_kernel_flash, copies
+# each token's key and value into its slot of the paged KV cache, on MPS
+# tensors through test/runners/run_kernel.py. The write only copies, so the
+# cache must equal torch's copy exactly. The cache and one margin block on
+# each side start as NaN, so a slot written by mistake, or missed, fails.
 #
 # REQUIRES: apple-triton-plugin, mps, vllm
 # RUN: %triton_python %s %apple_triton_plugin | FileCheck %s
@@ -36,15 +14,21 @@ import torch
 import run_kernel
 import triton_to_ttgir
 
-# vLLM's kernels load only with a Triton backend named "cpu", as the usage
-# text of triton_to_ttgir.py says, so this comes before vLLM's import.
+# Adds an inactive Triton backend named "cpu" before vLLM's import, because
+# vLLM's macOS wheel turns Triton off without one.
 triton_to_ttgir.keep_vllm_triton_on()
 from vllm.v1.attention.ops import triton_reshape_and_cache_flash  # noqa: E402
 
+# The values that vLLM's triton_reshape_and_cache_flash picks for Qwen3-0.6B
+# with kv_cache_dtype "auto". TILE_SIZE is the smallest power of 2 that holds
+# 8 * 128 values. The test launches the kernel itself, because that wrapper
+# asks CUDA for the GPU's compute capability.
 Q_HEADS, KV_HEADS, HEAD_SIZE, BLOCK_SIZE = 16, 8, 128, 16
 NUM_BLOCKS = 32  # KV blocks in the cache
 TILE_SIZE = 1024
 
+# Each of these strides is a multiple of 16, and the kernel is compiled for
+# that, as Triton's launcher does for vLLM.
 DIVISIBLE = ("key_stride", "value_stride", "block_stride", "head_stride", "page_stride")
 
 
@@ -74,14 +58,18 @@ def check_write(label, slots, dtype=torch.bfloat16):
     torch.manual_seed(0)
     tokens = len(slots)
     qkv = torch.randn(tokens, (Q_HEADS + 2 * KV_HEADS) * HEAD_SIZE, dtype=dtype)
-    # Holds the cache between its two margin blocks.
+    # Holds the cache between its two margin blocks. The cache is laid out as
+    # vLLM's Triton attention backend views it: for each block, slot and head,
+    # the 128 keys, then the 128 values.
     padded = torch.full((NUM_BLOCKS + 2, BLOCK_SIZE, KV_HEADS, 2 * HEAD_SIZE), float("nan"),
                         dtype=dtype)
     slot_mapping = torch.tensor(slots, dtype=torch.int64)
 
     def split(qkv, padded):
         """Returns key, value, key_cache and value_cache, as views of `qkv`
-        and of the cache inside `padded`."""
+        and of the cache inside `padded`. `qkv` holds each token's query, key
+        and value, as the model's QKV projection makes them, so the token
+        stride of key and value is 4096, not 1024."""
         q_size, kv_size = Q_HEADS * HEAD_SIZE, KV_HEADS * HEAD_SIZE
         key = qkv[:, q_size:q_size + kv_size].view(tokens, KV_HEADS, HEAD_SIZE)
         value = qkv[:, q_size + kv_size:].view(tokens, KV_HEADS, HEAD_SIZE)
@@ -95,7 +83,8 @@ def check_write(label, slots, dtype=torch.bfloat16):
     key_cache[blocks, offsets] = key[written]
     value_cache[blocks, offsets] = value[written]
 
-    # Runs the same write on the GPU.
+    # Runs the same write on the GPU, with vLLM's grid: one program for each
+    # token, which copies its 1024 keys and 1024 values.
     qkv, padded, slot_mapping = (t.to("mps") for t in (qkv, padded, slot_mapping))
     key, value, key_cache, value_cache = split(qkv, padded)
     one = torch.ones(1, device="mps")  # the unused FP8 scales
@@ -125,8 +114,9 @@ passed &= check_write("decode", [0, 17, 95, 255, 511])
 # CHECK-NEXT: decode: ok
 
 # Padding: tokens with slot -1, as at the end of a padded batch, are skipped.
-# Their keys and values must not reach the cache or the margin blocks, which
-# stay NaN.
+# Their keys and values must not reach the cache or the margin blocks. A token
+# that the kernel did not skip would write the margin block before the cache,
+# since Triton's // and % round toward zero (block 0, entry -1).
 passed &= check_write("padding", [3, -1, 200, -1, -1, 64])
 # CHECK-NEXT: padding: ok
 

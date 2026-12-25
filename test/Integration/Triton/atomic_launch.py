@@ -1,24 +1,13 @@
-# Checks, on the GPU, that Triton's atomics launched through Triton's own
-# kernel[grid](...) give torch's results, with the default order (acq_rel at
-# gpu scope) unless a case says otherwise.
-#
-# Every result is exact: the atomics are on integers, or add small integers
-# in float32, whose sums are exact in any order. Each kernel runs in many
-# programs, so many threads update one place at the same time.
+# Checks, on the GPU, that Triton's atomics give torch's results, launched
+# through Triton's own kernel[grid](...). Each uses the default order (acq_rel
+# at gpu scope) unless its case says otherwise. Every result is exact: the
+# atomics are on integers, or add small integers in float32, whose sums are
+# exact in any order. Many threads update one place at the same time.
 #
 # REQUIRES: apple-triton-plugin, triton-applegpu, mps
 # RUN: rm -rf %t
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s | FileCheck %s
-# CHECK: histogram: ok
-# CHECK-NEXT: histogram, 8 threads per element: ok
-# CHECK-NEXT: bit mask: ok
-# CHECK-NEXT: max: ok
-# CHECK-NEXT: min: ok
-# CHECK-NEXT: fadd: ok
-# CHECK-NEXT: one add per program: ok
-# CHECK-NEXT: old values: ok
-# CHECK-NEXT: counters after old values: ok
 
 import sys
 
@@ -49,12 +38,14 @@ hist = torch.zeros(5, dtype=torch.int32, device="mps")
 histogram_kernel[(triton.cdiv(10000, 128),)](values.to("mps"), hist, 10000, BLOCK=128)
 expected = torch.bincount(values, minlength=5).to(torch.int32)
 ok &= run_kernel.check("histogram", hist, expected)
+# CHECK: histogram: ok
 
 # 16 elements in 128 threads: each element is in 8 threads (2 lanes of each
 # of 4 SIMD-groups), and only one of them may add.
 hist.zero_()
 histogram_kernel[(triton.cdiv(10000, 16),)](values.to("mps"), hist, 10000, BLOCK=16)
 ok &= run_kernel.check("histogram, 8 threads per element", hist, expected)
+# CHECK-NEXT: histogram, 8 threads per element: ok
 
 
 # The bit mask of vLLM's _bincount_kernel: for each token, tl.atomic_or sets
@@ -78,6 +69,7 @@ for token in tokens.unique().tolist():
     expected[token // 32] |= 1 << (token % 32)
 expected = torch.where(expected >= 2**31, expected - 2**32, expected).to(torch.int32)
 ok &= run_kernel.check("bit mask", words, expected)
+# CHECK-NEXT: bit mask: ok
 
 
 # Signed tl.atomic_max and tl.atomic_min of each value into slot
@@ -101,6 +93,8 @@ ok &= run_kernel.check("max", maxima, torch.full((8,), -(2**31), dtype=torch.int
                        .scatter_reduce(0, slots, values, "amax"))
 ok &= run_kernel.check("min", minima, torch.full((8,), 2**31 - 1, dtype=torch.int32)
                        .scatter_reduce(0, slots, values, "amin"))
+# CHECK-NEXT: max: ok
+# CHECK-NEXT: min: ok
 
 
 # tl.atomic_add of float32 values into slot (index % 8). Float atomics get 4
@@ -119,6 +113,7 @@ out = torch.zeros(8, dtype=torch.float32, device="mps")
 fadd_kernel[(triton.cdiv(20000, 1024),)](x.to("mps"), out, 20000, BLOCK=1024)
 expected = torch.zeros(8).scatter_add(0, torch.arange(20000) % 8, x)
 ok &= run_kernel.check("fadd", out, expected)
+# CHECK-NEXT: fadd: ok
 
 
 # A scalar tl.atomic_add, which every thread of a program holds: only one
@@ -131,6 +126,7 @@ def count_kernel(count_ptr):
 count = torch.zeros(1, dtype=torch.int32, device="mps")
 count_kernel[(1000,)](count)
 ok &= run_kernel.check("one add per program", count, torch.tensor([1000], dtype=torch.int32))
+# CHECK-NEXT: one add per program: ok
 
 
 # The old values that tl.atomic_add returns. Each of 50 programs adds 1 to
@@ -153,5 +149,7 @@ ok &= run_kernel.check("old values", olds.cpu().sort(dim=0).values,
                        torch.arange(50, dtype=torch.int32)[:, None].expand(50, 1000))
 ok &= run_kernel.check("counters after old values", counters,
                        torch.full((1000,), 50, dtype=torch.int32))
+# CHECK-NEXT: old values: ok
+# CHECK-NEXT: counters after old values: ok
 
 sys.exit(0 if ok else 1)
