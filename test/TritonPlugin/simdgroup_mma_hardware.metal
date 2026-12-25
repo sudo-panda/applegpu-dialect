@@ -1,21 +1,8 @@
-// Checks #apple_tt.simdgroup_mma against the GPU, for float, half and bfloat.
-// The kernel below runs on one SIMD-group and writes three buffers; the
-// checker compares them with the layout the plugin computes, read with
-// triton-tensor-layout, so the expected positions are never typed by hand:
-//
-// 1. loaded: a matrix holding 0..63 is loaded with simdgroup_load, and each
-//    lane writes its two thread_elements(). This is where the hardware puts
-//    each element; it must match the plugin's result layout and both of its
-//    operand layouts.
-// 2. positions: where this kernel believes each lane's elements are, from the
-//    same bit mapping as fragment() in AppleTTDialect.cpp. It must also match
-//    the plugin, so that part 3 tests the plugin's mapping.
-// 3. product: each lane writes A and B straight into its fragments at those
-//    positions, with no simdgroup_load, as the lowering will do for values
-//    computed in registers (attention's P), then multiplies. The stored
-//    product must equal A x B computed on the CPU, which holds only if the
-//    multiply reads A and B where the operand layouts say they are.
-//
+// Checks #apple_tt.simdgroup_mma against the GPU it runs on, for float, half
+// and bfloat. The kernel runs on one SIMD-group and writes three buffers. The
+// checker compares them with the layout that the plugin computes, read with
+// triton-tensor-layout, so no expected position is typed by hand. Every Apple
+// GPU is expected to pass: a failure means that its fragments differ.
 // REQUIRES: gpu
 // RUN: xcrun -sdk macosx metal -std=metal3.1 -c %s -o %t.air
 // RUN: xcrun -sdk macosx metallib %t.air -o %t.metallib
@@ -49,7 +36,10 @@ static float bValue(uint k, uint n) { return float(int((3 * k + n) % 7) - 3); }
 template <typename T>
 static void fragments(device float *loaded, device float *positions,
                       device float *product, threadgroup T *tile, uint lane) {
-  // 1. The hardware's placement.
+  // 1. loaded: where the hardware puts each element. simdgroup_load reads a
+  // matrix that holds 0..63, and each lane writes its two thread_elements().
+  // This must match the plugin's result layout and both of its operand
+  // layouts.
   for (uint i = lane; i < 64; i += 32)
     tile[i] = T(float(i));
   threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -58,13 +48,17 @@ static void fragments(device float *loaded, device float *positions,
   for (uint r = 0; r < 2; ++r)
     loaded[lane * 2 + r] = float(m.thread_elements()[r]);
 
-  // 2. The positions this kernel assumes.
+  // 2. positions: where this kernel assumes each lane's elements are. This
+  // must also match the plugin, so that part 3 tests the plugin's mapping.
   for (uint r = 0; r < 2; ++r) {
     uint2 p = layoutPosition(lane, r);
     positions[lane * 2 + r] = float(p.x * 8 + p.y);
   }
 
-  // 3. Operands placed by those positions, multiplied.
+  // 3. product: each lane writes A and B straight into its fragments at those
+  // positions, as the lowering does for values in registers (attention's P),
+  // then multiplies. The product equals A x B, computed on the CPU, only if
+  // the multiply reads A and B where the operand layouts say they are.
   simdgroup_matrix<T, 8, 8> a, b;
   simdgroup_matrix<T, 8, 8> c = make_filled_simdgroup_matrix<T, 8, 8>(T(0.0f));
   for (uint r = 0; r < 2; ++r) {

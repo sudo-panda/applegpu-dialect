@@ -1,3 +1,5 @@
+// Checks that the verifiers reject #apple_tt.simdgroup_mma layouts that break
+// its rules or disagree with their module, each with one error.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file -verify-diagnostics
 

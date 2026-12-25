@@ -1,7 +1,8 @@
-// Checks that lit -D applegpu_metal_validation=shader fails a GPU test whose
-// kernel reads past the end of a buffer, and that the test passes without
-// it. Each run takes Integration/Inputs/out_of_bounds_run.mlir, which lit
-// does not run by itself, since it skips each Inputs folder.
+// Checks what lit -D applegpu_metal_validation does to a GPU test whose
+// kernel reads past the end of a buffer: =shader fails it, =api and no value
+// pass it, and any other value stops lit. Each run takes
+// Integration/Inputs/out_of_bounds_run.mlir, which lit does not run by
+// itself, since it skips each Inputs folder.
 // REQUIRES: gpu
 
 // Without the parameter, nothing checks the read, and the CHECK lines of the

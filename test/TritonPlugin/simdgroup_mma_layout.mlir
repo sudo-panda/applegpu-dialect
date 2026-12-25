@@ -1,9 +1,10 @@
-// Which lane holds which element of #apple_tt.simdgroup_mma and its dot
-// operands, printed by Triton's triton-tensor-layout ("T<lane>:<register>",
-// "|" between SIMD-groups that hold the same element). The 8x8 fragment is
-// the mapping measured on the GPU: each lane holds 2 adjacent elements of
-// one row.
+// Checks which lane holds which element of #apple_tt.simdgroup_mma and its
+// dot operands, as Triton's triton-tensor-layout prints them
+// ("T<lane>:<register>", "|" between SIMD-groups that hold the same element).
+// The 8x8 fragment is the hardware's, which simdgroup_mma_hardware.metal
+// checks on the GPU: each lane holds 2 adjacent elements of one row.
 
+// One SIMD-group holds one 8x8 fragment.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_tensor_layout \
 // RUN:   -l "#apple_tt.simdgroup_mma<{warpsPerCTA = [1, 1]}>" -t "tensor<8x8xf32>" \
 // RUN:   | FileCheck %s --check-prefix=FRAG

@@ -1,18 +1,45 @@
-// convert-triton-to-applegpu: scf.for whose iter_args include tensors. In
-// place of each tensor the loop carries one iter_arg per element the thread
-// holds, in the order of its registers, and its scf.yield yields them; a
-// pointer carried becomes a device pointer. Only the per-thread IR is checked.
+// Checks how convert-triton-to-applegpu converts an scf.for whose iter_args
+// include tensors. In place of each tensor, the loop carries one iter_arg for
+// each element the thread holds, in register order, and its scf.yield yields
+// them. A carried pointer becomes a device pointer. Only the per-thread IR is
+// checked.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file --convert-triton-to-applegpu > %t.mlir
 // RUN: FileCheck %s < %t.mlir
 // RUN: applegpu-opt %t.mlir -split-input-file > /dev/null
 
-// The kernel of test/Integration/Triton/accumulate.py as triton_to_ttgir.py
-// gives it with BLOCK = 512, 4 warps and n divisible by 16: a row of x added
-// up 512 elements at a time, in an accumulator tile and a tile of pointers
-// carried by the loop. Each thread holds 4 adjacent elements, so the loop
-// carries 4 floats and 4 pointers, and each load in it is a vector<4xf32>
-// through the first pointer.
+// The kernel of test/Integration/Triton/accumulate.py, as triton_to_ttgir.py
+// gives it with BLOCK = 512, 4 warps and n divisible by 16. The loop carries
+// an accumulator tile and a tile of pointers. Each thread holds 4 adjacent
+// elements, so the loop carries 4 floats and 4 pointers, and each load in it
+// is a vector<4xf32> through the first pointer.
+#blocked = #ttg.blocked<{sizePerThread = [4], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "apple:m1", "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @accumulate_kernel(%x: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %out: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %n: i32 {tt.divisibility = 16 : i32}) {
+    %c512 = arith.constant dense<512> : tensor<512xi32, #blocked>
+    %c512_i32 = arith.constant 512 : i32
+    %c0_i32 = arith.constant 0 : i32
+    %zeros = arith.constant dense<0.000000e+00> : tensor<512xf32, #blocked>
+    %pid = tt.get_program_id x : i32
+    %offsets = tt.make_range {end = 512 : i32, start = 0 : i32} : tensor<512xi32, #blocked>
+    %row = arith.muli %pid, %n : i32
+    %xrow = tt.addptr %x, %row : !tt.ptr<f32>, i32
+    %xs = tt.splat %xrow : !tt.ptr<f32> -> tensor<512x!tt.ptr<f32>, #blocked>
+    %xp = tt.addptr %xs, %offsets : tensor<512x!tt.ptr<f32>, #blocked>, tensor<512xi32, #blocked>
+    %sum:2 = scf.for %k = %c0_i32 to %n step %c512_i32 iter_args(%acc = %zeros, %ptrs = %xp) -> (tensor<512xf32, #blocked>, tensor<512x!tt.ptr<f32>, #blocked>) : i32 {
+      %v = tt.load %ptrs : tensor<512x!tt.ptr<f32>, #blocked>
+      %next_acc = arith.addf %acc, %v : tensor<512xf32, #blocked>
+      %next_ptrs = tt.addptr %ptrs, %c512 : tensor<512x!tt.ptr<f32>, #blocked>, tensor<512xi32, #blocked>
+      scf.yield %next_acc, %next_ptrs : tensor<512xf32, #blocked>, tensor<512x!tt.ptr<f32>, #blocked>
+    }
+    %start = arith.muli %pid, %c512_i32 : i32
+    %orow = tt.addptr %out, %start : !tt.ptr<f32>, i32
+    %os = tt.splat %orow : !tt.ptr<f32> -> tensor<512x!tt.ptr<f32>, #blocked>
+    %op = tt.addptr %os, %offsets : tensor<512x!tt.ptr<f32>, #blocked>, tensor<512xi32, #blocked>
+    tt.store %op, %sum#0 : tensor<512x!tt.ptr<f32>, #blocked>
+    tt.return
+  }
+}
 // CHECK-LABEL: gpu.func @accumulate_kernel
 // CHECK-SAME: (%[[X:.*]]: !applegpu.ptr<f32, device>, %[[OUT:.*]]: !applegpu.ptr<f32, device>, %[[N:.*]]: i32)
 // CHECK: %[[C512:.*]] = arith.constant 512 : i32
@@ -46,33 +73,6 @@
 // CHECK: %[[W:.*]] = vector.from_elements %[[SUM]]#0, %[[SUM]]#1, %[[SUM]]#2, %[[SUM]]#3 : vector<4xf32>
 // CHECK-NEXT: applegpu.store %[[W]], %{{.*}} : vector<4xf32>, !applegpu.ptr<f32, device>
 // CHECK-NEXT: gpu.return
-#blocked = #ttg.blocked<{sizePerThread = [4], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
-module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "apple:m1", "ttg.threads-per-warp" = 32 : i32} {
-  tt.func public @accumulate_kernel(%x: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %out: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %n: i32 {tt.divisibility = 16 : i32}) {
-    %c512 = arith.constant dense<512> : tensor<512xi32, #blocked>
-    %c512_i32 = arith.constant 512 : i32
-    %c0_i32 = arith.constant 0 : i32
-    %zeros = arith.constant dense<0.000000e+00> : tensor<512xf32, #blocked>
-    %pid = tt.get_program_id x : i32
-    %offsets = tt.make_range {end = 512 : i32, start = 0 : i32} : tensor<512xi32, #blocked>
-    %row = arith.muli %pid, %n : i32
-    %xrow = tt.addptr %x, %row : !tt.ptr<f32>, i32
-    %xs = tt.splat %xrow : !tt.ptr<f32> -> tensor<512x!tt.ptr<f32>, #blocked>
-    %xp = tt.addptr %xs, %offsets : tensor<512x!tt.ptr<f32>, #blocked>, tensor<512xi32, #blocked>
-    %sum:2 = scf.for %k = %c0_i32 to %n step %c512_i32 iter_args(%acc = %zeros, %ptrs = %xp) -> (tensor<512xf32, #blocked>, tensor<512x!tt.ptr<f32>, #blocked>) : i32 {
-      %v = tt.load %ptrs : tensor<512x!tt.ptr<f32>, #blocked>
-      %next_acc = arith.addf %acc, %v : tensor<512xf32, #blocked>
-      %next_ptrs = tt.addptr %ptrs, %c512 : tensor<512x!tt.ptr<f32>, #blocked>, tensor<512xi32, #blocked>
-      scf.yield %next_acc, %next_ptrs : tensor<512xf32, #blocked>, tensor<512x!tt.ptr<f32>, #blocked>
-    }
-    %start = arith.muli %pid, %c512_i32 : i32
-    %orow = tt.addptr %out, %start : !tt.ptr<f32>, i32
-    %os = tt.splat %orow : !tt.ptr<f32> -> tensor<512x!tt.ptr<f32>, #blocked>
-    %op = tt.addptr %os, %offsets : tensor<512x!tt.ptr<f32>, #blocked>, tensor<512xi32, #blocked>
-    tt.store %op, %sum#0 : tensor<512x!tt.ptr<f32>, #blocked>
-    tt.return
-  }
-}
 
 // -----
 
@@ -81,6 +81,31 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
 // gives it with BLOCK = 256, 4 warps and n not known to be divisible: the
 // loop carries the pointer and the 2 floats a thread holds, and each element
 // is loaded in an scf.if on its own mask, inside the loop.
+#blocked = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "apple:m1", "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @masked_kernel(%x: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %out: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %n: i32) {
+    %zeros = arith.constant dense<0.000000e+00> : tensor<256xf32, #blocked>
+    %c0_i32 = arith.constant 0 : i32
+    %c256_i32 = arith.constant 256 : i32
+    %offsets = tt.make_range {end = 256 : i32, start = 0 : i32} : tensor<256xi32, #blocked>
+    %ns = tt.splat %n : i32 -> tensor<256xi32, #blocked>
+    %sum:2 = scf.for %k = %c0_i32 to %n step %c256_i32 iter_args(%p = %x, %acc = %zeros) -> (!tt.ptr<f32>, tensor<256xf32, #blocked>) : i32 {
+      %ks = tt.splat %k : i32 -> tensor<256xi32, #blocked>
+      %indices = arith.addi %ks, %offsets : tensor<256xi32, #blocked>
+      %mask = arith.cmpi slt, %indices, %ns : tensor<256xi32, #blocked>
+      %ps = tt.splat %p : !tt.ptr<f32> -> tensor<256x!tt.ptr<f32>, #blocked>
+      %xp = tt.addptr %ps, %offsets : tensor<256x!tt.ptr<f32>, #blocked>, tensor<256xi32, #blocked>
+      %v = tt.load %xp, %mask : tensor<256x!tt.ptr<f32>, #blocked>
+      %next_acc = arith.addf %acc, %v : tensor<256xf32, #blocked>
+      %next_p = tt.addptr %p, %c256_i32 : !tt.ptr<f32>, i32
+      scf.yield %next_p, %next_acc : !tt.ptr<f32>, tensor<256xf32, #blocked>
+    }
+    %os = tt.splat %out : !tt.ptr<f32> -> tensor<256x!tt.ptr<f32>, #blocked>
+    %op = tt.addptr %os, %offsets : tensor<256x!tt.ptr<f32>, #blocked>, tensor<256xi32, #blocked>
+    tt.store %op, %sum#1 : tensor<256x!tt.ptr<f32>, #blocked>
+    tt.return
+  }
+}
 // CHECK-LABEL: gpu.func @masked_kernel
 // CHECK-SAME: (%[[X:.*]]: !applegpu.ptr<f32, device>, %[[OUT:.*]]: !applegpu.ptr<f32, device>, %[[N:.*]]: i32)
 // CHECK: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f32
@@ -114,28 +139,3 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
 // CHECK-NEXT:   scf.yield %[[NEXT]], %[[S0]], %[[S1]] : !applegpu.ptr<f32, device>, f32, f32
 // CHECK-NEXT: }
 // CHECK: vector.from_elements %[[SUM]]#1, %[[SUM]]#2 : vector<2xf32>
-#blocked = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
-module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "apple:m1", "ttg.threads-per-warp" = 32 : i32} {
-  tt.func public @masked_kernel(%x: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %out: !tt.ptr<f32> {tt.divisibility = 16 : i32}, %n: i32) {
-    %zeros = arith.constant dense<0.000000e+00> : tensor<256xf32, #blocked>
-    %c0_i32 = arith.constant 0 : i32
-    %c256_i32 = arith.constant 256 : i32
-    %offsets = tt.make_range {end = 256 : i32, start = 0 : i32} : tensor<256xi32, #blocked>
-    %ns = tt.splat %n : i32 -> tensor<256xi32, #blocked>
-    %sum:2 = scf.for %k = %c0_i32 to %n step %c256_i32 iter_args(%p = %x, %acc = %zeros) -> (!tt.ptr<f32>, tensor<256xf32, #blocked>) : i32 {
-      %ks = tt.splat %k : i32 -> tensor<256xi32, #blocked>
-      %indices = arith.addi %ks, %offsets : tensor<256xi32, #blocked>
-      %mask = arith.cmpi slt, %indices, %ns : tensor<256xi32, #blocked>
-      %ps = tt.splat %p : !tt.ptr<f32> -> tensor<256x!tt.ptr<f32>, #blocked>
-      %xp = tt.addptr %ps, %offsets : tensor<256x!tt.ptr<f32>, #blocked>, tensor<256xi32, #blocked>
-      %v = tt.load %xp, %mask : tensor<256x!tt.ptr<f32>, #blocked>
-      %next_acc = arith.addf %acc, %v : tensor<256xf32, #blocked>
-      %next_p = tt.addptr %p, %c256_i32 : !tt.ptr<f32>, i32
-      scf.yield %next_p, %next_acc : !tt.ptr<f32>, tensor<256xf32, #blocked>
-    }
-    %os = tt.splat %out : !tt.ptr<f32> -> tensor<256x!tt.ptr<f32>, #blocked>
-    %op = tt.addptr %os, %offsets : tensor<256x!tt.ptr<f32>, #blocked>, tensor<256xi32, #blocked>
-    tt.store %op, %sum#1 : tensor<256x!tt.ptr<f32>, #blocked>
-    tt.return
-  }
-}

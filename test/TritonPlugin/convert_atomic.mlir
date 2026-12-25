@@ -63,8 +63,8 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
     // CHECK: applegpu.store %[[OLD1]], %[[XP1]]
 
     // release: the fences and the barrier only before the atomic. Every
-    // thread holds a scalar, so only thread 0, whose number has none of the
-    // 31 lane bits set, updates it.
+    // thread holds the scalar, so only the thread whose lane bits (mask 31)
+    // are all 0 updates it: thread 0, in this one SIMD-group.
     %c1 = arith.constant 1 : i32
     %2 = tt.atomic_rmw exch, release, gpu, %c, %c1 : (!tt.ptr<i32>, i32) -> i32
     // CHECK-NEXT: %[[ONE:.*]] = arith.constant 1 : i32
