@@ -1,4 +1,4 @@
-"""Run a @triton.jit kernel on PyTorch's MPS tensors, and compare its results with torch.
+"""Runs a @triton.jit kernel on PyTorch's MPS tensors, and compares its results with torch.
 
 Usage, in a Python test:
   import run_kernel
@@ -8,29 +8,7 @@ Usage, in a Python test:
   kernel(grid, x, out, n)            # or by name: kernel(grid, x_ptr=x, ...)
   run_kernel.check("f32", out, expected, atol=0.0, rtol=0.0)
 
-kernel.msl holds the MSL, and kernel.metadata the kernel's entry in the JSON.
-
-Kernel compiles the kernel in this process, with the passes and the
-specialization of triton_to_ttgir.py --emit msl (see its usage text), and
-the plugin at PLUGIN.
-
-Kernel loads the MSL, and a call binds the arguments and launches the
-kernel, as the applegpu backend's driver does (see the usage text of
-triton-plugin/triton_applegpu/driver.py), with these differences:
-- Positional arguments follow the JSON slots. Keyword arguments use the
-  JSON names.
-- A buffer's storage offset must be a multiple of 16 bytes, and so must an
-  argument in `divisible`, because Kernel declares both divisible by 16.
-- `grid` is the number of programs: an int, or a tuple of up to 3 ints.
-The call raises TypeError or ValueError on an argument that does not fit.
-
-check prints "<label>: ok" when `actual` equals `expected` within
-atol + rtol * |expected|, as torch.testing.assert_close checks it, with NaN
-equal to NaN. Otherwise it prints "<label>: FAIL" and torch's report. It
-returns True when they match.
-
-To run a test by hand, put this folder and triton-plugin/ on PYTHONPATH, as
-test/lit.cfg.py does:
+To run such a test by hand, with this folder and triton-plugin/ on PYTHONPATH:
   PYTHONPATH=test/runners:triton-plugin .venv/bin/python \\
       test/Integration/Triton/vector_add_mps.py build/triton-plugin/libAppleTritonPlugin.dylib
 """
@@ -49,6 +27,11 @@ MISSING = object()
 
 
 class Kernel:
+    """Compiles `kernel` in this process, as triton_to_ttgir.py --emit msl does
+    with the plugin library `plugin`, and loads the MSL. `signature`,
+    `constexprs` and `divisible` are as in triton_to_ttgir.specialize. Holds
+    the MSL in .msl, and the kernel's entry of the JSON in .metadata."""
+
     def __init__(self, kernel, plugin, signature, constexprs=None, divisible=(),
                  num_warps=4, target="apple:m1"):
         self.divisible = set(divisible)
@@ -72,6 +55,11 @@ class Kernel:
                 f"its Metal pipeline allows {self.function.max_threads_per_threadgroup}")
 
     def __call__(self, grid, *args, **kwargs):
+        """Binds the arguments and launches the kernel, as the Triton backend's
+        driver does. Positional arguments follow the JSON slots, and keyword
+        arguments use the JSON names. `grid` is the number of programs: an int,
+        or up to 3 ints. Raises TypeError or ValueError on an argument that does
+        not fit, such as a buffer offset that is not a multiple of 16 bytes."""
         arguments = self.metadata["arguments"]
         if len(args) > len(arguments):
             raise TypeError(f"expected {len(arguments)} arguments, got {len(args)}")
@@ -105,6 +93,9 @@ class Kernel:
 
 
 def check(label, actual, expected, atol=0.0, rtol=0.0):
+    """Prints "<label>: ok" and returns True when `actual` equals `expected`
+    within atol + rtol * |expected|, as torch.testing.assert_close checks, with
+    NaN equal to NaN. Otherwise prints "<label>: FAIL" and torch's report."""
     try:
         torch.testing.assert_close(actual.cpu(), expected, atol=atol, rtol=rtol, equal_nan=True)
     except AssertionError as error:
@@ -116,13 +107,10 @@ def check(label, actual, expected, atol=0.0, rtol=0.0):
 
 def time_per_call(fn, seconds=0.2):
     """Returns the wall-clock seconds per call of `fn`, which adds work to
-    PyTorch's MPS stream, such as a launch or torch.matmul.
-
-    Times 5 to 1000 calls in a row, about `seconds` in all, between two
-    torch.mps.synchronize() calls, after two warm-up calls. The calls do not
-    wait for the GPU, so the time is about the larger of a call's GPU time
-    and its CPU time (Python launch code and encoding).
-    """
+    PyTorch's MPS stream, such as a launch or torch.matmul. Times 5 to 1000
+    calls in a row, about `seconds` in all, after two warm-up calls. The calls
+    do not wait for the GPU, so the time is about the larger of a call's GPU
+    time and its CPU time (Python launch code and encoding)."""
     for _ in range(2):
         fn()
     torch.mps.synchronize()

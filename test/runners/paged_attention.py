@@ -44,17 +44,10 @@ def reference(batch, query_lens, seq_lens, starts):
 
 def make_batch(query_lens, seq_lens):
     """Returns a batch whose sequence i has query_lens[i] new tokens after
-    seq_lens[i] - query_lens[i] cached ones, with these CPU tensors:
-    - query: [tokens, 16, 128] bf16, the new tokens of all sequences in order;
-    - key_cache, value_cache: [64 blocks, 16 slots (the tokens of a block),
-      8 KV heads, 128] bf16;
-    - table: [sequences, 48] int32, vLLM's block table. Each sequence takes
-      the next of the 64 blocks in a random order;
-    - starts: [sequences + 1] int32, the first token of each sequence (vLLM's
-      query_start_loc);
-    - seq_lens: [sequences] int32.
-    Seeds torch's generator first, so the same lengths give the same batch.
-    """
+    seq_lens[i] - query_lens[i] cached ones, as CPU tensors from torch's seed
+    0: bf16 query [tokens, 16, 128] and key_cache and value_cache [64 blocks,
+    16 slots, 8, 128]; int32 table [sequences, 48] (vLLM's block table), starts
+    (vLLM's query_start_loc) and seq_lens; and expected and weighted (reference)."""
     torch.manual_seed(0)
     starts = [0]
     for query_len in query_lens:
@@ -77,23 +70,11 @@ def make_batch(query_lens, seq_lens):
 
 
 def check(label, output, batch):
-    """Compares `output` ([tokens, 16, 128], on any device) with the batch's
-    torch attention, computed in f32 with causal masks. Prints "<label>: ok"
-    or "<label>: FAIL" (see run_kernel.check), then "<label>: RMS error <r>
-    times that of the exact answer in bf16". Returns True when the output is
-    within the bound.
-
-    The bound: vLLM's attention rounds to bf16 twice, the softmax weight w_j
-    of each key j before the P.V dot, and the output. Each rounding has a
-    relative error of at most 2^-8. So each output element is within
-    2^-8 * (sum of w_j * |V_j| + |reference|) of the reference, where V_j is
-    the same element of key j's value. The f32 sums and exp add far smaller
-    errors, so check allows 1.1 times this bound. A NaN fails.
-
-    r is the RMS (root mean square) error divided by that of the exact answer
-    rounded to bf16, the best a bf16 output can do. It shows how much the
-    kernel's roundings add; check does not test it.
-    """
+    """Prints "<label>: ok" and returns True when each element of `output`
+    ([tokens, 16, 128]) is within 2^-8 * (sum of w_j * |V_j| + |reference|), as
+    in reference(): the error of vLLM's two roundings to bf16, plus 10% for the
+    f32 sums and exp. Otherwise, or on a NaN, prints "<label>: FAIL". Then
+    prints the RMS error over that of the exact answer rounded to bf16."""
     # run_kernel.check compares each error, divided by its bound, with 0
     # within 1.
     error = (output.cpu().float() - batch.expected).abs()

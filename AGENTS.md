@@ -94,7 +94,7 @@ Each term has one meaning in this file.
 - Document each change where people read about it:
   - The behavior of an operation or a pass: in its TableGen description.
   - How a conversion lowers each operation: at the conversion pattern, not in the description of the pass.
-  - How a tool works: in its usage text.
+  - How to run a tool: in its usage text.
   - What a test checks: in its header.
   - A step that is complete or that changed: in `docs/plan.md`.
   - A new reason for a design decision: in `docs/design-faq.md`.

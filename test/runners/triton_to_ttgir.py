@@ -1,52 +1,29 @@
-"""Print the TTGIR of one @triton.jit kernel, compiled for an Apple GPU.
+"""Prints the IR of one @triton.jit kernel, compiled for an Apple GPU.
+
+Other helpers, such as run_kernel.py, import its specialize and compile_kernel.
 
 Usage:
-  triton_to_ttgir.py <kernel.py> <kernel-name>
+  PYTHONPATH=triton-plugin triton_to_ttgir.py <kernel.py> <kernel-name>
       --signature x_ptr=*fp32,n=i32 [--constexpr BLOCK=128,stride=1]
-      [--divisible n]
-      [--num-warps 4] [--target apple:m1] [--plugin PATH]
-      [--emit ttgir|applegpu|msl|metadata] [--triton-opt PATH]
+      [--divisible n] [--num-warps 4] [--target apple:<chip>] [--plugin PATH]
+      [--emit ttgir|applegpu|msl|metadata] [--vllm] [--triton-opt PATH]
 
-It compiles the kernel with the stages of the applegpu Triton backend, in
-triton-plugin/triton_applegpu/compiler.py: Triton's TTIR passes and its
-target-independent TTGIR passes, with 32 threads per warp. The output is the
-generic form that applegpu-opt reads with --allow-unregistered-dialect,
-printed by triton-opt with --mlir-print-op-generic --mlir-print-local-scope
---mlir-print-debuginfo. triton_applegpu must be importable: lit puts
-triton-plugin/ on PYTHONPATH.
-
-Arguments are specialized as Triton's launcher does:
-- Pointer arguments get tt.divisibility = 16 (PyTorch allocations are aligned).
-- Integer arguments given a value with --constexpr become constants; pass the
-  ones that are 1 at run time (unit strides), as the launcher does.
-- Integer arguments named in --divisible get tt.divisibility = 16; name the
-  ones that are multiples of 16 at run time, as the launcher does.
-- Parameters left out take their default, when it is None or the parameter
-  is a tl.constexpr (Triton specializes both to constants).
-
-Constants are numbers, True, False or None (a pointer argument passed as None).
-
---plugin loads a Triton plugin (dialects and passes); its TTGIR pass,
-apple_accelerate_matmul, runs right after optimize_thread_locality.
-
---emit picks the stage printed, all compiled in this process: ttgir (the
-default), applegpu (the per-thread gpu + applegpu + standard IR from the
-plugin's convert_triton_to_applegpu and applegpu_expand_subgroup_reduce,
-then MLIR's canonicalizer, which removes the values nothing uses and turns a
-vector of one repeated value into vector.broadcast; applegpu-opt and
-applegpu-translate read this IR), msl (that IR through the plugin's
-apple_emit_msl, which stores the MSL on the module) or metadata (the JSON that
-apple_emit_msl stores next to the MSL, with the fields that
-translateToMSLMetadata in include/applegpu/Target/MSL/MSLEmitter.h gives).
-applegpu, msl and metadata need --plugin. These are the stages that Triton
-runs when it launches a kernel through the backend.
-
---vllm is for kernels in vLLM's sources. vLLM's macOS build turns Triton off
-(its kernels become placeholders) unless Triton has a backend named "cpu", so
-an inactive one is registered in this process before the kernel is loaded.
-
-Other helpers import load_plugin, specialize and compile_kernel to compile a
-kernel in their own process, as run_kernel.py does.
+  --signature   the runtime arguments and their Triton types
+  --constexpr   the arguments that become constants: numbers, True, False or
+                None (a pointer passed as None); give the integers that are 1
+                at run time, as Triton's launcher does
+  --divisible   the integer arguments that are multiples of 16 at run time
+  --num-warps   SIMD-groups per program
+  --target      the ttg.target of the module
+  --plugin      a Triton plugin library to load (dialects and passes)
+  --emit        the stage to print: ttgir (the default), applegpu (the
+                per-thread IR that applegpu-opt and applegpu-translate read),
+                msl, or metadata (the JSON of translateToMSLMetadata); all but
+                ttgir need --plugin
+  --vllm        the kernel is in vLLM's sources
+  --triton-opt  triton-opt from the same Triton, which prints the TTGIR in the
+                generic form that applegpu-opt reads with
+                --allow-unregistered-dialect
 """
 
 import argparse
@@ -106,6 +83,8 @@ class InactiveCompiler:
 
 
 def keep_vllm_triton_on():
+    """Registers an inactive Triton backend named "cpu", because vLLM's macOS
+    build turns Triton off without one, and its kernels become placeholders."""
     from triton.backends import Backend, backends
     backends.setdefault("cpu", Backend(compiler=InactiveCompiler, driver=InactiveDriver))
 
@@ -127,13 +106,10 @@ def load_kernel(path, name):
 
 def specialize(kernel, given, constexprs, divisible):
     """Returns ASTSource's signature, constants and attributes for `kernel`,
-    specialized as the usage text says.
-
-    `given` maps runtime arguments to Triton types, such as {"n": "i32"}.
-    `constexprs` maps constant arguments to values. `divisible` names the
-    integer arguments that are multiples of 16. Exits on an argument that
-    `kernel` does not have, or that has neither a type nor a value.
-    """
+    from `given` ({"n": "i32"}), `constexprs` ({"BLOCK": 128}) and `divisible`
+    (names), as Triton's launcher specializes: each pointer and each name in
+    `divisible` gets tt.divisibility = 16, and an omitted parameter takes its
+    default when that is None or a tl.constexpr. Exits on a bad argument."""
     constexprs = dict(constexprs)
     unknown = [n for n in set(given) | set(constexprs) | divisible if n not in kernel.arg_names]
     if unknown:
@@ -162,12 +138,10 @@ def specialize(kernel, given, constexprs, divisible):
 
 def compile_kernel(kernel, signature, constexprs, attrs, num_warps, target, plugin_passes, emit):
     """Compiles `kernel` in this process up to the stage `emit`, as --emit
-    names it, and returns the module.
-
-    The arguments after `kernel` come from specialize and load_plugin.
-    `target` is the module's ttg.target, such as apple:m1. For msl and
-    metadata, the module holds both applegpu.msl and applegpu.metadata.
-    """
+    names it, and returns the module. The arguments after `kernel` come from
+    specialize and load_plugin, and `target` is the ttg.target apple:<chip>.
+    For msl and metadata, the module holds the attributes applegpu.msl and
+    applegpu.metadata."""
     chip = target.removeprefix("apple:")
     if chip == target:
         sys.exit(f"error: target '{target}' does not start with apple:")

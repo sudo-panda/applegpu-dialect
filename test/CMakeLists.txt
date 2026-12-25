@@ -1,8 +1,9 @@
-# Triton for the Triton tests (only with APPLEGPU_ENABLE_TRITON), used as
-# outside programs, never linked. When unset, they are looked for where
-# utils/setup.sh puts them: the repository's venv (.venv) and the Triton build
-# (APPLEGPU_TRITON_BUILD_DIR, from the top-level CMakeLists.txt). If not found,
-# the Triton tests are unsupported.
+# Configures lit for this build and adds the check-applegpu target.
+
+# Finds the Triton Python and triton-opt, which the Triton tests run as outside
+# programs. When the cache variables are unset, looks where utils/setup.sh puts
+# them: .venv and APPLEGPU_TRITON_BUILD_DIR. Without them, lit reports the
+# Triton tests as unsupported.
 if(APPLEGPU_ENABLE_TRITON)
   set(APPLEGPU_TRITON_PYTHON "" CACHE FILEPATH "Python interpreter that can import triton")
   set(APPLEGPU_TRITON_OPT "" CACHE FILEPATH "triton-opt from the same Triton build")
@@ -32,8 +33,8 @@ set(APPLEGPU_TEST_DEPENDS
         applegpu-translate
         )
 
-# GPU runner for test/Integration, used as %run_grid. Test helper only: it is
-# built into the test tree, not installed, and only on macOS.
+# Builds run-grid, the GPU runner of %run_grid, into the test tree. It is a test
+# helper, so it is not installed, and it needs Metal, so only macOS builds it.
 if(APPLE)
   enable_language(OBJCXX)
   add_executable(run-grid runners/run_grid.mm)

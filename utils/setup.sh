@@ -1,37 +1,21 @@
 #!/usr/bin/env bash
-# Set up everything needed to build and test this repository, then run the
-# tests. Dependencies go into deps/ and the Python venv into .venv (both
-# ignored by git), at the versions in utils/pins.txt:
-#
-#   .venv                     Python venv: lit (requirements.txt), and, unless
-#                             --no-triton, Triton and the Triton backend
-#                             triton-applegpu (triton-plugin/), both editable
-#   deps/triton               Triton (about 7 GB, ~30 min)
-#   LLVM and MLIR             the prebuilt LLVM that Triton's TRITON_TAG uses
-#                             (its cmake/llvm-info.json): Triton's own copy in
-#                             ~/.triton/llvm when it is there, otherwise
-#                             downloaded into deps/llvm-<hash>-<platform>-<build>
-#   deps/vllm-metal           with --with-vllm: vllm-metal, installed
-#                             (editable) into .venv with vLLM and torch
-#   build/                    this project
-#
-# Every step is skipped or incremental when it is already done, so rerunning
-# the script is fast. After changing utils/pins.txt, rerun it to update.
+# Sets up everything needed to build and test this repository, at the versions
+# in utils/pins.txt, then runs the tests. It skips each step that is done, so a
+# rerun after a change to utils/pins.txt updates only what changed.
 #
 # Usage: utils/setup.sh [--no-triton] [--with-vllm] [--llvm-build DIR] [--jobs N]
-#   --no-triton        skip Triton and build without Triton support: no Triton
-#                      code is built and no Triton test is run (only Triton's
-#                      llvm-info.json is fetched, to find the LLVM)
-#   --with-vllm        also install PyTorch, vLLM and vllm-metal into .venv
-#                      (macOS on Apple silicon, needs Triton and the Metal toolchain)
-#   --llvm-build DIR   use an LLVM/MLIR build of your own instead; it must be
-#                      built from the LLVM commit Triton uses, with MLIR
-#   --jobs N           parallel jobs for the Triton build (default: its own).
-#                      On a 16 GB Mac, use --jobs 4: Triton's default, twice
-#                      the number of cores, can hang it.
-#
-# Python: set PYTHON to the interpreter for the venv; the default is
-# python<PYTHON_VERSION> from utils/pins.txt, found on PATH.
+#   --no-triton        builds without Triton support: no Triton code is built,
+#                      and no Triton test runs
+#   --with-vllm        also installs PyTorch, vLLM and vllm-metal into .venv
+#                      (macOS on Apple silicon; needs Triton and the Metal
+#                      toolchain)
+#   --llvm-build DIR   uses your own LLVM and MLIR build, from the LLVM commit
+#                      that Triton uses
+#   --jobs N           the parallel jobs of the Triton build (default: Triton's,
+#                      twice the number of cores); with 16 GB of memory or
+#                      less, use 4, because the default can hang the Mac
+#   PYTHON=<python>    the Python for the venv (default: python<PYTHON_VERSION>
+#                      from utils/pins.txt, on PATH)
 
 set -euo pipefail
 
@@ -108,9 +92,9 @@ if [[ $with_triton == 1 ]]; then
 
   step "Building Triton (about 30 minutes the first time)"
   "$venv/bin/pip" install -q -r "$triton/python/requirements.txt"
-  # Without build isolation the build folder stays usable for incremental
-  # rebuilds. MAX_JOBS is set only with --jobs. TRITON_EXT_ENABLED=1 exports
-  # libtriton's symbols so that plugins (triton-plugin/) can load
+  # Builds without build isolation, so that the build folder stays usable for
+  # incremental rebuilds. TRITON_EXT_ENABLED=1 exports libtriton's symbols, so
+  # that plugins such as triton-plugin/ can load.
   (cd "$triton" && env TRITON_EXT_ENABLED=1 ${jobs:+MAX_JOBS=$jobs} \
       "$venv/bin/pip" install -q -e . --no-build-isolation)
   llvm_info=$(cat "$triton/cmake/llvm-info.json")
@@ -126,12 +110,12 @@ else
 fi
 
 # ---------------------------------------------------------------- LLVM
-# One LLVM: the one Triton's TRITON_TAG uses, named in its cmake/llvm-info.json
-# (commit, build number and a checksum per platform), prebuilt by Triton's
-# project, as Triton's own build downloads it.
+# Uses one LLVM: the prebuilt LLVM that Triton's cmake/llvm-info.json names at
+# TRITON_TAG, with its commit, build number and a checksum for each platform.
+# Takes Triton's own copy in ~/.triton/llvm when there is one.
 llvm_hash=$("$py" -c 'import json, sys; print(json.loads(sys.argv[1])["llvm_hash"])' "$llvm_info")
 
-# The commit an LLVM build was made from.
+# Prints the commit that an LLVM build was made from.
 llvm_revision() {
   sed -n 's/^#define LLVM_REVISION R"(\(.*\))"$/\1/p' "$1/include/llvm/Support/VCSRevision.h" 2>/dev/null || true
 }
@@ -186,17 +170,11 @@ revision=$(llvm_revision "$llvm_build")
 [[ $revision == "$llvm_hash" ]] || die "$llvm_build is LLVM ${revision:-of unknown commit}, but Triton $TRITON_TAG uses $llvm_hash"
 
 # ---------------------------------------------------------------- vLLM
-# vllm-metal publishes ready-built packages for only some Python versions, so
-# we install it from its sources in deps/vllm-metal, which works with any
-# version its pyproject.toml allows, the way its own install.sh does for a
-# source checkout:
-#   1. vLLM, from the package vLLM builds for macOS;
-#   2. vllm-metal, editable, so Python uses deps/vllm-metal directly;
-#   3. the nightly torch vllm-metal needs, which replaces vLLM's torch;
-#   4. vllm-metal's Metal kernels and C++ extensions, built on this machine.
-# Only VLLM_METAL_TAG is pinned here. vllm-metal names everything else: the
-# vLLM release in .github/vllm-release-tag.commit, torch in
-# vllm_metal/requirements-torch.txt, the rest in pyproject.toml.
+# Installs vllm-metal from its sources in deps/vllm-metal, as its install.sh
+# does for a source checkout, because its ready-built packages cover only some
+# Python versions. Only VLLM_METAL_TAG is pinned: vllm-metal names the vLLM
+# release (.github/vllm-release-tag.commit), torch
+# (vllm_metal/requirements-torch.txt) and the rest (pyproject.toml).
 if [[ $with_vllm == 1 ]]; then
   vllm_metal=$DEPS/vllm-metal
   if [[ ! -d $vllm_metal/.git ]]; then
@@ -213,7 +191,7 @@ if [[ $with_vllm == 1 ]]; then
   have=$("$py" -c 'from importlib.metadata import version; print(version("vllm").split("+")[0])' 2>/dev/null || true)
   if [[ v$have != "$vllm_tag" ]]; then
     step "Installing vLLM $vllm_tag (its macOS package)"
-    # The macOS arm64 wheel attached to that vLLM release on GitHub.
+    # Finds the macOS arm64 wheel of that vLLM release on GitHub.
     wheel=$(curl -fsSL "https://api.github.com/repos/vllm-project/vllm/releases/tags/$vllm_tag" | "$py" -c '
 import json, sys
 urls = [a["browser_download_url"] for a in json.load(sys.stdin)["assets"]
@@ -230,11 +208,9 @@ print(urls[0] if urls else "")') || die "could not read vLLM release $vllm_tag f
   "$venv/bin/pip" install -q -r "$vllm_metal/vllm_metal/requirements-torch.txt"
 
   step "Building vllm-metal's Metal kernels"
-  # Apple's clang, not whichever clang is first on PATH: torch builds the C++
-  # extensions with $CC/$CXX or `clang`, and another clang's own libc++ headers
-  # may not match the macOS SDK (with a Homebrew LLVM, <complex> can fail with
-  # "undeclared identifier 'INFINITY'"). /usr/bin/clang finds the
-  # SDK itself; the toolchain binary from `xcrun -f clang` does not.
+  # Builds with /usr/bin/clang, because torch builds the C++ extensions with
+  # $CC/$CXX or the first clang on PATH, whose libc++ headers may not match the
+  # macOS SDK. /usr/bin/clang finds the SDK itself, and `xcrun -f clang` does not.
   (cd "$vllm_metal" && export CC=/usr/bin/clang CXX=/usr/bin/clang++ \
       && "$py" -c 'from vllm_metal.metal.build import require_nax_sdk; require_nax_sdk()' \
       && "$py" -m vllm_metal.metal.build)

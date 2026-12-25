@@ -1,4 +1,5 @@
 // Runs one kernel from a .metallib over a 1-D grid and prints its buffers.
+// test/CMakeLists.txt builds it on macOS, and tests run it as %run_grid.
 //
 // Usage:
 //   run-grid <file.metallib> <kernel> <threadgroups> <threads-per-group> <arg>...
@@ -7,38 +8,19 @@
 //   <type>:<count>:<init>   buffer of <count> elements of <type>: f32 (float),
 //                           f16 (half), bf16 (bfloat) or i32 (int)
 //   i32:<value>             32-bit integer scalar, passed by value (setBytes)
-// So an i32 argument with one colon is a scalar, and with two a buffer.
 //
 // <init> sets the elements of a buffer:
 //   iota                    0, 1, 2, ...
 //   iota*<k>                0, k, 2k, ...
 //   fill=<v>                every element set to v
+// k and v are decimals, such as nan, -0 or 1.5, and integers for i32.
+// f32 elements round to float. f16 and bf16 elements must be exact in their
+// type, and i32 elements must fit in 32 bits, or run-grid stops with an error.
 //
-// For f32, k and v are decimals rounded to float, such as nan, -0 or the
-// exact 1.00000095367431640625, and element i of iota*<k> is float(i) * k
-// rounded to float. For f16 and bf16, k and v are decimals such as nan, inf
-// or -0, read as the nearest double, and every element must be exact in the
-// type: no rounding, and no overflow to infinity. So iota goes up to 2048 in
-// f16 and to 256 in bf16. For i32, k and v are decimal integers, and every
-// element must fit in 32 bits. run-grid stops with an error at the first
-// element that breaks these rules, such as fill=0.1 in f16, and names the
-// nearest value of the type.
-//
-// After the run, every buffer is printed to stdout, one element per line,
-// as "arg<i>[<j>] = <value>". An i32 prints as a signed decimal. A float
-// prints the fewest digits that read back as the same value of its type,
-// the nearest such decimal if there are several. It takes the fixed or the
-// scientific form, whichever is shorter (fixed on a tie), and a whole number
-// in the fixed form keeps all its digits, with ".0" added (3.0, -1.0). So
-// the f16 1 + 2^-10 prints as 1.001 (as f32: 1.0009766), the bf16 1 + 2^-7
-// as 1.01, and the f16 65504 as 65504.0. An f16 or bf16 NaN prints as nan or
-// -nan, by its sign. Python prints the same for an f32 when the value needs
-// no more digits as a float64 and its fixed form is the shorter: here
-// 1 + 2^-9 is 1.0019531 (Python: 1.001953125) and 2000000 is 2e+06 (Python:
-// 2000000.0). The GPU name goes to stderr, so stdout can be compared exactly
-// with a reference.
-//
-// Built by test/CMakeLists.txt on macOS and used in tests as %run_grid.
+// Output: each buffer on stdout, one element per line, as
+// "arg<i>[<j>] = <value>", with the fewest digits that read back as the same
+// value of its type (3.0, 1.001, 65504.0, 2e+06, nan). The GPU name goes to
+// stderr.
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -108,6 +90,10 @@ std::string withPoint(std::string text) {
   return text;
 }
 
+// Prints `value` with the fewest digits that read back as the same float, in
+// the fixed or the scientific form, whichever is shorter (fixed on a tie). So
+// it can differ from Python's float64 repr: 1 + 2^-9 prints as 1.0019531
+// (Python: 1.001953125), and 2000000 as 2e+06 (Python: 2000000.0).
 std::string formatFloat(float value) {
   char buffer[64];
   auto [end, ec] = std::to_chars(buffer, buffer + sizeof(buffer), value);
@@ -237,11 +223,10 @@ std::vector<int32_t> integerInitialValues(long long count,
 }
 
 // Prints `bits` of `type` as formatFloat prints a float, but with the fewest
-// digits that read back as the same value of `type`. A NaN prints as nan or
-// -nan. For each number of digits, it tries the nearest decimal, then the
-// decimal on the other side of the value. The second try matters only next
-// to a power of two: the gap below it is half the gap above, so a decimal
-// above can read back when a nearer one below does not.
+// digits that read back as the same value of `type`: the f16 1 + 2^-10 prints
+// as 1.001, and the f16 65504 as 65504.0. A NaN prints as nan or -nan. Next to
+// a power of two, the gap below is half the gap above, so the decimal on the
+// far side of the value can read back when the nearest one does not.
 std::string formatNarrow(uint16_t bits, const NarrowFloat &type) {
   double value = decodeNarrow(bits, type);
   if (std::isnan(value))

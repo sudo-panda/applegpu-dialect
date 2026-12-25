@@ -1,31 +1,16 @@
 """Measures attention's share of Qwen3-0.6B's time on one arm of the benchmark.
 
-Runs vLLM offline in one process (VLLM_ENABLE_V1_MULTIPROCESSING=0) and times
-generation with the arm's real attention ("full"), or with its attention
-replaced by output.zero_() and its KV-cache write skipped ("skip"):
-  mps       arm A, vllm-metal's MPS backend: replaces MPSAttentionImpl.forward,
-            which also writes the KV cache.
-  applegpu  arm B, our vLLM platform: replaces TritonAttentionImpl.forward, and
-            makes TritonAttentionImpl.do_kv_cache_update do nothing, since vLLM
-            calls that write separately for this backend.
-Outputs are wrong in "skip" mode, but with ignore_eos and a fixed max_tokens
-the rest of the work is the same, so full - skip bounds what any attention
-kernel costs end to end. Arm B uses this checkout, as run_arm.sh does: its
-build's Triton plugin (from build/test/lit.site.cfg.py) and its own
-triton-plugin/, first on sys.path. It refuses a plugin that `ninja -n` finds
-older than its sources, since the numbers would name the wrong code.
-
-Measures, on random prompts from a fixed seed, each three times after one
-warmup: a 4096-token prefill with batch 1, and a decode step after a 512-token
-prompt with batches 1 and 8 ((time for 257 tokens - time for 1) / 256). The
-JSON holds the arm, the mode and every time; run_all.sh runs this four times
-for each arm, full and skip in turn.
-
 Usage: <python> -I benchmarks/ablate_attention.py <mps|applegpu> <full|skip> <out.json>
-  <python> is the repository's .venv/bin/python (utils/setup.sh --with-vllm) or
-  another with vLLM and vllm-metal; a worktree has no .venv, so use the main
-  checkout's there. vLLM reads Qwen/Qwen3-0.6B from the Hugging Face cache
-  (HF_HUB_OFFLINE=1).
+  mps        arm A, vllm-metal's MPS backend
+  applegpu   arm B, our vLLM platform, with this checkout's build (arms.py)
+  full       times generation with the arm's attention
+  skip       times it with attention replaced by output.zero_() and no KV-cache
+             write, so the outputs are wrong
+  out.json   gets the arm, the mode and every time
+  <python>   the repository's .venv/bin/python (utils/setup.sh --with-vllm) or
+             another with vLLM and vllm-metal; a worktree has no .venv, so use
+             the main checkout's
+The model must be in the Hugging Face cache.
 """
 
 import json
@@ -56,6 +41,9 @@ def _skip(self, layer, query, key, value, kv_cache, attn_metadata, output, *a, *
     return output.zero_()
 
 
+# Skips attention and the KV-cache write. vllm-metal's MPSAttentionImpl.forward
+# also writes the cache, but vLLM calls TritonAttentionImpl.do_kv_cache_update
+# separately.
 if MODE == "skip" and ARM == "mps":
     from vllm_metal.pytorch_backend import attention as mps_attention
 
