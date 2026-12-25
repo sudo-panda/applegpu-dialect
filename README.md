@@ -53,62 +53,93 @@ cd applegpu-dialect
 utils/setup.sh
 ```
 
-Dependencies go into `deps/` and the Python venv into `.venv/`, both ignored by git, at the versions in [`utils/pins.txt`](utils/pins.txt):
+- **Dependencies** go into `deps/` and the Python venv into `.venv/`, both ignored by git, at the versions in [`utils/pins.txt`](utils/pins.txt). LLVM is the one Triton uses, prebuilt by the Triton project, so nothing of LLVM is built.
+- **The first run** builds Triton from source, which takes tens of minutes depending on the machine. **Rerunning** is fast: every step is skipped or incremental when already done.
+- **`--no-triton`** builds without Triton support, and **`--with-vllm`** also installs PyTorch, [vLLM](https://github.com/vllm-project/vllm) and [vllm-metal](https://github.com/vllm-project/vllm-metal).
+- **Tests that cannot run** on a machine are reported as unsupported rather than failed: the GPU tests without the Metal toolchain, and the Triton tests without Triton.
+
+After setup, rebuild and test with:
+
+```sh
+ninja -C build check-applegpu
+```
+
+[Build and test](docs/build-and-test.md) gives every option of the script, the folders it makes, the build without the script, Triton support, the sanitizers and the known failures. **Careful with `git clean -fdx`:** it deletes `deps/` and `.venv/`, and with them hours of builds; that guide says how to keep them.
+
+## Layout
 
 ```text
-applegpu-dialect/
-  build/              this project's build
-  deps/llvm-<hash>-<platform>-<build>/
-                      Triton's prebuilt LLVM and MLIR, if ~/.triton has no copy
-  deps/triton/        Triton at the pinned tag (about 7 GB)
-  deps/vllm-metal/    vllm-metal at the pinned tag, with --with-vllm
-  .venv/              Python venv: lit, and, unless --no-triton, Triton and our
-                      Triton backend triton-applegpu (both editable)
+include/applegpu/
+  Hardware.h               hardware facts for each Apple GPU family
+  Dialect/AppleGPU/IR/     AppleGPUDialect.td, AppleGPUOps.td, AppleGPUTypes.td
+                           and headers
+  Conversion/              Passes.td, and one folder for each pass
+  Target/MSL/              MSLEmitter.h
+lib/                       the same structure as include/
+tools/
+  applegpu-opt/
+  applegpu-translate/      only main(): registers the translations
+triton-plugin/             the Triton plugin (only with APPLEGPU_ENABLE_TRITON): the Apple
+                           matrix layout, apple-accelerate-matmul and convert-triton-to-applegpu.
+                           It links the applegpu libraries. applegpu-opt never links it.
+  triton_applegpu/         the Triton backend (compiler.py, driver.py), installed through
+                           pyproject.toml
+    vllm_plugin/           the vLLM platform plugin "applegpu": platform, worker
+    inactive_cpu/          a Triton backend named "cpu" that is never active; it keeps
+                           Triton on in vLLM's macOS wheel
+test/
+  Dialect/AppleGPU/        ops.mlir, invalid.mlir, commandline.mlir
+  Conversion/              one folder for each pass
+  Target/MSL/              tests of the emitter output
+  Triton/                  needs Triton, no GPU (plugin loading, TTGIR capture)
+  TritonPlugin/            tests of triton-plugin/, in Triton's tools
+  Integration/             runs on the GPU (Triton/ for Triton kernels, .py tests;
+                           Inputs/ for tests that only other tests run)
+  runners/                 run_grid.mm, triton_to_ttgir.py, run_kernel.py and paged_attention.py
+                           (helpers, not tests)
+benchmarks/                vLLM serves Qwen3-0.6B on our platform and on vllm-metal: run_all.sh,
+                           run_arm.sh, ablate_attention.py, profile_step.py, serve_memory.py,
+                           summarize.py (usage in each header), and arms.py, which sets up an
+                           arm for the Python scripts
+  runs/                    the raw outputs of each run, <date>-<chip>, and of profile_step.py,
+                           <date>-<chip>-profile (git ignores it)
+  results/                 one summary for each machine, <chip>-<memory>gb.md
+utils/                     setup.sh, pins.txt and other workflow scripts
+docs/                      plan.md, design-faq.md, build-and-test.md, applegpu-pipeline.svg
+.github/workflows/         ci.yml: GitHub Actions runs utils/setup.sh --no-triton on Linux
+                           and macOS
 ```
 
-- **LLVM** is the one Triton uses: the commit in Triton's `cmake/llvm-info.json` for the Triton tag in `utils/pins.txt`, prebuilt by the Triton project. The script uses Triton's own copy in `~/.triton/llvm/` (or `$TRITON_HOME/.triton/llvm/`) when it is there, otherwise downloads it (about 400 MB) and checks it against the checksum in `llvm-info.json`. Nothing of LLVM is built.
-- **The first run** builds Triton from source, which takes tens of minutes depending on the machine.
-- **Rerunning** is fast: every step is skipped or incremental when already done. To move to a newer Triton, and with it its LLVM, change [`utils/pins.txt`](utils/pins.txt) and rerun.
-- **`--no-triton`** skips Triton and builds without Triton support: no Triton code is built and no Triton test is run. Only Triton's `llvm-info.json` is fetched, to find the LLVM.
-- **`--with-vllm`** also installs PyTorch, [vLLM](https://github.com/vllm-project/vllm) and [vllm-metal](https://github.com/vllm-project/vllm-metal) into `.venv`, for running Triton kernels on MPS tensors and, later, vLLM itself. It needs macOS on Apple silicon and the Metal toolchain.
-- **`--llvm-build DIR`** uses an LLVM/MLIR build of your own instead. It must be built from the commit Triton uses, with MLIR; the script checks its `include/llvm/Support/VCSRevision.h`.
-- **`--jobs N`** sets the parallel jobs for the Triton build. Without it, the script uses `MAX_JOBS`, or else one job for each 4 GB of memory, at most twice the number of cores. Triton's own default, twice the number of cores, can run a 16 GB machine out of memory.
-- **Python:** the venv uses `python<PYTHON_VERSION>` from `PATH`; set `PYTHON` to use another interpreter of that version. The script stops if the version is wrong.
-- `lit` comes from [`requirements.txt`](requirements.txt), installed into `.venv`, because Triton's LLVM does not ship `llvm-lit`.
+Planned: `runtime/`, a Metal runtime library with a C interface of `applegpu_*` functions.
 
-Tests that cannot run on a machine are reported as unsupported rather than failed: the GPU tests without the Metal toolchain or with `lit -D applegpu_gpu=0` (as in CI), and, with Triton support on, the Triton tests when Triton is not found.
+Contributors and coding agents start with [`AGENTS.md`](AGENTS.md): the rules, the everyday commands and where to find everything else.
 
-**Careful with `git clean -fdx`:** it deletes ignored files, including `deps/` and `.venv/`, and with them hours of builds. Use `git clean -fdx -e deps/ -e .venv/`. Editors that watch files (VS Code, clangd) should exclude `deps/` too.
+## Terms
 
-**After setup**, rebuild and test with:
-
-```sh
-ninja -C build check-applegpu
-```
-
-To run every test under Metal's shader validation, set `LIT_OPTS='-D applegpu_metal_validation=shader'`. Then a report from one of our kernels fails its test, but a report from PyTorch's own kernels does not. `=api` turns on Metal's API validation instead, which stops the process at an error.
-
-`ninja -C build mlir-doc` builds the dialect documentation from its TableGen description.
-
-To launch Triton kernels through our Triton backend, set `APPLEGPU_TRITON_PLUGIN` to the plugin that the build makes, then use the venv's Python:
-
-```sh
-export APPLEGPU_TRITON_PLUGIN=$PWD/build/triton-plugin/libAppleTritonPlugin.dylib
-.venv/bin/python my_kernel.py
-```
-
-The `cmake` output includes the lines `Triton build: '...'` and `Triton for tests: python='...' triton-opt='...' plugin='...'`. Empty paths mean Triton was not found in `.venv` and `deps/triton`. When Triton is found, the build also compiles our Triton plugin (`triton-plugin/`) with Triton's own LLVM and compiler. To use a Triton somewhere else, pass `-DAPPLEGPU_TRITON_BUILD_DIR=<Triton's CMake build folder>`, `-DAPPLEGPU_TRITON_PYTHON=<python that can import triton>` and, if needed, `-DAPPLEGPU_TRITON_OPT=<triton-opt from the same build>`.
-
-## Without the script
-
-To build against an LLVM/MLIR build of your own, from the LLVM commit Triton uses (`llvm_hash` in Triton's `cmake/llvm-info.json`), with `lit` from `pip install -r requirements.txt`:
-
-```sh
-cmake -G Ninja -S . -B build \
-    -DMLIR_DIR=<llvm-build>/lib/cmake/mlir \
-    -DLLVM_EXTERNAL_LIT=<path to lit> \
-    -DMLIR_INCLUDE_TESTS=ON
-ninja -C build check-applegpu
-```
-
-This builds without Triton support; add `-DAPPLEGPU_ENABLE_TRITON=ON` for the Triton plugin and its tests, which need a Triton build in `deps/triton/build/` (or `-DAPPLEGPU_TRITON_BUILD_DIR=<dir>`). `utils/setup.sh --llvm-build <llvm-build>` does the same and sets up Triton too, with Triton support on unless `--no-triton`. Without `-DMLIR_INCLUDE_TESTS=ON` the `check-applegpu` target is not created.
+- **MLIR**: a framework in LLVM that builds compilers from reusable parts.
+- **Dialect**: a named set of MLIR operations and types, for example `arith` or `gpu`.
+- **IR** (intermediate representation): the program as the compiler holds it, between the input and the output.
+- **Pass**: one step of the compiler that reads IR and changes it.
+- **Lower**: to change IR into a form that is closer to the hardware.
+- **Kernel**: a function that runs on the GPU, in many threads at the same time.
+- **Per-thread IR**: IR that says what one GPU thread does.
+- **Frontend**: a source of kernels for this project, for example Triton.
+- **Backend**: the part of a compiler that makes code for one kind of hardware.
+- **Emitter**: code that prints lowered IR as text in another language.
+- **MSL** (Metal Shading Language): Apple's C++-based language for GPU programs.
+- **AIR**: the LLVM-based IR that Apple's Metal compiler makes from MSL.
+- **Upstream**: the official LLVM, MLIR or Triton code, without our changes.
+- **TableGen**: an LLVM tool that makes C++ code and documents from `.td` files.
+- **Triton**: a Python language for GPU kernels, and its compiler.
+- **TTIR and TTGIR**: Triton's IR before and after Triton gives each tensor a layout.
+- **Layout**: the rule that says which thread holds which element of a tensor.
+- **Plugin**: our library in `triton-plugin/`, which Triton loads when it runs.
+- **Triton backend**: the Python package `triton_applegpu` in `triton-plugin/`. Through it, Triton compiles and launches kernels for Apple GPUs.
+- **Platform plugin**: a package that tells vLLM how to run models on one kind of hardware.
+- **SIMD-group**: 32 threads that run the same instruction together. Triton calls it a warp.
+- **Threadgroup**: a group of threads that share fast threadgroup memory. Triton calls it a program.
+- **`simdgroup_matrix`**: an MSL type for an 8x8 matrix that one SIMD-group holds and multiplies.
+- **Fragment**: the part of a `simdgroup_matrix` that one thread holds.
+- **Unified memory**: the CPU and the GPU use the same memory.
+- **Command buffer**: a list of GPU work that Metal sends to the GPU as one unit.
+- **MPS**: PyTorch's backend for Apple GPUs. Its stream is the queue of GPU work that PyTorch uses.
