@@ -248,5 +248,8 @@ So every machine runs what it can and reports the rest as unsupported. Saved IR 
 **Why does CI turn off the GPU tests with `-D applegpu_gpu=0`?**
 A hosted macOS runner is a virtual machine, so its GPU is a virtual one, not expected to run kernels as an Apple GPU does. lit cannot see that from the Metal toolchain, which works there, so CI says it. The MSL still compiles there, with `xcrun metal`.
 
+**Why does lit look for shader validation reports in stderr, instead of letting Metal stop the process?**
+Metal can stop the process at the first report (`MTL_SHADER_VALIDATION_ABORT_ON_FAULT=1`), with no text to read. But it cannot leave out PyTorch's own kernels by name, and PyTorch's bf16 matmul reports reads past the end of a buffer in `vllm_qwen3.py`. `MTL_SHADER_VALIDATION_DISABLE_PIPELINES` takes only pipeline labels, which PyTorch's pipelines do not have, or opaque pipeline IDs. **Tested** on 2026-12-25: a kernel name there has no effect. lit keeps the stderr of each command, so one check covers `run-grid`, `run_kernel.py` and Triton's launch. The cost: lit never sees the reports of a RUN line that redirects stderr.
+
 **Why is `AGENTS.md` short, with the plan and the state of the code elsewhere?**
 It is loaded into every agent's context, so every line costs on every task, and when it also held the plan and a description of every op, most commits had to edit it. Each fact now lives where it is read when needed and changes together with what it describes: an op's behavior in its TableGen description, a tool's in its usage text, a test's in its header, the plan in `plan.md`, reasons here. `AGENTS.md` keeps what every task needs: the rules, the commands and where things are.

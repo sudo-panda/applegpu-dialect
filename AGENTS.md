@@ -56,6 +56,8 @@ Each term has one meaning in this file.
 - **Command buffer**: a list of GPU work that Metal sends to the GPU as one unit.
 - **MPS**: PyTorch's backend for Apple GPUs. Its stream is the queue of GPU work that PyTorch uses.
 - **lit and FileCheck**: LLVM's test runner, and its tool that compares output with expected text.
+- **API validation**: Metal's checks of the calls that a program makes to Metal on the CPU.
+- **Shader validation**: Metal's checks of each memory access that a kernel makes on the GPU.
 - **Lit feature**: a name that lit sets when a tool is available. A test that needs a missing feature is reported as unsupported.
 - **Lit substitution**: a name such as `%triton_opt` that lit replaces with a command or a path in a test.
 - **Pin**: a fixed version of a dependency, written in `utils/pins.txt`.
@@ -298,6 +300,26 @@ Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%trito
 - `lit -D applegpu_gpu=0` turns off `gpu`. `test/gpu_support.mlir` checks this.
 - CI gives `-D applegpu_gpu=0`. **Expected**: the virtual GPU of a hosted macOS runner cannot run the GPU tests.
 
+### Metal validation
+
+`lit -D applegpu_metal_validation=shader` runs every test under shader validation. `=api` runs them under API validation instead.
+
+- Shader validation drops each invalid write, and each invalid read gives 0.
+- A shader validation report from one of our kernels fails its test. `test/lit_metal_validation.py` finds the reports in the stderr that lit captures.
+- Reports from PyTorch's own kernels do not fail a test. `TORCH_KERNELS` in that file lists them by name.
+- lit never sees the reports of a RUN line that redirects stderr.
+- An API validation error stops the process, so its test fails.
+- Do not turn on both kinds of validation in one run.
+  - Under shader validation, the API validation counts twice the threadgroup memory of a kernel.
+  - **Tested** on 2026-12-25 on an M4: it then rejects `kernel_unified_attention`, which uses 20 KB of the 32 KB limit.
+- `test/metal_validation.mlir` checks the parameter on a kernel that reads past the end of a buffer.
+
+To give the parameter to `check-applegpu`, run:
+
+```sh
+LIT_OPTS='-D applegpu_metal_validation=shader' ninja -C build check-applegpu
+```
+
 ### Python and the Triton build
 
 - The venv uses Python 3.13, because vllm-metal needs a Python from 3.12 up to, but not including, 3.14.
@@ -349,7 +371,8 @@ test/
   Target/MSL/              tests of the emitter output
   Triton/                  needs Triton, no GPU (plugin loading, TTGIR capture)
   TritonPlugin/            tests of triton-plugin/, in Triton's tools
-  Integration/             runs on the GPU (Triton/ for Triton kernels, .py tests)
+  Integration/             runs on the GPU (Triton/ for Triton kernels, .py tests;
+                           Inputs/ for tests that only other tests run)
   runners/                 run_grid.mm, triton_to_ttgir.py, run_kernel.py and paged_attention.py
                            (helpers, not tests)
 benchmarks/                vLLM serves Qwen3-0.6B on our platform and on vllm-metal: run_all.sh,

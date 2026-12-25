@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 
 import lit.formats
 
@@ -65,6 +66,27 @@ except Exception:
 run_on_gpu = lit_config.params.get("applegpu_gpu", "1") not in ("0", "false", "off", "")
 if "metal" in config.available_features and run_on_gpu:
     config.available_features.add("gpu")
+
+# Runs every test under one of Metal's validation layers, which
+# "lit -D applegpu_metal_validation=shader" or "=api" chooses. A shader
+# validation report goes to stderr, and MetalValidationTest fails its test.
+# An API validation error aborts the process, so its test fails. The two
+# layers do not run together: under shader validation, the API validation
+# counts twice the threadgroup memory of a kernel, so it rejects a kernel
+# with more than half the limit.
+metal_validation = lit_config.params.get("applegpu_metal_validation", "0")
+if metal_validation == "shader":
+    sys.path.append(os.path.dirname(__file__))
+    from lit_metal_validation import MetalValidationTest
+    config.environment.update({
+        "MTL_SHADER_VALIDATION": "1",
+        "MTL_SHADER_VALIDATION_REPORT_TO_STDERR": "1",
+    })
+    config.test_format = MetalValidationTest()
+elif metal_validation == "api":
+    config.environment["MTL_DEBUG_LAYER"] = "1"
+elif metal_validation not in ("0", "false", "off", ""):
+    lit_config.fatal("applegpu_metal_validation must be shader or api, not %r" % metal_validation)
 
 
 # Triton support (APPLEGPU_ENABLE_TRITON). Without it, lit does not see the

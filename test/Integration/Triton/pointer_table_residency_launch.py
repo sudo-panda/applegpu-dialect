@@ -9,10 +9,14 @@
 # one, and PyTorch gives it a new heap. The script checks that the heap is
 # not the one of the small table.
 #
+# The raw case turns the shader validation off, since its write is invalid on
+# purpose, and lit -D applegpu_metal_validation=shader fails a test with a
+# report.
+#
 # REQUIRES: apple-triton-plugin, triton-applegpu, mps
 # RUN: rm -rf %t
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
-# RUN:     %triton_python %s raw | FileCheck --check-prefix=RAW %s
+# RUN:     MTL_SHADER_VALIDATION=0 %triton_python %s raw | FileCheck --check-prefix=RAW %s
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s later | FileCheck --check-prefix=LATER %s
 # RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
