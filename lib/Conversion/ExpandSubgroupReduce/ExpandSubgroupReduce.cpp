@@ -7,9 +7,7 @@
 //===----------------------------------------------------------------------===//
 //
 // Expands the gpu.subgroup_reduce ops that MSL has no function for into
-// gpu.shuffle, by applying upstream's SubgroupReduceLowering patterns to those
-// ops only. Which ops, and what they become, is in the pass's description in
-// Passes.td.
+// gpu.shuffle, with upstream's SubgroupReduceLowering patterns.
 //
 //===----------------------------------------------------------------------===//
 

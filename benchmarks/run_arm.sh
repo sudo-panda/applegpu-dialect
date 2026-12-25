@@ -1,37 +1,23 @@
 #!/bin/zsh
-# Serve Qwen3-0.6B with one vllm-metal backend and run three `vllm bench serve`
-# workloads against it, following vllm-metal's docs/benchmarking-macos.md
-# (in deps/vllm-metal/ after utils/setup.sh --with-vllm).
+# Serves Qwen3-0.6B on one arm of the benchmark, and runs three
+# `vllm bench serve` workloads against it.
 #
-# Usage: benchmarks/run_arm.sh [-o DIR] <mps|mlx> <rep> [smoke]
-#   mps      arm A: VLLM_METAL_BACKEND=mps (vllm-metal's hand-written Metal
-#            attention)
-#   mlx      arm C: vllm-metal's default MLX backend
-#   rep      repetition number; outputs go into DIR/<arm>-r<rep>/, which must
-#            not exist yet (summarize.py reads repetitions 1 and 2; 0 is for
-#            smoke tests)
-#   smoke    start the server, send one request, stop (no benchmark)
-#   -o DIR   the run's folder (default: benchmarks/runs/<YYYY-MM-DD>-<chip>,
-#            e.g. 2026-12-19-m4; git ignores benchmarks/runs/)
-#
-# Workloads, random prompts with greedy decoding and EOS ignored, after two
-# warmup requests:
-#   W1-chat-512in-256out-c1    8 requests, one at a time
-#   W2-long-4096in-128out-c1   8 requests, one at a time
-#   W3-batch-512in-256out-c8   16 requests, 8 at a time
-# Each writes <workload>.json (`vllm bench serve --save-detailed`) and
-# <workload>.log; the exit status is 1 if any of them failed. The folder also
-# gets server.log, startup.txt (seconds until the server answered), smoke.json
-# in smoke mode, machine-before.txt (date, macOS, chip, memory, power source,
-# thermal state, GPU utilization, the backend's environment variables, the
-# model's snapshot, and the repository's commit, marked when the tree has
-# uncommitted changes outside benchmarks/results/) and machine-after.txt.
-#
-# Python: the repository's .venv/bin/python (utils/setup.sh --with-vllm), or the
-# one the PYTHON environment variable names. A worktree has no .venv: run with
-# PYTHON=<main checkout>/.venv/bin/python. vLLM reads Qwen/Qwen3-0.6B from the
-# Hugging Face cache (HF_HUB_OFFLINE=1). PORT sets the server's port (default
-# 8123).
+# Usage: benchmarks/run_arm.sh [-o DIR] <mps|applegpu|mlx> <rep> [smoke]
+#   mps              arm A: vllm-metal's MPS backend
+#   applegpu         arm B: our vLLM platform, with this checkout's Triton
+#                    plugin and triton-plugin/
+#   mlx              arm C: vllm-metal's default MLX backend
+#   rep              the repetition number; summarize.py reads 1 and 2, and 0
+#                    is for smoke tests
+#   smoke            starts the server, sends one request and stops
+#   -o DIR           the run's folder (default:
+#                    benchmarks/runs/<YYYY-MM-DD>-<chip>); the outputs go into
+#                    DIR/<arm>-r<rep>/, which must not exist yet
+#   PYTHON=<python>  a Python with vLLM and vllm-metal (default: the
+#                    repository's .venv/bin/python; a worktree has none, so
+#                    give the main checkout's)
+#   PORT=<port>      the port of the server (default 8123)
+# The model must be in the Hugging Face cache.
 set -u
 SELF=${0:A}
 usage() {
@@ -60,12 +46,40 @@ RUN=${${opt_out[2]:-$BENCH/runs/$(date +%F)-${chip// /-}}:a}
 OUT=$RUN/$ARM-r$REP
 PORT=${PORT:-8123}
 
+# Sets the environment of the arm. Arms A and C unset VLLM_PLUGINS, so that
+# vllm-metal's platform is active.
 export VLLM_ENABLE_V1_MULTIPROCESSING=1
 export HF_HUB_OFFLINE=1
 if [[ $ARM == mps ]]; then
+  unset VLLM_PLUGINS
   export VLLM_METAL_BACKEND=mps
   export PYTORCH_ENABLE_MPS_FALLBACK=0
-elif [[ $ARM != mlx ]]; then
+elif [[ $ARM == applegpu ]]; then
+  site=$REPO/build/test/lit.site.cfg.py
+  plugin=$(sed -n 's/^config\.apple_triton_plugin = "\(.*\)"$/\1/p' $site 2>/dev/null)
+  if [[ ! -f $plugin ]]; then
+    echo "no Triton plugin named in $site: build this checkout with Triton" >&2
+    exit 2
+  fi
+  if ! command -v ninja >/dev/null; then
+    echo "no ninja on PATH to check that the Triton plugin is up to date" >&2
+    exit 2
+  fi
+  # Refuses a plugin that `ninja -n` finds older than its sources, since the
+  # numbers would then name the wrong code. The outer build always lists the
+  # plugin's own external-project steps, so only its other steps count.
+  if { ninja -C $REPO/build -n apple-triton-plugin | grep -v "'apple-triton-plugin'"
+       ninja -C $REPO/build/triton-plugin -n; } 2>&1 | grep -q '^\['; then
+    echo "the Triton plugin is older than its sources: run" \
+      "ninja -C $REPO/build apple-triton-plugin" >&2
+    exit 2
+  fi
+  export VLLM_PLUGINS=applegpu
+  export APPLEGPU_TRITON_PLUGIN=$plugin
+  export PYTHONPATH=$REPO/triton-plugin
+elif [[ $ARM == mlx ]]; then
+  unset VLLM_PLUGINS
+else
   echo "unknown arm $ARM" >&2
   exit 2
 fi
@@ -80,6 +94,8 @@ if lsof -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; then
 fi
 mkdir -p $OUT
 
+# Records the machine's state, the arm's environment, the model's snapshot and
+# the commit, marked when the tree has changes outside benchmarks/results/.
 {
   date
   sw_vers -productVersion
@@ -87,7 +103,7 @@ mkdir -p $OUT
   pmset -g batt | head -1
   pmset -g therm
   ioreg -r -c AGXAccelerator -d 1 | grep -oE '"Device Utilization %"=[0-9]+'
-  env | grep -E '^(VLLM|PYTORCH)_' | sort
+  env | grep -E '^((VLLM|PYTORCH|APPLEGPU)_|PYTHONPATH=)' | sort
   $PY -I -c 'import os, sys, huggingface_hub as h
 path = h.snapshot_download(sys.argv[1], local_files_only=True)
 print(sys.argv[1], os.path.basename(path))' $MODEL
@@ -97,6 +113,7 @@ print(sys.argv[1], os.path.basename(path))' $MODEL
   fi
 } > $OUT/machine-before.txt 2>&1
 
+# Serves with the same flags on every arm, so that only the platform differs.
 $VLLM serve $MODEL \
   --host 127.0.0.1 --port $PORT --served-model-name bench \
   --dtype bfloat16 --max-model-len 4608 --max-num-seqs 8 \
@@ -146,6 +163,9 @@ if [[ $MODE == smoke ]]; then
   exit 0
 fi
 
+# Runs one workload after two warmup requests, with random prompts, greedy
+# decoding and EOS ignored, into <name>.json and <name>.log. Sets failed=1 when
+# it fails.
 bench() {
   local name=$1 input=$2 output=$3 prompts=$4 conc=$5
   $VLLM bench serve --model $MODEL --served-model-name bench \

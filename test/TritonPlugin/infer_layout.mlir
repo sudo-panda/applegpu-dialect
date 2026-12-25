@@ -1,8 +1,7 @@
-// Triton ops whose result layout follows from their operand's ask the
-// operand layout's dialect, which forwards to TritonGPU: tt.reduce gives a
-// #ttg.slice of the layout, and tt.broadcast checks that its operand and
-// result layouts agree. A softmax row step: max over each row, broadcast
-// back, subtract.
+// Checks that Triton ops whose result layout follows from their operand's
+// accept #apple_tt.simdgroup_mma: they ask the operand layout's dialect, which
+// forwards to TritonGPU. tt.reduce gives a #ttg.slice of the layout, and
+// tt.broadcast checks that its operand and result layouts agree.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   --mlir-print-local-scope | FileCheck %s
 
@@ -12,6 +11,7 @@
 // CHECK: tt.expand_dims {{.*}} -> tensor<16x1xf32, #apple_tt.simdgroup_mma<{warpsPerCTA = [2, 2]}>>
 // CHECK: tt.broadcast
 // CHECK: arith.subf
+// A softmax row step: max over each row, broadcast back, subtract.
 #mma = #apple_tt.simdgroup_mma<{warpsPerCTA = [2, 2]}>
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
   tt.func @row_max(%x: tensor<16x16xf32, #mma>) -> tensor<16x16xf32, #mma> {

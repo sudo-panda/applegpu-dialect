@@ -1,5 +1,5 @@
-// The apple_tt dialect: Apple GPU layouts and passes that Triton loads as a
-// plugin. Built against Triton's headers and Triton's LLVM.
+// Defines the apple_tt dialect: the Apple GPU layouts and passes that Triton
+// loads as a plugin, built against Triton's headers and LLVM.
 
 #ifndef APPLE_TT_TD
 #define APPLE_TT_TD
@@ -37,11 +37,10 @@ def AppleTT_SimdgroupMmaEncodingAttr
     The tensor is tiled into 8x8 simdgroup_matrix fragments. Within a
     fragment, each lane holds 2 adjacent elements of one row: register bit 0
     is column bit 0, and lane bits 0-4 are column bit 1, row bits 0 and 1,
-    column bit 2 and row bit 2. This was measured on the GPU, is the mapping
-    MLX uses on every chip (get_coord in steel/gemm/mma.h), and is checked on
-    the GPU by test/TritonPlugin/simdgroup_mma_hardware.metal. SIMD-groups
-    are arranged as warpsPerCTA, row-major (N first), and the pattern repeats
-    over the tensor in registers.
+    column bit 2 and row bit 2. Every Apple GPU is expected to use this
+    mapping, since MLX relies on it on every GPU. SIMD-groups are arranged as
+    warpsPerCTA, row-major (N first), and the pattern repeats over the tensor
+    in registers.
 
     Dot operands with this parent use the same fragment mapping, with rows
     and columns being (M, K) for operand 0 and (K, N) for operand 1. Each
@@ -66,8 +65,7 @@ def AppleAccelerateMatmul
 
     Every other dot with a blocked result stays an FMA dot. When its inputs
     are f16 or bf16 and its accumulator is f32, the pass extends both inputs
-    to f32 with arith.extf, in their own layouts, as Triton's
-    accelerate-matmul does for its FMA dots. The reason:
+    to f32 with arith.extf, in their own layouts, since
     convert-triton-to-applegpu converts an FMA dot only when the inputs and
     the accumulator have one type. fp8 and integer inputs stay as they are.
   }];

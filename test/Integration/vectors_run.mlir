@@ -1,5 +1,5 @@
-// Vector loads and stores on the GPU: each of 16 threads loads 4 adjacent
-// floats as a float4 and stores them in reverse order.
+// Checks vector loads and stores on the GPU: each of 16 threads loads 4
+// adjacent floats as a float4 and stores them in reverse order.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: xcrun -sdk macosx metal -c %t.metal -o %t.air
 // RUN: xcrun -sdk macosx metallib %t.air -o %t.metallib

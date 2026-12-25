@@ -6,10 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The hardware facts that passes and emitters depend on, in one place, keyed
-// by Apple GPU family where families differ, so that no pass or emitter keeps
-// a copy of its own. The facts here so far are the same on every family Metal
-// supports, so each is one constant.
+// Holds the hardware facts that passes and emitters use, so that none of them
+// keeps its own copy. Each fact is the same on every Apple GPU family that
+// Metal supports, so each is one constant.
 //
 //===----------------------------------------------------------------------===//
 

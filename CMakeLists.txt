@@ -25,6 +25,13 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   include(TableGen)
   include(AddLLVM)
   include(AddMLIR)
+  # Sets the flags that HandleLLVMOptions adds for Undefined in
+  # LLVM_USE_SANITIZER, to the default of LLVM's own top-level
+  # CMakeLists.txt. Only that file sets them, so without this line Undefined
+  # adds no check. vptr is off because it needs RTTI, which LLVM is built
+  # without.
+  set(LLVM_UBSAN_FLAGS "-fsanitize=undefined -fno-sanitize=vptr,function -fno-sanitize-recover=all"
+      CACHE STRING "The compile flags of Undefined in LLVM_USE_SANITIZER")
   include(HandleLLVMOptions)
 else()
   set(EXTERNAL_PROJECT_BUILD TRUE)
@@ -50,6 +57,14 @@ include_directories(${APPLEGPU_SOURCE_DIR}/include)
 include_directories(${APPLEGPU_BINARY_DIR}/include)
 link_directories(${LLVM_BUILD_LIBRARY_DIR})
 add_definitions(${LLVM_DEFINITIONS})
+
+# Copies the sanitizer flags that HandleLLVMOptions added to CMAKE_CXX_FLAGS
+# for LLVM_USE_SANITIZER, for the targets that CMAKE_CXX_FLAGS does not
+# reach: the Triton plugin, a separate CMake project, and run-grid, an
+# Objective-C++ program. The list is empty when CMAKE_CXX_FLAGS has no
+# sanitizer flag.
+string(REGEX MATCHALL "-f(no-)?sanitize[^ ]*|-fno-omit-frame-pointer|-gline-tables-only"
+       APPLEGPU_SANITIZER_FLAGS "${CMAKE_CXX_FLAGS}")
 
 add_subdirectory(include)
 add_subdirectory(lib)
@@ -97,6 +112,25 @@ if(APPLEGPU_ENABLE_TRITON)
     message(FATAL_ERROR "Triton support needs this project built with Triton's LLVM "
                         "(${_applegpu_triton_llvm_rev}), but MLIR_DIR is LLVM ${_applegpu_llvm_rev}")
   endif()
+  # Rejects a sanitizer build that the Triton tests cannot run. lit loads the
+  # sanitizer runtime into Triton's tools and Python only on macOS, and only
+  # for Address and Undefined. It loads our compiler's runtime, so the plugin,
+  # which Triton's compiler builds, must link the same one.
+  if(APPLEGPU_SANITIZER_FLAGS)
+    if(NOT APPLE OR NOT LLVM_USE_SANITIZER MATCHES "^(Address|Undefined|Address;Undefined|Undefined;Address)$")
+      message(FATAL_ERROR "With Triton support, sanitizers work only on macOS, with "
+                          "LLVM_USE_SANITIZER=Address, Undefined or both")
+    endif()
+    load_cache("${APPLEGPU_TRITON_BUILD_DIR}" READ_WITH_PREFIX _applegpu_triton_ CMAKE_CXX_COMPILER)
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-resource-dir
+                    OUTPUT_VARIABLE _applegpu_resource_dir OUTPUT_STRIP_TRAILING_WHITESPACE)
+    execute_process(COMMAND "${_applegpu_triton_CMAKE_CXX_COMPILER}" -print-resource-dir
+                    OUTPUT_VARIABLE _applegpu_triton_resource_dir OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT _applegpu_resource_dir STREQUAL _applegpu_triton_resource_dir)
+      message(FATAL_ERROR "A sanitizer build needs Triton built with this project's compiler "
+                          "(${CMAKE_CXX_COMPILER}), not ${_applegpu_triton_CMAKE_CXX_COMPILER}")
+    endif()
+  endif()
 
   include(ExternalProject)
   set(APPLEGPU_TRITON_PLUGIN
@@ -110,6 +144,9 @@ if(APPLEGPU_ENABLE_TRITON)
                "-DAPPLEGPU_DIALECT_LIB=$<TARGET_FILE:MLIRAppleGPU>"
                "-DAPPLEGPU_MSL_LIB=$<TARGET_FILE:MLIRAppleGPUTargetMSL>"
                "-DAPPLEGPU_EXPAND_SUBGROUP_REDUCE_LIB=$<TARGET_FILE:MLIRAppleGPUExpandSubgroupReduce>"
+    # Passes the flags as a cache argument, because CMAKE_ARGS splits a list
+    # at each semicolon.
+    CMAKE_CACHE_ARGS "-DAPPLEGPU_SANITIZER_FLAGS:STRING=${APPLEGPU_SANITIZER_FLAGS}"
     DEPENDS MLIRAppleGPU MLIRAppleGPUTargetMSL MLIRAppleGPUExpandSubgroupReduce
     BUILD_ALWAYS ON
     INSTALL_COMMAND ""

@@ -1,4 +1,5 @@
-// What the MSL emitter cannot print fails with an error, never a guess.
+// Checks that the MSL emitter fails with an error on each op or type that it
+// cannot print, and never prints a guess.
 // RUN: applegpu-translate %s --mlir-to-msl -split-input-file -verify-diagnostics > /dev/null
 
 // A kernel gets threadgroup memory from applegpu.threadgroup_alloc, not as
@@ -26,6 +27,7 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// A buffer argument is a plain pointer, so only a 1-D memref can be one.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     // expected-error @+1 {{unsupported kernel argument type 'memref<4x4xf32>'}}
@@ -145,6 +147,7 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// index is 32 bits wide in MSL.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @wide_index() kernel {
@@ -157,6 +160,8 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// Integer casts print only between index, i32 and i64, like integer
+// arithmetic.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @short_cast(%a: i16) kernel {
@@ -235,7 +240,8 @@ module attributes {gpu.container_module} {
 
 // -----
 
-// No GPU test checks the conversion of i8 and i16 to a float.
+// i8 and i16 do not convert to a float, because no GPU test checks MSL's
+// conversion of them.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @short_uitofp(%a: i16) kernel {
@@ -261,6 +267,7 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// MSL has no double.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @double_constant() kernel {
@@ -340,6 +347,7 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// MSL's vectors hold at most 4 elements, so an scf.if cannot return 8.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @wide_if(%p: i1, %a: f32) kernel {
@@ -579,6 +587,7 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// Nor across lanes with a stride.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @strided_reduce(%a: f32) kernel {
@@ -617,7 +626,7 @@ module attributes {gpu.container_module} {
 
 // -----
 
-// MSL reduces no bool, bfloat or long.
+// MSL reduces no bool or bfloat.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @bfloat_reduce(%g: bf16) kernel {
@@ -630,11 +639,67 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// MSL reduces no long.
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @long_reduce(%l: i64) kernel {
       // expected-error @+1 {{unsupported subgroup_reduce type 'i64'}}
       %r = gpu.subgroup_reduce maxsi %l : (i64) -> i64
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL has a threadgroup atomic_float only from Metal 4.1, which
+// torch.mps.compile_shader does not compile.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @threadgroup_float_atomic(%x: f32) kernel {
+      %t = applegpu.threadgroup_alloc 32 : !applegpu.ptr<f32, threadgroup>
+      // expected-error @+1 {{MSL has no atomic 'add' through '!applegpu.ptr<f32, threadgroup>'}}
+      %0 = applegpu.atomic_rmw add %t, %x : !applegpu.ptr<f32, threadgroup>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL's 64-bit atomics are only max and min on atomic_ulong.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @long_add(%l: !applegpu.ptr<i64, device>, %j: i64) kernel {
+      // expected-error @+1 {{MSL has no atomic 'add' through '!applegpu.ptr<i64, device>'}}
+      %0 = applegpu.atomic_rmw add %l, %j : !applegpu.ptr<i64, device>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// MSL has no signed 64-bit atomic type.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @long_signed_max(%l: !applegpu.ptr<i64, device>, %j: i64) kernel {
+      // expected-error @+1 {{MSL has no atomic 'max' through '!applegpu.ptr<i64, device>'}}
+      %0 = applegpu.atomic_rmw max %l, %j : !applegpu.ptr<i64, device>
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// They return nothing, so their old value cannot be used.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @long_max_result(%l: !applegpu.ptr<i64, device>, %j: i64) kernel {
+      // expected-error @+1 {{MSL's 64-bit atomics return nothing, but the result is used}}
+      %0 = applegpu.atomic_rmw umax %l, %j : !applegpu.ptr<i64, device>
+      applegpu.store %0, %l : i64, !applegpu.ptr<i64, device>
       gpu.return
     }
   }

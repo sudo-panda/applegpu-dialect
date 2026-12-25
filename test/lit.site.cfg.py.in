@@ -1,4 +1,6 @@
 @LIT_SITE_CFG_IN_HEADER@
+# Gives test/lit.cfg.py the paths and the settings of this build, which CMake
+# fills in.
 
 config.llvm_tools_dir = lit_config.substitute("@LLVM_TOOLS_DIR@")
 config.applegpu_obj_root = "@APPLEGPU_BINARY_DIR@"
@@ -8,9 +10,10 @@ config.triton_python = "@APPLEGPU_TRITON_PYTHON@"
 config.triton_opt = "@APPLEGPU_TRITON_OPT@"
 config.triton_tensor_layout = "@APPLEGPU_TRITON_TENSOR_LAYOUT@"
 config.apple_triton_plugin = "@APPLEGPU_TRITON_PLUGIN@"
+config.llvm_use_sanitizer = "@LLVM_USE_SANITIZER@"
+config.host_cxx = "@CMAKE_CXX_COMPILER@"
 
 import lit.llvm
 lit.llvm.initialize(lit_config, config)
 
-# Let the main config do the real work.
 lit_config.load_config(config, "@APPLEGPU_SOURCE_DIR@/test/lit.cfg.py")

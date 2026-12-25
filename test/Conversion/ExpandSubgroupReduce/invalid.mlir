@@ -1,6 +1,6 @@
-// applegpu-expand-subgroup-reduce fails, with one error, on a cluster that
-// does not fit in a SIMD-group of 32 lanes: its size times its stride is
-// above 32, or its stride is 32 or more.
+// Checks that applegpu-expand-subgroup-reduce rejects, with one error, a
+// cluster that does not fit in a SIMD-group of 32 lanes: its size times its
+// stride is above 32, or its stride is 32 or more.
 // RUN: applegpu-opt %s --applegpu-expand-subgroup-reduce -split-input-file -verify-diagnostics
 
 func.func @too_large(%x: f32) -> f32 {

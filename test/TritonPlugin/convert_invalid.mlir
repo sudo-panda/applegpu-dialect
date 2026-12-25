@@ -1,5 +1,6 @@
-// convert-triton-to-applegpu fails, naming the op, on anything it does not
-// convert, rather than passing it through.
+// Checks that convert-triton-to-applegpu fails on each op that it does not
+// convert, and names the op, instead of passing it through. Each case gives
+// the reason for its rejection.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file --convert-triton-to-applegpu -verify-diagnostics
 
@@ -119,9 +120,9 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32}
 
 // -----
 
-// Checks that a dot of f16 operands into f32 does not convert: the
-// conversion needs a, b and c of one float type, f32 or f16. In the
-// pipeline, apple-accelerate-matmul extends such operands to f32 first.
+// An FMA dot of f16 operands into f32: the conversion needs a, b and c of
+// one float type, f32 or f16. In the pipeline, apple-accelerate-matmul
+// extends such operands to f32 first.
 #blocked = #ttg.blocked<{sizePerThread = [2, 2], threadsPerWarp = [4, 8], warpsPerCTA = [1, 1], order = [1, 0]}>
 module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
   tt.func public @dot_f16_into_f32(%a: tensor<8x8xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>, %b: tensor<8x16xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>, %c: tensor<8x16xf32, #blocked>) {
@@ -227,7 +228,8 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
 
 // -----
 
-// A padded shared layout's offsets are not a LinearLayout.
+// The conversion computes buffer offsets as a LinearLayout, and a padded
+// shared layout's offsets are not one.
 #blocked = #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [16, 2], warpsPerCTA = [1, 1], order = [1, 0]}>
 #padded = #ttg.padded_shared<[32:+4] {order = [1, 0], shape = [16, 16]}>
 #smem = #ttg.shared_memory
@@ -242,7 +244,8 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
 
 // -----
 
-// A buffer split across two CTAs.
+// A buffer split across two CTAs (threadgroups): each threadgroup has its own
+// threadgroup memory, so one buffer cannot span two.
 #blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [1, 32], warpsPerCTA = [1, 1], order = [1, 0], CGALayout = [[1, 0]]}>
 #shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0], CGALayout = [[1, 0]]}>
 #smem = #ttg.shared_memory
@@ -302,5 +305,73 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
   ^loop:
     // expected-error @+1 {{Cannot create unreachable terminator for 'tt.func'}}
     cf.br ^loop
+  }
+}
+
+// -----
+
+// A pointer to f64 has no counterpart, because MSL has no double.
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  // expected-error @+1 {{failed to legalize operation 'tt.func'}}
+  tt.func public @double_pointer(%p: !tt.ptr<f64>) {
+    tt.return
+  }
+}
+
+// -----
+
+// A pointer to i1 becomes a pointer to bytes, so a load or a store of i1
+// through it has no conversion. Triton's frontend accesses a bool tensor as
+// i8, after a tt.bitcast of its pointers (convert_load_store.mlir).
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @bool_load(%p: !tt.ptr<i1>) {
+    // expected-error @+1 {{failed to legalize operation 'tt.load'}}
+    %v = tt.load %p : !tt.ptr<i1>
+    tt.return
+  }
+}
+
+// -----
+
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @bool_store(%p: !tt.ptr<i1>, %v: i1) {
+    // expected-error @+1 {{failed to legalize operation 'tt.store'}}
+    tt.store %p, %v : !tt.ptr<i1>
+    tt.return
+  }
+}
+
+// -----
+
+// MSL's fences reach at most the device, not the system.
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @atomic_sys_scope(%p: !tt.ptr<i32>, %v: i32) {
+    // expected-error @+1 {{failed to legalize operation 'tt.atomic_rmw'}}
+    %old = tt.atomic_rmw add, relaxed, sys, %p, %v : (!tt.ptr<i32>, i32) -> i32
+    tt.return
+  }
+}
+
+// -----
+
+// MSL has no atomics on half.
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @atomic_half(%p: !tt.ptr<f16>, %v: f16) {
+    // expected-error @+1 {{failed to legalize operation 'tt.atomic_rmw'}}
+    %old = tt.atomic_rmw fadd, relaxed, gpu, %p, %v : (!tt.ptr<f16>, f16) -> f16
+    tt.return
+  }
+}
+
+// -----
+
+// Every thread holds a scalar, and only thread 0 updates it, so the other
+// threads have no old value to use.
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @atomic_result_in_several_threads(%p: !tt.ptr<i32>, %v: i32) {
+    // expected-error @+1 {{failed to legalize operation 'tt.atomic_rmw'}}
+    %old = tt.atomic_rmw add, relaxed, gpu, %p, %v : (!tt.ptr<i32>, i32) -> i32
+    tt.store %p, %old : !tt.ptr<i32>
+    tt.return
   }
 }

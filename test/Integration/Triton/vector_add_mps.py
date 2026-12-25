@@ -1,13 +1,8 @@
 # Checks that test/runners/run_kernel.py runs Triton's vector add on MPS
-# tensors in f32, f16 and bf16, and that each result equals torch's on the
-# CPU in every bit.
-#
-# Each sum is the exact sum rounded to nearest in the element type, on the
-# GPU and in torch, so the two are equal. 2 programs of 512 elements cover
-# n = 1000, so the last program is partly masked. `out` is a view 16
-# elements into a tensor of -1: the elements before the view and from n on
-# stay -1. This shows that `out` binds at its storage offset, and that the
-# mask holds.
+# tensors in f32, f16 and bf16. Each sum is the exact sum rounded to nearest
+# in the element type, on the GPU and in torch, so each result equals torch's
+# on the CPU in every bit. `out` is a view 16 elements into a tensor of -1,
+# and the elements before the view and from n = 1000 on stay -1.
 #
 # REQUIRES: apple-triton-plugin, mps
 # RUN: %triton_python %s %apple_triton_plugin | FileCheck %s

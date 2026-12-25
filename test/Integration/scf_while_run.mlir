@@ -1,10 +1,5 @@
-// scf.while on the GPU, with 32 threads. Thread t runs two loops:
-// - A binary search with the test before the first iteration, as in vLLM's
-//   find_seq_idx: in the n = 8 sequence starts 0, 4, ..., 28 (arg0), the last
-//   one at most t (read from arg1), stored to arg2: 4 * (t / 4).
-// - A do-while that halves t until it is zero and counts the halvings into
-//   arg3: the bit length of t, and 1 for t = 0, since the body runs once
-//   before the first test. Each thread runs its own number of iterations.
+// Checks scf.while on the GPU, with 32 threads, each of which runs its own
+// number of iterations.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: xcrun -sdk macosx metal -c %t.metal -o %t.air
 // RUN: xcrun -sdk macosx metallib %t.air -o %t.metallib
@@ -21,6 +16,11 @@ module attributes {gpu.container_module} {
       %c1 = arith.constant 1 : i32
       %zero = arith.constant 0.0 : f32
       %one = arith.constant 1.0 : f32
+
+      // A binary search with the test before the first iteration, as in vLLM's
+      // find_seq_idx. Of the n = 8 sequence starts 0, 4, ..., 28 (arg0), it
+      // finds the last one that is at most t (read from arg1), and stores it to
+      // arg2: 4 * (t / 4).
       %pt = applegpu.addptr %targets, %t : !applegpu.ptr<f32, device>, i32
       %target = applegpu.load %pt : !applegpu.ptr<f32, device> -> f32
       %r:2 = scf.while (%left = %c0, %right = %n) : (i32, i32) -> (i32, i32) {
@@ -46,6 +46,16 @@ module attributes {gpu.container_module} {
       %start = applegpu.load %ps : !applegpu.ptr<f32, device> -> f32
       %pf = applegpu.addptr %found, %t : !applegpu.ptr<f32, device>, i32
       applegpu.store %start, %pf : f32, !applegpu.ptr<f32, device>
+      // CHECK: arg2[0] = 0.0
+      // CHECK: arg2[3] = 0.0
+      // CHECK: arg2[4] = 4.0
+      // CHECK: arg2[13] = 12.0
+      // CHECK: arg2[28] = 28.0
+      // CHECK: arg2[31] = 28.0
+
+      // A do-while that halves t until it is zero, and counts the halvings into
+      // arg3: the bit length of t, and 1 for t = 0, since the body runs once
+      // before the first test.
       %b:2 = scf.while (%m = %t, %k = %zero) : (i32, f32) -> (i32, f32) {
         %half = arith.shrui %m, %c1 : i32
         %next = arith.addf %k, %one : f32
@@ -57,23 +67,16 @@ module attributes {gpu.container_module} {
       }
       %pb = applegpu.addptr %bits, %t : !applegpu.ptr<f32, device>, i32
       applegpu.store %b#1, %pb : f32, !applegpu.ptr<f32, device>
+      // CHECK: arg3[0] = 1.0
+      // CHECK: arg3[1] = 1.0
+      // CHECK: arg3[2] = 2.0
+      // CHECK: arg3[3] = 2.0
+      // CHECK: arg3[4] = 3.0
+      // CHECK: arg3[8] = 4.0
+      // CHECK: arg3[15] = 4.0
+      // CHECK: arg3[16] = 5.0
+      // CHECK: arg3[31] = 5.0
       gpu.return
     }
   }
 }
-
-// CHECK: arg2[0] = 0.0
-// CHECK: arg2[3] = 0.0
-// CHECK: arg2[4] = 4.0
-// CHECK: arg2[13] = 12.0
-// CHECK: arg2[28] = 28.0
-// CHECK: arg2[31] = 28.0
-// CHECK: arg3[0] = 1.0
-// CHECK: arg3[1] = 1.0
-// CHECK: arg3[2] = 2.0
-// CHECK: arg3[3] = 2.0
-// CHECK: arg3[4] = 3.0
-// CHECK: arg3[8] = 4.0
-// CHECK: arg3[15] = 4.0
-// CHECK: arg3[16] = 5.0
-// CHECK: arg3[31] = 5.0

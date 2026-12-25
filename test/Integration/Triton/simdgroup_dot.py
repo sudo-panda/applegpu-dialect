@@ -1,33 +1,25 @@
-# End to end: a Triton dot on simdgroup_matrix -> MSL in Triton's process ->
-# metallib -> GPU. Checks that the dot uses simdgroup_matrix (8 products in
-# the MSL) and that every element of c is right.
-#
-# Each program computes a 32x32 block of c = a * b, with K = 16, on 4
-# SIMD-groups. The sizes are multiples of 8, so apple-accelerate-matmul gives
-# the dot the #apple_tt.simdgroup_mma layout with 2 x 2 SIMD-groups. Each
-# holds 2 x 2 fragments of c and computes each with 2 products, one per 8 of
-# K: 8 in all.
+# Checks, on the GPU, a Triton dot on simdgroup_matrix. The sizes are multiples
+# of 8, so apple-accelerate-matmul gives the dot the #apple_tt.simdgroup_mma
+# layout, with 2 x 2 SIMD-groups. a and b hold 0, 1, 2, ..., so every sum is
+# an integer below 2^24, exact in f32 in any order.
 # REQUIRES: apple-triton-plugin
 # RUN: %triton_to_ttgir %s dot_kernel \
 # RUN:   --signature 'a_ptr=*fp32,b_ptr=*fp32,c_ptr=*fp32' \
 # RUN:   --constexpr M=32,N=32,K=16 --num-warps 4 --plugin %apple_triton_plugin \
 # RUN:   --emit msl > %t.metal
+#
+# Each SIMD-group holds 2 x 2 fragments (8x8 tiles) of c, and computes each
+# with 2 products, one for each 8 of K: 8 products in the MSL.
 # RUN: grep -c 'simdgroup_multiply_accumulate(' %t.metal \
 # RUN:   | FileCheck %s --check-prefix=PRODUCTS
 # PRODUCTS: {{^}}8{{$}}
-#
-# MSL -> metallib:
 # RUN: xcrun -sdk macosx metal -c %t.metal -o %t.air
 # RUN: xcrun -sdk macosx metallib %t.air -o %t.metallib
 #
-# Run 2 programs (threadgroups of 128 threads): a is 64x16, b 16x32 and c
-# 64x32. a and b hold 0, 1, 2, ...: every product and sum is an integer below
-# 2^24, exact in f32 whatever the order of the additions. c starts as -1 to
-# show every element is written. Buffers follow the kernel's argument order.
+# 2 programs: a is 64x16, b 16x32 and c 64x32. c starts as -1, so an element
+# that is not written shows.
 # RUN: %run_grid %t.metallib dot_kernel 2 128 \
 # RUN:   f32:1024:iota f32:512:iota f32:2048:fill=-1 > %t.out
-#
-# Compare every element with the reference printed by this file:
 # RUN: %triton_python %s > %t.expected
 # RUN: diff %t.expected %t.out
 #
@@ -55,7 +47,7 @@ def dot_kernel(a_ptr, b_ptr, c_ptr, M: tl.constexpr, N: tl.constexpr, K: tl.cons
 
 
 def reference(programs=2, M=32, N=32, K=16):
-    """Buffers after the run, printed in the runner's format."""
+    """Prints the buffers after the run, as run-grid prints them."""
     rows = programs * M
     a = [float(i) for i in range(rows * K)]
     b = [float(i) for i in range(K * N)]

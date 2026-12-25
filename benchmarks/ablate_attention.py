@@ -1,22 +1,16 @@
-"""Attention's share of Qwen3-0.6B time on vllm-metal's MPS backend (arm A).
+"""Measures attention's share of Qwen3-0.6B's time on one arm of the benchmark.
 
-Runs vLLM offline in one process (VLLM_ENABLE_V1_MULTIPROCESSING=0) and times
-generation with the real attention kernel ("full") or with
-MPSAttentionImpl.forward replaced by output.zero_() ("skip"), which also skips
-the KV-cache write. Outputs are wrong in "skip" mode, but with ignore_eos and a
-fixed max_tokens the rest of the work is the same, so full - skip bounds what
-any attention kernel costs end to end.
-
-Measures, on random prompts from a fixed seed, each three times after one
-warmup: a 4096-token prefill with batch 1, and a decode step after a 512-token
-prompt with batches 1 and 8 ((time for 257 tokens - time for 1) / 256). The
-JSON holds every time; run_all.sh runs this four times, full and skip in turn.
-
-Usage: <python> -I benchmarks/ablate_attention.py <full|skip> <out.json>
-  <python> is the repository's .venv/bin/python (utils/setup.sh --with-vllm) or
-  another with vLLM and vllm-metal; a worktree has no .venv, so use the main
-  checkout's there. vLLM reads Qwen/Qwen3-0.6B from the Hugging Face cache
-  (HF_HUB_OFFLINE=1).
+Usage: <python> -I benchmarks/ablate_attention.py <mps|applegpu> <full|skip> <out.json>
+  mps        arm A, vllm-metal's MPS backend
+  applegpu   arm B, our vLLM platform, with this checkout's build (arms.py)
+  full       times generation with the arm's attention
+  skip       times it with attention replaced by output.zero_() and no KV-cache
+             write, so the outputs are wrong
+  out.json   gets the arm, the mode and every time
+  <python>   the repository's .venv/bin/python (utils/setup.sh --with-vllm) or
+             another with vLLM and vllm-metal; a worktree has no .venv, so use
+             the main checkout's
+The model must be in the Hugging Face cache.
 """
 
 import json
@@ -25,42 +19,42 @@ import statistics
 import sys
 import time
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("full", "skip"):
+if len(sys.argv) != 4 or sys.argv[1] not in ("mps", "applegpu") \
+        or sys.argv[2] not in ("full", "skip"):
     sys.exit(__doc__)
 
-os.environ["VLLM_METAL_BACKEND"] = "mps"
-os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "0"
-os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
-os.environ["HF_HUB_OFFLINE"] = "1"
-
-MODE, OUT = sys.argv[1], sys.argv[2]
-MODEL = "Qwen/Qwen3-0.6B"
+ARM, MODE, OUT = sys.argv[1:]
 REPS = 3
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import arms  # noqa: E402
+
+arms.setup(ARM)
 
 import random  # noqa: E402
 
 from vllm import LLM, SamplingParams  # noqa: E402
 from vllm.inputs import TokensPrompt  # noqa: E402
 
-if MODE == "skip":
+
+def _skip(self, layer, query, key, value, kv_cache, attn_metadata, output, *a, **k):
+    return output.zero_()
+
+
+# Skips attention and the KV-cache write. vllm-metal's MPSAttentionImpl.forward
+# also writes the cache, but vLLM calls TritonAttentionImpl.do_kv_cache_update
+# separately.
+if MODE == "skip" and ARM == "mps":
     from vllm_metal.pytorch_backend import attention as mps_attention
 
-    def _skip(self, layer, query, key, value, kv_cache, attn_metadata, output, *a, **k):
-        return output.zero_()
-
     mps_attention.MPSAttentionImpl.forward = _skip
+elif MODE == "skip":
+    from vllm.v1.attention.backends import triton_attn
 
-llm = LLM(
-    model=MODEL,
-    dtype="bfloat16",
-    max_model_len=4608,
-    max_num_seqs=8,
-    max_num_batched_tokens=2048,
-    block_size=16,
-    kv_cache_memory_bytes=2 << 30,
-    enable_prefix_caching=False,
-    generation_config="vllm",
-)
+    triton_attn.TritonAttentionImpl.forward = _skip
+    triton_attn.TritonAttentionImpl.do_kv_cache_update = lambda self, *a, **k: None
+
+llm = LLM(**arms.ENGINE_ARGS)
 
 rng = random.Random(713)
 
@@ -85,11 +79,11 @@ def measure(name, n, length, max_tokens):
     batch = prompts(n, length)
     timed(batch, max_tokens)  # warmup
     times = [timed(batch, max_tokens) for _ in range(REPS)]
-    print(f"{MODE} {name}: {[round(t, 3) for t in times]}", flush=True)
+    print(f"{ARM} {MODE} {name}: {[round(t, 3) for t in times]}", flush=True)
     return times
 
 
-results = {"mode": MODE, "reps": REPS}
+results = {"arm": ARM, "mode": MODE, "reps": REPS}
 # Prefill: one 4096-token prompt, one output token.
 results["prefill_4096_b1"] = measure("prefill_4096_b1", 1, 4096, 1)
 # Decode: (time for 257 tokens - time for 1 token) / 256, after a 512-token prompt.

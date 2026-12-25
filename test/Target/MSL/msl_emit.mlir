@@ -1,3 +1,6 @@
+// Checks that a kernel on 1-D memrefs prints: each memref argument is a
+// device buffer of its element type, memref.load indexes it, and
+// gpu.subgroup_reduce add over the whole SIMD-group is MSL's simd_sum.
 // RUN: applegpu-translate %s --mlir-to-msl | FileCheck %s
 
 module attributes {gpu.container_module} {

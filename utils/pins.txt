@@ -1,13 +1,13 @@
-# Dependency versions this repository is tested with, read by utils/setup.sh.
-# To move to a newer version, change it here and rerun utils/setup.sh.
-# Format: NAME=value, one per line.
+# Gives the dependency versions that utils/setup.sh installs and the tests use,
+# one NAME=value per line. To move to a newer version, change it here and rerun
+# utils/setup.sh.
 
 # Triton release tag. LLVM is the one this Triton uses (its
 # cmake/llvm-info.json), so it has no pin of its own.
 TRITON_TAG=v3.9.0
 
-# Python for the venv. Must be a version vllm-metal allows
+# Python for the venv. It must be a version that vllm-metal allows.
 PYTHON_VERSION=3.13
 
-# vllm-metal tag, installed from source by --with-vllm
+# vllm-metal tag, which --with-vllm installs from its sources.
 VLLM_METAL_TAG=v0.34.0.dev20261119200334

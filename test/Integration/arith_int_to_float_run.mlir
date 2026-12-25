@@ -1,16 +1,8 @@
 // Checks arith.sitofp and arith.uitofp on the GPU, in fast (the default),
 // relaxed and safe math mode. Each of 4 threads t converts base + t into
 // element t of one output buffer (row argN). Each base is an i32 scalar
-// argument (%bN), so nothing folds. The i64 rows extend such a value to 64
-// bits and add a constant.
-//
-// Each conversion rounds to nearest, ties to even, once. A tie is halfway
-// between two neighbours of the result type, and goes to the one whose last
-// bit is 0. In the kernel, the reason for each row's values is above its
-// ops, and its expected values are below them.
-//
-// Not checked: -fmetal-rtz-fp-conversion, which is expected to change only
-// arg10, to -65504.
+// argument, so nothing folds. Each conversion rounds to nearest once; a tie
+// (halfway between two neighbours) goes to the one whose last bit is 0.
 // DEFINE: %{args} = f32:4:fill=-1 f32:4:fill=-1 f32:4:fill=-1 f32:4:fill=-1 \
 // DEFINE:     f32:4:fill=-1 f32:4:fill=-1 f32:4:fill=-1 f32:4:fill=-1 \
 // DEFINE:     f32:4:fill=-1 f32:4:fill=-1 f32:4:fill=-1 f32:4:fill=-1 \

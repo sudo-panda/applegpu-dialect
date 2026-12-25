@@ -28,9 +28,20 @@ Otherwise Triton would only run bookkeeping, while the model's real work stays i
 Larger Qwen3 models use the same kernels at larger shapes.
 
 **What does the comparison with vllm-metal measure?**
-Attention, against attention.
-- Both runs use vLLM on vllm-metal's MPS platform. One uses vllm-metal's hand-written Metal attention, the other vLLM's Triton attention compiled by this backend, so the rest of the model is the same PyTorch code.
+vLLM's own Triton kernels on this backend, against vllm-metal's hand-written replacements.
+- Both runs use vLLM's same PyTorch model code on MPS. Ours runs on our platform, with vLLM's Triton attention and runner kernels compiled by this backend. vllm-metal's MPS backend runs its own Metal attention and torch code instead.
+- vllm-metal also has hand-written Metal for RoPE and for the fused add and RMSNorm. Our platform uses vLLM's PyTorch versions of both. So the gap is not only attention.
 - Attention is a small part of one request's decode step and a large part of long prompts and batches. So results give attention's kernel time next to the end-to-end times, which depend on the workload.
+
+**Why our own vLLM platform instead of vllm-metal's?**
+- vllm-metal's MPS backend replaces vLLM's Triton kernels with its own code. Its platform always picks its own attention. So our kernels would run only after patches to it.
+- Our platform is small: a platform class, a worker, and vLLM's own GPU model runner. Every Triton kernel that vLLM launches then goes to this backend.
+- vllm-metal stays as the baseline in the benchmarks.
+
+**Why vLLM's GPU model runner, and not its CPU runner?**
+- The GPU runner prepares the inputs and samples with vLLM's own Triton kernels. So those kernels run on this backend too.
+- The CPU runner does that work in torch and numpy, so Triton would run only attention.
+- The cost: the GPU runner names CUDA streams and events. The worker maps them to PyTorch's MPS versions.
 
 **Why does matrix multiplication come right after vector add?**
 Attention and MoE need it, so it is on the critical path. Vector add comes first because it is the smallest kernel that exercises the whole pipeline; a matmul then builds on that working base instead of on nothing.
@@ -99,6 +110,12 @@ With one shared LLVM, bytecode would work, and it parses faster than text. But c
 **Why not patch Triton?**
 A patched Triton is a fork to maintain forever. The plugin interface exists so that out-of-tree backends do not need one.
 
+**Why is the Triton backend in `triton-plugin/`?**
+All Apple-specific Triton code lives there, and the backend is the Python side of the plugin: it loads the plugin and runs its passes. A wheel of the backend will ship the plugin library next to it.
+
+**Why does the Triton backend use the front-end settings of CUDA's sm80?**
+Triton's front end needs code generation functions, a module map and option values from a backend. Our passes and tests were checked with CUDA's sm80 settings, and the TTIR does not depend on the GPU otherwise. Apple settings come when a kernel needs them, for example fp8 conversions or `libdevice` functions.
+
 ## Layouts and lowering
 
 **Why lower from Triton's layouts straight to per-thread code?**
@@ -115,6 +132,9 @@ Triton's NVIDIA lowering swizzles the shared memory of each layout conversion ag
 
 **Why do layout conversions within a SIMD-group go through threadgroup memory?**
 Triton's NVIDIA lowering moves elements between the lanes of one warp with shuffles when a few rounds of them suffice (`cvtNeedsWarpShuffle`), and through shared memory otherwise. Ours sends every conversion that moves elements between threads through threadgroup memory: one path, which every such conversion exercises. Our scratch-size function therefore gives conversions within a SIMD-group threadgroup memory, where Triton's gives none. Only a conversion in which each thread keeps its elements takes no code, as in Triton. Shuffles are added if measurements show that conversions within a SIMD-group cost time.
+
+**Why do pointers go through threadgroup memory as 64-bit integers?**
+A layout conversion of a tensor of pointers, as in vLLM's `_bincount_kernel`, writes each pointer to threadgroup memory and reads it back. An `!applegpu.ptr` cannot point to a pointer, and a pointer type for that would need new rules in the verifier and the emitter. A 64-bit GPU address needs only `applegpu.ptr_to_int` and `applegpu.int_to_ptr`, which pointer tables already use. Triton's LLVM lowering also stores pointers as `i64` (`ptrtoint`). The cost is 8 bytes of threadgroup memory for each element, so 8 KB for 1024 pointers.
 
 **Why does the lowering lift early returns to `scf.if` before it converts the kernel?**
 Triton's front end ends a kernel early with a `cf.cond_br` to a block that returns. Triton's own backends keep the blocks, because LLVM IR has branches, but MSL has no `goto`, so the emitter needs `scf`. Upstream's `transformCFGToSCF` lifts the `tt.func` first, so Triton's analyses and our patterns see only the `scf.if` that they already handle, tensors in its results included. Lifting the `gpu.func` after the lowering instead would need conversions of block arguments that carry tensors. The pinned LLVM's `lift-cf-to-scf` pass lifts only `func.func`, so the lowering calls `transformCFGToSCF` itself.
@@ -133,6 +153,15 @@ M5's matrix units are reached through Metal 4 tensor operations, whose fragment 
 
 **Why split float atomics in the lowering?**
 Triton has no target information for Apple GPUs, so `coalesce` widens float atomic adds to several elements per thread. Metal atomics work on one element, so the lowering turns them back into scalar atomics.
+
+**Why do atomics with acquire or release order get barriers and sequentially consistent fences?**
+MSL's atomic functions take only the relaxed order, so the order comes from `atomic_thread_fence`. `torch.mps.compile_shader` compiles Metal 4.0, which has only the sequentially consistent fence. That fence is both an acquire and a release fence, so it is stronger than each order Triton asks for, never weaker. Triton's order covers the whole program, not one thread. So a barrier joins the program's threads before a release and after an acquire, as in Triton's NVIDIA and AMD backends. MSL's barrier orders memory only within the threadgroup. The specification does not say if a fence in one thread orders what the barrier passed to it from the others. So a fence goes on each side of the barrier:
+
+- The fence between the atomics and the barrier orders the atomics of the thread that does them with what the barrier passes between threads.
+- The other fence orders each thread's own accesses.
+
+**Why does only one thread update an element that several threads hold?**
+Triton's layouts can give one element to several threads, and every thread holds a scalar. If each of them did the atomic, the update would happen several times. As in Triton's NVIDIA backend, the threads whose lane and warp bits only repeat an element skip it.
 
 **Why is software pipelining deferred?**
 Triton's pipelining relies on asynchronous copies, which Metal does not have. Apple GPUs hide memory latency by running many SIMD-groups at once. An Apple version, prefetching the next loop iteration into registers, is added only if measurements show a loss.
@@ -156,10 +185,24 @@ Mac memory is shared by the CPU and GPU, so the data is already where the GPU ca
 Both run at the same speed. A C++ extension must be rebuilt for every torch version, and vllm-metal pins a nightly torch.
 
 **Why test kernels through a Python harness and not only `run-grid`?**
-Attention and MoE need fp16 and bf16 tensors, block tables and a reference result. A harness that loads kernels with `torch.mps.compile_shader` and compares with torch on the CPU covers all of that, and it exercises the same launch path vLLM will use. It compiles the MSL at run time with the Metal framework, so it needs no Xcode, which is also what the plan prefers for the plug-in.
+Attention and MoE need fp16 and bf16 tensors, block tables and a reference result. A harness that loads kernels with `torch.mps.compile_shader` and compares with torch on the CPU covers all of that, and it exercises the same launch path vLLM will use. It compiles the MSL at run time with the Metal framework, so it needs no Xcode. The Triton backend loads kernels the same way, with the same code.
 
 **Why does our Triton launcher take tensors instead of `data_ptr()`?**
 On MPS, `data_ptr()` loses the `MTLBuffer` a Metal kernel needs. The tensor still has it, with the byte offset.
+
+**Why do pointer tables hold Metal GPU addresses?**
+Some of vLLM's own kernels read tensors through a table of their addresses, for example a block table for each KV-cache group. Decided on 2026-12-24: the tables hold Metal GPU addresses (`gpu_address` in the driver).
+- vLLM's own kernels run unchanged, compiled by this backend.
+- The platform's worker needs no copy of vLLM's logic in torch code.
+- Later kernels that read pointer tables need nothing new.
+
+The risk is residency. Metal's rules say that a kernel must make each buffer that it reaches through an address resident, with `useResource:` or `useHeap:` on its encoder. `torch.mps.compile_shader` gives no access to the encoder. **Tested**: a write into a heap that no GPU work has used is lost. So the driver's `pointer_table` keeps the tensors of each table, and each launch that takes the table first makes them resident in the kernel's own compute encoder. Then Metal's shader validation reports nothing. Plan step 1.17 has the details.
+
+**Why does a small kernel make the tensors of a pointer table resident, and not a copy?**
+A dispatch makes its buffers resident for the later dispatches in its compute encoder, and torch puts consecutive dispatches in one encoder. A copy of one element (`clone()`) would do the same, but it allocates a tensor at each launch.
+- The kernel allocates nothing and writes nothing. It writes each buffer only under a condition that is false at run time.
+- It must use each buffer. **Tested**: a kernel with an empty body made no buffer resident, and the write was lost.
+- Launches without a table only check the type of their i64 buffers. **Tested**: their CPU time stayed the same, within the noise of the measurement.
 
 **Why ship one `applegpu-compile` binary instead of `applegpu-opt` and `applegpu-translate`?**
 Each tool links LLVM statically, so shipping two would package LLVM twice.
@@ -205,5 +248,8 @@ So every machine runs what it can and reports the rest as unsupported. Saved IR 
 **Why does CI turn off the GPU tests with `-D applegpu_gpu=0`?**
 A hosted macOS runner is a virtual machine, so its GPU is a virtual one, not expected to run kernels as an Apple GPU does. lit cannot see that from the Metal toolchain, which works there, so CI says it. The MSL still compiles there, with `xcrun metal`.
 
+**Why does lit look for shader validation reports in stderr, instead of letting Metal stop the process?**
+Metal can stop the process at the first report (`MTL_SHADER_VALIDATION_ABORT_ON_FAULT=1`), with no text to read. But it cannot leave out PyTorch's own kernels by name, and PyTorch's bf16 matmul reports reads past the end of a buffer in `vllm_qwen3.py`. `MTL_SHADER_VALIDATION_DISABLE_PIPELINES` takes only pipeline labels, which PyTorch's pipelines do not have, or opaque pipeline IDs. **Tested** on 2026-12-25: a kernel name there has no effect. lit keeps the stderr of each command, so one check covers `run-grid`, `run_kernel.py` and Triton's launch. The cost: lit never sees the reports of a RUN line that redirects stderr.
+
 **Why is `AGENTS.md` short, with the plan and the state of the code elsewhere?**
-It is loaded into every agent's context, so every line costs on every task, and when it also held the plan and a description of every op, most commits had to edit it. Each fact now lives where it is read when needed and changes together with what it describes: an op's behavior in its TableGen description, a tool's in its usage text, a test's in its header, the plan in `plan.md`, reasons here. `AGENTS.md` keeps what every task needs: the rules, the commands and where things are.
+It is loaded into every agent's context, so every line costs on every task, and when it also held the plan and a description of every op, most commits had to edit it. Each fact now lives where it is read when needed and changes together with what it describes: an op's behavior in its TableGen description, a tool's in its usage text, a test's in its header, the plan in `plan.md`, reasons here. `AGENTS.md` keeps what every task needs: the rules, the everyday commands and where things are. The rules of `test/` and `triton-plugin/` are in an `AGENTS.md` in each folder, which an agent reads only when it works there; the full build reference is in `build-and-test.md`, and the overview, the folders and the general terms are in `README.md`. A 2026 study, "Evaluating AGENTS.md" (Gloaguen et al., arXiv 2602.11988), supports this: agents followed the instructions in these files well, but repository overviews were not helpful, and the files raised the inference cost by over 20% on average.

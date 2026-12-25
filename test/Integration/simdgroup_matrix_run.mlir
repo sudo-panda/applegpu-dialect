@@ -1,15 +1,6 @@
-// The simdgroup_matrix ops on the GPU, on f32 matrices with one SIMD-group.
-// Each row of out1 and out2 holds one value, so that swapping the product's
-// operands, or leaving out a stride or a transpose, fails a check:
-// 1. out1 += a * ones over K = 16: two 8x8 tiles, accumulated in an scf.for.
-//    a is 8x16, a[m][k] = 16m + k, loaded with stride 16, so row m of out1
-//    is 1000 + 256m + 120.
-// 2. out2 = transpose(ones * transpose(b)): b is loaded transposed and the
-//    product stored transposed. With b[k][n] = 8k + n, row n of out2 is
-//    64n + 28.
-// 3. thread_elements of b: each lane stores its second element minus its
-//    first in out3, 1.0 since the two are adjacent in a row.
-//    from_thread_elements rebuilds b from them, stored in out4 as 0, 1, 2...
+// Checks the simdgroup_matrix ops on the GPU, on f32 matrices with one
+// SIMD-group. Each row of out1 and out2 holds one value, so that swapping the
+// product's operands, or leaving out a stride or a transpose, fails a check.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: xcrun -sdk macosx metal -c %t.metal -o %t.air
 // RUN: xcrun -sdk macosx metallib %t.air -o %t.metallib
@@ -34,7 +25,9 @@ module attributes {gpu.container_module} {
       %s8 = arith.constant 8 : i64
       %s16 = arith.constant 16 : i64
 
-      // 1.
+      // out1 += a * ones over K = 16: two 8x8 tiles, accumulated in an scf.for.
+      // a is 8x16, a[m][k] = 16m + k, loaded with stride 16, so row m of out1
+      // is 1000 + 256m + 120.
       %init = applegpu.simdgroup_load %out1, %s8
           : !applegpu.ptr<f32, device> -> !applegpu.simdgroup_matrix<8x8xf32>
       %sum = scf.for %k = %c0 to %c2 step %c1 iter_args(%acc = %init)
@@ -55,8 +48,18 @@ module attributes {gpu.container_module} {
       }
       applegpu.simdgroup_store %sum, %out1, %s8
           : !applegpu.simdgroup_matrix<8x8xf32>, !applegpu.ptr<f32, device>
+      // CHECK-COUNT-8: arg3[{{[0-9]+}}] = 1120.0
+      // CHECK-COUNT-8: arg3[{{[0-9]+}}] = 1376.0
+      // CHECK-COUNT-8: arg3[{{[0-9]+}}] = 1632.0
+      // CHECK-COUNT-8: arg3[{{[0-9]+}}] = 1888.0
+      // CHECK-COUNT-8: arg3[{{[0-9]+}}] = 2144.0
+      // CHECK-COUNT-8: arg3[{{[0-9]+}}] = 2400.0
+      // CHECK-COUNT-8: arg3[{{[0-9]+}}] = 2656.0
+      // CHECK-COUNT-8: arg3[{{[0-9]+}}] = 2912.0
 
-      // 2.
+      // out2 = transpose(ones * transpose(b)): b is loaded transposed, and the
+      // product is stored transposed. With b[k][n] = 8k + n, row n of out2 is
+      // 64n + 28.
       %o = applegpu.simdgroup_load %ones, %s8
           : !applegpu.ptr<f32, device> -> !applegpu.simdgroup_matrix<8x8xf32>
       %bt = applegpu.simdgroup_load %b, %s8 transpose
@@ -69,8 +72,18 @@ module attributes {gpu.container_module} {
             -> !applegpu.simdgroup_matrix<8x8xf32>
       applegpu.simdgroup_store %p, %out2, %s8 transpose
           : !applegpu.simdgroup_matrix<8x8xf32>, !applegpu.ptr<f32, device>
+      // CHECK-COUNT-8: arg4[{{[0-9]+}}] = 28.0
+      // CHECK-COUNT-8: arg4[{{[0-9]+}}] = 92.0
+      // CHECK-COUNT-8: arg4[{{[0-9]+}}] = 156.0
+      // CHECK-COUNT-8: arg4[{{[0-9]+}}] = 220.0
+      // CHECK-COUNT-8: arg4[{{[0-9]+}}] = 284.0
+      // CHECK-COUNT-8: arg4[{{[0-9]+}}] = 348.0
+      // CHECK-COUNT-8: arg4[{{[0-9]+}}] = 412.0
+      // CHECK-COUNT-8: arg4[{{[0-9]+}}] = 476.0
 
-      // 3.
+      // thread_elements of b: each lane stores its second element minus its
+      // first in out3, 1.0, since the two are adjacent in a row. Then
+      // from_thread_elements rebuilds b, which out4 holds as 0, 1, 2, ...
       %m = applegpu.simdgroup_load %b, %s8
           : !applegpu.ptr<f32, device> -> !applegpu.simdgroup_matrix<8x8xf32>
       %e = applegpu.thread_elements %m
@@ -82,30 +95,13 @@ module attributes {gpu.container_module} {
       %lane = arith.index_cast %tid : index to i32
       %p3 = applegpu.addptr %out3, %lane : !applegpu.ptr<f32, device>, i32
       applegpu.store %step, %p3 : f32, !applegpu.ptr<f32, device>
+      // CHECK-COUNT-32: arg5[{{[0-9]+}}] = 1.0
       %r = applegpu.from_thread_elements %e
           : vector<2xf32> -> !applegpu.simdgroup_matrix<8x8xf32>
       applegpu.simdgroup_store %r, %out4, %s8
           : !applegpu.simdgroup_matrix<8x8xf32>, !applegpu.ptr<f32, device>
+      // CHECK-COUNT-64: arg6{{\[}}[[I:[0-9]+]]{{\]}} = [[I]].0
       gpu.return
     }
   }
 }
-
-// CHECK-COUNT-8: arg3[{{[0-9]+}}] = 1120.0
-// CHECK-COUNT-8: arg3[{{[0-9]+}}] = 1376.0
-// CHECK-COUNT-8: arg3[{{[0-9]+}}] = 1632.0
-// CHECK-COUNT-8: arg3[{{[0-9]+}}] = 1888.0
-// CHECK-COUNT-8: arg3[{{[0-9]+}}] = 2144.0
-// CHECK-COUNT-8: arg3[{{[0-9]+}}] = 2400.0
-// CHECK-COUNT-8: arg3[{{[0-9]+}}] = 2656.0
-// CHECK-COUNT-8: arg3[{{[0-9]+}}] = 2912.0
-// CHECK-COUNT-8: arg4[{{[0-9]+}}] = 28.0
-// CHECK-COUNT-8: arg4[{{[0-9]+}}] = 92.0
-// CHECK-COUNT-8: arg4[{{[0-9]+}}] = 156.0
-// CHECK-COUNT-8: arg4[{{[0-9]+}}] = 220.0
-// CHECK-COUNT-8: arg4[{{[0-9]+}}] = 284.0
-// CHECK-COUNT-8: arg4[{{[0-9]+}}] = 348.0
-// CHECK-COUNT-8: arg4[{{[0-9]+}}] = 412.0
-// CHECK-COUNT-8: arg4[{{[0-9]+}}] = 476.0
-// CHECK-COUNT-32: arg5[{{[0-9]+}}] = 1.0
-// CHECK-COUNT-64: arg6{{\[}}[[I:[0-9]+]]{{\]}} = [[I]].0

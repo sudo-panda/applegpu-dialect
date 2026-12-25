@@ -5,11 +5,6 @@
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   --apple-emit-msl -split-input-file -verify-diagnostics | FileCheck %s
 
-// CHECK: module attributes {applegpu.metadata = "{
-// CHECK-SAME: \22name\22: \22reduce\22,
-// CHECK-SAME: applegpu.msl = "#include <metal_stdlib>
-// CHECK-SAME: kernel void reduce(
-// CHECK-SAME: simd_sum(v1)
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @reduce(%in: memref<32xf32>, %out: memref<32xf32>) kernel {
@@ -21,6 +16,11 @@ module attributes {gpu.container_module} {
     }
   }
 }
+// CHECK: module attributes {applegpu.metadata = "{
+// CHECK-SAME: \22name\22: \22reduce\22,
+// CHECK-SAME: applegpu.msl = "#include <metal_stdlib>
+// CHECK-SAME: kernel void reduce(
+// CHECK-SAME: simd_sum(v1)
 
 // -----
 

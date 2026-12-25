@@ -1,13 +1,10 @@
-// The plugin registers our applegpu dialect (with memref, which Triton's
-// process contains but does not register) in Triton's tools: triton-opt
-// parses, verifies and prints our per-thread IR, and runs our verifiers.
+// Checks that the plugin registers our applegpu dialect in Triton's tools,
+// with memref, which Triton's process contains but does not register:
+// triton-opt parses, verifies and prints our per-thread IR, and runs our
+// verifiers.
 // RUN: env TRITON_PLUGIN_PATHS=%apple_triton_plugin %triton_opt %s \
 // RUN:   -split-input-file -verify-diagnostics | FileCheck %s
 
-// CHECK-LABEL: gpu.func @reduce
-// CHECK: %[[V:.*]] = memref.load
-// CHECK: %[[S:.*]] = gpu.subgroup_reduce add %[[V]] : (f32) -> f32
-// CHECK: applegpu.store %[[S]], %{{.*}} : f32, !applegpu.ptr<f32, device>
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     gpu.func @reduce(%in: memref<32xf32>, %out: !applegpu.ptr<f32, device>) kernel {
@@ -19,6 +16,10 @@ module attributes {gpu.container_module} {
     }
   }
 }
+// CHECK-LABEL: gpu.func @reduce
+// CHECK: %[[V:.*]] = memref.load
+// CHECK: %[[S:.*]] = gpu.subgroup_reduce add %[[V]] : (f32) -> f32
+// CHECK: applegpu.store %[[S]], %{{.*}} : f32, !applegpu.ptr<f32, device>
 
 // -----
 

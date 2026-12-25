@@ -6,9 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Kept apart from the emitter, as upstream's lib/Target/Cpp does: only tools
-// built on mlir-translate need MLIR's translation registry. Code that calls
-// translateToMSL directly (the Triton plugin) links only the emitter.
+// Registers the MSL translations for tools built on mlir-translate. It is
+// apart from the emitter, so that code that calls translateToMSL directly,
+// such as the Triton plugin, does not link MLIR's translation registry.
 //
 //===----------------------------------------------------------------------===//
 

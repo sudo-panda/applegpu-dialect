@@ -1,3 +1,5 @@
+// Defines the apple_tt dialect and its layout #apple_tt.simdgroup_mma.
+
 #include "AppleTT.h"
 
 #include "mlir/IR/Builders.h"
@@ -19,9 +21,9 @@ using namespace mlir::triton::gpu;
 namespace mlir::apple_tt {
 namespace {
 
-// Triton asks the dialect of a tensor's layout how layouts change through
-// ops (reduce, expand_dims, trans, ...). TritonGPU's answers work from the
-// LinearLayout of any distributed layout, so every question is forwarded.
+// Answers Triton's questions on how layouts change through ops (reduce,
+// expand_dims, trans, ...) by forwarding each to TritonGPU, whose answers
+// work from the LinearLayout of any distributed layout.
 struct InferLayout : public triton::DialectInferLayoutInterface {
   using DialectInferLayoutInterface::DialectInferLayoutInterface;
 
@@ -114,9 +116,9 @@ struct InferLayout : public triton::DialectInferLayoutInterface {
   }
 };
 
-// Triton also asks the layout's dialect to check each tensor layout against
-// its module: rank, threads per warp, ttg.num-warps and CTAs. TritonGPU's
-// checks work from the LinearLayout too, so both questions are forwarded.
+// Checks each tensor layout against its module (rank, threads per warp,
+// ttg.num-warps and CTAs) by forwarding to TritonGPU, whose checks also work
+// from the LinearLayout.
 struct VerifyLayout : public triton::DialectVerifyTensorLayoutInterface {
   using DialectVerifyTensorLayoutInterface::DialectVerifyTensorLayoutInterface;
 
@@ -139,8 +141,9 @@ struct VerifyLayout : public triton::DialectVerifyTensorLayoutInterface {
   }
 };
 
-// One 8x8 simdgroup_matrix fragment, rows on `rowDim` and columns on
-// `colDim`: 32 lanes x 2 registers. See the attribute's description.
+// Returns the layout of one 8x8 simdgroup_matrix fragment, rows on `rowDim`
+// and columns on `colDim`: 32 lanes x 2 registers, as the attribute's
+// description gives it.
 LinearLayout fragment(MLIRContext *ctx, StringAttr rowDim, StringAttr colDim) {
   StringAttr kRegister = StringAttr::get(ctx, "register");
   StringAttr kLane = StringAttr::get(ctx, "lane");
@@ -150,10 +153,10 @@ LinearLayout fragment(MLIRContext *ctx, StringAttr rowDim, StringAttr colDim) {
                       {rowDim, colDim});
 }
 
-// The tensor's output dimensions listed in a rep order (fastest first).
+// Lists the tensor's output dimensions in `repOrder` (fastest first).
 // combineCtaCgaWithShape adds the register bits that repeat the pattern over
-// a larger tensor in the order of the layout's outputs, so listing them in
-// the rep order makes registers follow getRepOrder(), as for NVIDIA's layouts.
+// a larger tensor in the order of the layout's outputs, so this order makes
+// the registers follow getRepOrder().
 SmallVector<StringAttr> repOrderedDims(MLIRContext *ctx,
                                        ArrayRef<unsigned> repOrder) {
   auto dims = standardOutDimNames(ctx, repOrder.size());

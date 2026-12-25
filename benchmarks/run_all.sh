@@ -1,25 +1,14 @@
 #!/bin/zsh
-# The whole benchmark, each part in alternating order: the attention ablation
-# on arm A (full, skip, full, skip; ablate_attention.py), then the serving
-# benchmark for arms A (mps) and C (mlx), two repetitions each (run_arm.sh),
-# then summarize.py. It takes about 15 minutes on an M4.
+# Runs the whole benchmark: the attention ablation on arms A (mps) and B
+# (applegpu), and the serving benchmark on arms A, B and C (mlx). When every
+# part succeeds, writes this machine's summary in benchmarks/results/.
 #
 # Usage: benchmarks/run_all.sh [-o DIR]
-#   -o DIR   the run's folder, which must not exist yet (default:
-#            benchmarks/runs/<YYYY-MM-DD>-<chip>, e.g. 2026-12-19-m4)
-#
-# The raw outputs go into DIR (git ignores benchmarks/runs/):
-# ablation/<full|skip>-<n>.json and .log, <arm>-r<rep>/ (see run_arm.sh) and
-# run_all.log, this script's output with the exit status of each part (its own
-# is 1 if any failed). When every part succeeded, summarize.py writes this
-# machine's summary, benchmarks/results/<chip>-<memory>gb.md, over the one
-# there. That is the only file a run changes in the working tree: commit it to
-# publish the numbers, or drop it (`git restore` it, or delete it if it is
-# new).
-#
-# Python: as for run_arm.sh, the repository's .venv/bin/python or the one the
-# PYTHON environment variable names. A worktree has no .venv: run with
-# PYTHON=<main checkout>/.venv/bin/python.
+#   -o DIR           the run's folder for the raw outputs, which must not
+#                    exist yet (default: benchmarks/runs/<YYYY-MM-DD>-<chip>)
+#   PYTHON=<python>  a Python with vLLM and vllm-metal (default: the
+#                    repository's .venv/bin/python; a worktree has none, so
+#                    give the main checkout's)
 set -u
 setopt pipe_fail
 SELF=${0:A}
@@ -37,6 +26,15 @@ if ! command -v $PYTHON >/dev/null; then
   echo "no Python at $PYTHON: set PYTHON to one with vLLM and vllm-metal" >&2
   exit 2
 fi
+# Fails, with the reason, when the Mac draws from battery power. Each part
+# checks it first, so a run on battery power stops and writes no summary.
+check_power() {
+  [[ $(pmset -g batt) != *"'Battery Power'"* ]] && return 0
+  echo "the Mac draws from battery power, which slows every arm:" \
+    "connect it to AC power and run again" >&2
+  return 1
+}
+check_power || exit 1
 chip=$(sysctl -n machdep.cpu.brand_string)
 chip=${${chip#Apple }:l}
 RUN=${${opt_out[2]:-$BENCH/runs/$(date +%F)-${chip// /-}}:a}
@@ -46,23 +44,35 @@ if [[ -e $RUN ]]; then
 fi
 mkdir -p $RUN/ablation
 
+# Runs the parts in a subshell, the first command of the pipeline. So each
+# `exit 1` in it stops the run, and pipe_fail makes the script's exit status 1.
 {
   failed=0
-  for run in full-1 skip-1 full-2 skip-2; do
-    $PYTHON -I $BENCH/ablate_attention.py ${run%-*} $RUN/ablation/$run.json \
-      > $RUN/ablation/$run.log 2>&1
-    rc=$?
-    echo "ablation $run exit $rc"
-    (( rc == 0 )) || failed=1
+  # Each part runs the arms in alternating order, twice, so that a slow phase
+  # of the machine does not fall on one arm only.
+  for n in 1 2; do
+    for arm in mps applegpu; do
+      for mode in full skip; do
+        check_power || exit 1
+        run=$arm-$mode-$n
+        $PYTHON -I $BENCH/ablate_attention.py $arm $mode $RUN/ablation/$run.json \
+          > $RUN/ablation/$run.log 2>&1
+        rc=$?
+        echo "ablation $run exit $rc"
+        (( rc == 0 )) || failed=1
+      done
+    done
   done
   for rep in 1 2; do
-    for arm in mps mlx; do
+    for arm in mps applegpu mlx; do
+      check_power || exit 1
       $BENCH/run_arm.sh -o $RUN $arm $rep
       rc=$?
       echo "serve $arm r$rep exit $rc"
       (( rc == 0 )) || failed=1
     done
   done
+  check_power || exit 1
   if (( failed )); then
     echo "a part failed, so the summary was not written;" \
       "to write it anyway: python3 -I $BENCH/summarize.py $RUN"
