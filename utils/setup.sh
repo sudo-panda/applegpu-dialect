@@ -11,9 +11,9 @@
 #                      toolchain)
 #   --llvm-build DIR   uses your own LLVM and MLIR build, from the LLVM commit
 #                      that Triton uses
-#   --jobs N           the parallel jobs of the Triton build (default: Triton's,
-#                      twice the number of cores); with 16 GB of memory or
-#                      less, use 4, because the default can hang the Mac
+#   --jobs N           the parallel jobs of the Triton build (default:
+#                      MAX_JOBS, else one for each 4 GB of memory, at most
+#                      twice the number of cores)
 #   PYTHON=<python>    the Python for the venv (default: python<PYTHON_VERSION>
 #                      from utils/pins.txt, on PATH)
 
@@ -47,6 +47,35 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+# Builds Triton with one job for each 4 GB of memory, at most Triton's own
+# default of twice the number of cores, since that default can use all the
+# memory of a small machine and hang it. MAX_JOBS in the environment wins.
+if [[ -z $jobs && -z ${MAX_JOBS:-} ]]; then
+  memory_kb=0
+  if [[ $(uname -s) == Darwin ]]; then
+    memory_bytes=$(sysctl -n hw.memsize)
+    memory_kb=$((memory_bytes / 1024))
+    cores=$(sysctl -n hw.ncpu)
+  else
+    memory_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
+    # Uses a container's memory limit when it is below the machine's memory.
+    limit=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)
+    if [[ $limit =~ ^[0-9]+$ ]] && ((limit / 1024 < memory_kb)); then
+      memory_kb=$((limit / 1024))
+    fi
+    cores=$(nproc 2>/dev/null || echo 1)
+  fi
+  if ((memory_kb > 0)); then
+    jobs=$((memory_kb / (4 * 1024 * 1024)))
+    if ((jobs > 2 * cores)); then
+      jobs=$((2 * cores))
+    fi
+    if ((jobs < 1)); then
+      jobs=1
+    fi
+  fi
+fi
 
 TRITON_TAG=$(pin TRITON_TAG)
 PYTHON_VERSION=$(pin PYTHON_VERSION)
@@ -90,7 +119,7 @@ if [[ $with_triton == 1 ]]; then
     git -C "$triton" -c advice.detachedHead=false checkout -q "refs/tags/$TRITON_TAG"
   fi
 
-  step "Building Triton (about 30 minutes the first time)"
+  step "Building Triton with ${jobs:-${MAX_JOBS:-the default number of}} jobs (about 30 minutes the first time)"
   "$venv/bin/pip" install -q -r "$triton/python/requirements.txt"
   # Builds without build isolation, so that the build folder stays usable for
   # incremental rebuilds. TRITON_EXT_ENABLED=1 exports libtriton's symbols, so

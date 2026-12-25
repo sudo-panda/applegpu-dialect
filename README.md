@@ -72,7 +72,7 @@ applegpu-dialect/
 - **`--no-triton`** skips Triton and builds without Triton support: no Triton code is built and no Triton test is run. Only Triton's `llvm-info.json` is fetched, to find the LLVM.
 - **`--with-vllm`** also installs PyTorch, [vLLM](https://github.com/vllm-project/vllm) and [vllm-metal](https://github.com/vllm-project/vllm-metal) into `.venv`, for running Triton kernels on MPS tensors and, later, vLLM itself. It needs macOS on Apple silicon and the Metal toolchain.
 - **`--llvm-build DIR`** uses an LLVM/MLIR build of your own instead. It must be built from the commit Triton uses, with MLIR; the script checks its `include/llvm/Support/VCSRevision.h`.
-- **`--jobs N`** sets the parallel jobs for the Triton build; without it, Triton uses its own default. With 16 GB of memory or less, use `--jobs 4`: Triton's default, twice the number of cores, can run the machine out of memory.
+- **`--jobs N`** sets the parallel jobs for the Triton build. Without it, the script uses `MAX_JOBS`, or else one job for each 4 GB of memory, at most twice the number of cores. Triton's own default, twice the number of cores, can run a 16 GB machine out of memory.
 - **Python:** the venv uses `python<PYTHON_VERSION>` from `PATH`; set `PYTHON` to use another interpreter of that version. The script stops if the version is wrong.
 - `lit` comes from [`requirements.txt`](requirements.txt), installed into `.venv`, because Triton's LLVM does not ship `llvm-lit`.
 

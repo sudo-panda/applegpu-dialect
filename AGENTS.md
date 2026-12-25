@@ -198,10 +198,13 @@ Some rules state facts. A label shows the status of a fact:
 | `--no-triton` | Builds without Triton. |
 | `--with-vllm` | Also installs PyTorch, vLLM and vllm-metal in `.venv`. macOS only. |
 | `--llvm-build DIR` | Uses your own LLVM and MLIR build. It must be from the same LLVM commit. The script reads the commit from `include/llvm/Support/VCSRevision.h`. |
-| `--jobs N` | Builds with N jobs at the same time. |
+| `--jobs N` | Builds Triton with N jobs at the same time. The default is `MAX_JOBS`, or else one job for each 4 GB of memory, at most 2 × the number of cores. |
 | `PYTHON=<python3.13>` | An environment variable: the Python for the venv. |
 
-With 16 GB of memory or less, use `--jobs 4`. Triton's default (2 × the number of cores) can use all the memory.
+Triton's own default, 2 × the number of cores, can use all the memory.
+
+- **Tested**: on a 16 GB Mac, it made the Mac stop responding, and 4 jobs did not.
+- **Expected**: 4 GB for each job is enough on every machine.
 
 The script makes these folders:
 
@@ -355,7 +358,7 @@ LIT_OPTS='-D applegpu_metal_validation=shader' ninja -C build check-applegpu
 - If the MLX backend of vllm-metal fails at startup with `as_strided(): incompatible function arguments`, install the nanobind version that vllm-metal pins.
   - This failure came after a pip change.
   - **Tested**: `pip install nanobind==3.1.0` and a rebuild of the Metal kernels of vllm-metal fixed it.
-  - **Expected**: `utils/setup.sh --with-vllm --jobs 4` does the same. The `[build]` extra of vllm-metal pins nanobind, and the script always rebuilds the kernels.
+  - **Expected**: `utils/setup.sh --with-vllm` does the same. The `[build]` extra of vllm-metal pins nanobind, and the script always rebuilds the kernels.
 
 ### Documents
 
