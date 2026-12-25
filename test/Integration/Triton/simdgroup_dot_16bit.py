@@ -1,40 +1,33 @@
-# End to end: Triton dots of f16 and of bf16 operands on simdgroup_matrix ->
-# MSL in Triton's process -> metallib -> GPU. Checks that each dot multiplies
-# 16-bit matrices into an f32 c (simdgroup_matrix<half> or <bfloat>, 8
-# products in the MSL) and that every element of c is right.
-#
-# The kernel loads a and b as f32 and converts them with .to(tl.float16), or
-# .to(tl.bfloat16) when BF16 is set; tl.dot's result, f32, is stored as it is.
-# The shapes are those of simdgroup_dot.py: each program computes a 32x32
-# block of c with K = 16 on 4 SIMD-groups. Each SIMD-group holds 2 x 2
-# fragments of c and 4 each of a and b, so the MSL declares 8 16-bit matrices.
-#
-# Run 2 programs (threadgroups of 128 threads): a is 64x16, b 16x32 and c
-# 64x32. a and b hold 0, 1, 2, ...: integers up to 1023, exact in f16 and
-# rounded to 8 significant bits in bf16. Every product and sum is then an
-# integer below 2^24, exact in f32 whatever the order of the additions. c
-# reaches 8 million, far beyond f16's largest value (65504), so the right
-# result also shows that the products are summed in f32. c starts as -1 to
-# show every element is written. Buffers follow the kernel's argument order.
+# Checks, on the GPU, Triton dots of f16 and of bf16 operands on
+# simdgroup_matrix, into an f32 c. a and b hold 0, 1, 2, ... up to 1023, exact
+# in f16 and rounded to 8 significant bits in bf16. So every sum is an integer
+# below 2^24, exact in f32 in any order.
 # REQUIRES: apple-triton-plugin
 #
-# f16:
+# f16. Each SIMD-group holds 2 x 2 fragments of c, and computes each with 2
+# products: 8 in the MSL. It also holds 4 fragments each of a and b, so the
+# MSL declares 8 16-bit matrices.
 # RUN: %triton_to_ttgir %s dot_kernel \
 # RUN:   --signature 'a_ptr=*fp32,b_ptr=*fp32,c_ptr=*fp32' \
 # RUN:   --constexpr M=32,N=32,K=16,BF16=False --num-warps 4 \
 # RUN:   --plugin %apple_triton_plugin --emit msl > %t.f16.metal
 # RUN: grep -c 'simdgroup_multiply_accumulate(' %t.f16.metal \
 # RUN:   | FileCheck %s --check-prefix=PRODUCTS
+# PRODUCTS: {{^}}8{{$}}
 # RUN: grep -c 'simdgroup_matrix<half, 8, 8>' %t.f16.metal \
 # RUN:   | FileCheck %s --check-prefix=OPERANDS
+# OPERANDS: {{^}}8{{$}}
 # RUN: xcrun -sdk macosx metal -c %t.f16.metal -o %t.f16.air
 # RUN: xcrun -sdk macosx metallib %t.f16.air -o %t.f16.metallib
+# c reaches over 4 million, far beyond the largest f16 (65504), so a right c
+# also shows that the products are summed in f32. c starts as -1, so an
+# element that is not written shows.
 # RUN: %run_grid %t.f16.metallib dot_kernel 2 128 \
 # RUN:   f32:1024:iota f32:512:iota f32:2048:fill=-1 > %t.f16.out
 # RUN: %triton_python %s f16 > %t.f16.expected
 # RUN: diff %t.f16.expected %t.f16.out
 #
-# bf16:
+# bf16, with the same checks:
 # RUN: %triton_to_ttgir %s dot_kernel \
 # RUN:   --signature 'a_ptr=*fp32,b_ptr=*fp32,c_ptr=*fp32' \
 # RUN:   --constexpr M=32,N=32,K=16,BF16=True --num-warps 4 \
@@ -49,9 +42,6 @@
 # RUN:   f32:1024:iota f32:512:iota f32:2048:fill=-1 > %t.bf16.out
 # RUN: %triton_python %s bf16 > %t.bf16.expected
 # RUN: diff %t.bf16.expected %t.bf16.out
-#
-# PRODUCTS: {{^}}8{{$}}
-# OPERANDS: {{^}}8{{$}}
 
 import math
 import sys
@@ -73,13 +63,14 @@ def dot_kernel(a_ptr, b_ptr, c_ptr, M: tl.constexpr, N: tl.constexpr, K: tl.cons
 
 
 def round_to_bits(x, bits):
-    """x rounded to `bits` significant bits, ties to even (Python's round)."""
+    """Returns x rounded to `bits` significant bits, ties to even, as Python's
+    round does."""
     mantissa, exponent = math.frexp(x)
     return math.ldexp(round(mantissa * 2**bits), exponent - bits)
 
 
 def reference(dtype, programs=2, M=32, N=32, K=16):
-    """Buffers after the run, printed in the runner's format."""
+    """Prints the buffers after the run, as run-grid prints them."""
     # Significant bits: 11 in f16, 8 in bf16. The values here are neither
     # too large nor too small for either type.
     bits = {"f16": 11, "bf16": 8}[dtype]

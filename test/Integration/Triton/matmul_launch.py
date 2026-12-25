@@ -1,17 +1,8 @@
-# Checks that Triton's matmul tutorial runs on MPS tensors through Triton's
-# own launch, kernel[grid](...), on both dot paths, and matches torch.matmul.
-# Also prints the time per call of each case next to torch.matmul's on MPS.
-#
-# The reference is torch.matmul on the CPU in f32, from the same 16-bit
-# inputs. Products of 16-bit floats are exact in f32, so only the f32 sums
-# and the rounding of the output differ. A sum of K terms in f32, in any
-# order, is within g * sum_k |a_ik| |b_kj| of the exact sum, with
-# g = K u / (1 - K u) and u = 2^-24. Rounding to nearest adds at most u16
-# times the value. So each element is within u16 |ref| + (1 + u16) 2 g
-# (|A| |B|)_ij of the reference, where 2 g covers both sums.
-#
-# No CHECK line tests the times. Run this file alone to measure them,
-# because lit runs other GPU tests at the same time.
+# Checks that Triton's matmul tutorial, launched through Triton's own
+# kernel[grid](...), runs on MPS tensors on both dot paths. Each result
+# matches torch.matmul in f32 on the CPU, from the same 16-bit inputs, within
+# a bound on the rounding errors. Also prints the time per call next to
+# torch.matmul's on MPS.
 #
 # REQUIRES: apple-triton-plugin, triton-applegpu, mps
 # RUN: rm -rf %t
@@ -32,7 +23,8 @@ def matmul_kernel(a_ptr, b_ptr, c_ptr, M, N, K,
                   stride_am, stride_ak, stride_bk, stride_bn, stride_cm, stride_cn,
                   BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
                   GROUP_M: tl.constexpr):
-    # Programs in groups of GROUP_M rows of blocks, so that neighbours reuse B.
+    # Orders the programs in groups of GROUP_M rows of blocks, so that
+    # neighbours reuse B.
     pid = tl.program_id(0)
     num_pid_m = tl.cdiv(M, BLOCK_M)
     num_pid_n = tl.cdiv(N, BLOCK_N)
@@ -108,12 +100,18 @@ def run(path, dtype_name, M, N, K):
     if ("simdgroup_multiply_accumulate(" in msl) != simdgroup:
         print(f"{label}: FAIL, the MSL does not take the {path} path")
         return False
+    # Products of 16-bit floats are exact in f32. Each f32 sum of K terms, the
+    # kernel's and torch's, is within g (|A| |B|)_ij of the exact sum, with
+    # g = K u / (1 - K u) and u = 2^-24. Rounding the output to 16 bits adds
+    # at most u16 times its value.
     expected = a.float() @ b.float()
     g = K * 2.0**-24 / (1 - K * 2.0**-24)
     bound = u16 * expected.abs() + (1 + u16) * 2 * g * (a.float().abs() @ b.float().abs())
     # check compares each error, divided by its bound, with 0 within 1.
     error = (c.cpu().float() - expected).abs()
     ok = run_kernel.check(label, error / bound, torch.zeros_like(bound), atol=1.0)
+    # No CHECK line tests the times. Run this file alone to measure them,
+    # because lit runs other GPU tests at the same time.
     out = torch.empty(M, N, dtype=dtype, device="mps")
     ours = run_kernel.time_per_call(lambda: launch(a_mps, b_mps, c, options))
     torch_time = run_kernel.time_per_call(lambda: torch.matmul(a_mps, b_mps, out=out))

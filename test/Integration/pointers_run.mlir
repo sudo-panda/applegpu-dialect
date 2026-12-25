@@ -1,5 +1,5 @@
-// A kernel that reads and writes through applegpu pointers, run on the GPU:
-// each of 2 threadgroups of 32 threads adds 1 to one element.
+// Checks applegpu pointers on the GPU: each thread of 2 threadgroups of 32
+// loads one element through a pointer, adds 1, and stores it through another.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: xcrun -sdk macosx metal -c %t.metal -o %t.air
 // RUN: xcrun -sdk macosx metallib %t.air -o %t.metallib

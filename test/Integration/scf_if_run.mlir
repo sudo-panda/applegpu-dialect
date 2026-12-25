@@ -1,4 +1,4 @@
-// Masked accesses as scf.if on the GPU, as convert-triton-to-applegpu
+// Checks masked accesses as scf.if on the GPU, as convert-triton-to-applegpu
 // lowers them: 64 threads, of which the first n = 40 are in bounds. Each
 // thread loads its element, or 100 when out of bounds, and stores it to
 // arg1; only in-bounds threads also store it to arg2.

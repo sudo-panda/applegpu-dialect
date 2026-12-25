@@ -1,8 +1,8 @@
-// arith.maxnumf and arith.minnumf on the GPU, in fast (the default), relaxed
-// and safe math mode: of a NaN and a number they give the number, of two NaNs
-// NaN, and of +0.0 and -0.0 either zero. The operands are loaded, so nothing
-// folds, then constants. Integers and half are checked as printed MSL only
-// (test/Target/MSL/).
+// Checks arith.maxnumf and arith.minnumf on the GPU, in fast (the default),
+// relaxed and safe math mode. Of a NaN and a number they give the number, of
+// two NaNs NaN, and of +0.0 and -0.0 either zero. Cases 0 to 5 load their
+// operands, so nothing folds, and cases 6 to 9 take one constant. Integers
+// and half are checked only as printed MSL, in test/Target/MSL/.
 // RUN: applegpu-translate %s --mlir-to-msl > %t.metal
 // RUN: xcrun -sdk macosx metal -fmetal-math-mode=fast -c %t.metal -o %t.fast.air
 // RUN: xcrun -sdk macosx metallib %t.fast.air -o %t.fast.metallib
@@ -85,6 +85,7 @@ module attributes {gpu.container_module} {
   }
 }
 
+// arg3 holds the maxima and arg4 the minima.
 // CHECK:      arg3[0] = 1.0
 // CHECK-NEXT: arg3[1] = 1.0
 // CHECK-NEXT: arg3[2] = 1.0

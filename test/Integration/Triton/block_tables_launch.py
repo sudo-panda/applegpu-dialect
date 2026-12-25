@@ -1,13 +1,8 @@
-# Checks that vLLM's BlockTables, with the platform's pointer tables of GPU
-# addresses, writes, gathers and maps block tables on MPS tensors as a torch
-# reference does, in every element. Its three kernels read each group's table
-# through a pointer table: _apply_write_kernel with two KV-cache groups,
-# _gather_block_tables_kernel and _compute_slot_mappings_kernel.
-#
-# Group 0 has blocks of 16 tokens. Group 1 has blocks of 32 tokens and no
-# slot mapping, so each of its slots is PAD_SLOT_ID (-1). Each expected value
-# follows vLLM's rule: a token's slot is its block * block size + its offset
-# in the block, and each gathered row holds the request's blocks, then zeros.
+# Checks that vLLM's BlockTables, with the platform's pointer tables, writes,
+# gathers and maps block tables on MPS tensors by vLLM's rules, in every
+# element. Its kernels _apply_write_kernel (here with two KV-cache groups),
+# _gather_block_tables_kernel and _compute_slot_mappings_kernel read each
+# group's table through a pointer table.
 #
 # REQUIRES: apple-triton-plugin, triton-applegpu, vllm, mps, vllm-applegpu
 # RUN: rm -rf %t
@@ -51,7 +46,8 @@ ok = report("write", all(
     for g in range(2) for state in BLOCKS))
 # CHECK: write: ok
 
-# A batch of states 2 and 0, padded to 3 rows: the padding row is all zeros.
+# A batch of states 2 and 0, padded to 3 rows. Each row holds the state's
+# blocks, then zeros, and the padding row is all zeros.
 idx_mapping = torch.tensor([2, 0], dtype=torch.int64, device="mps")
 gathered = tables.gather_block_tables(idx_mapping, num_reqs_padded=3)
 ok &= report("gather", all(
@@ -60,9 +56,10 @@ ok &= report("gather", all(
     for g in range(2)))
 # CHECK: gather: ok
 
-# State 2 has 3 new tokens at positions 0 to 2, in its block 11. State 0 has
-# 5 at positions 20 to 24, in its second block, 9. Tokens 8 and 9 are
-# padding, so their slots are -1.
+# A token's slot is its block * 16 + its offset in the block. State 2 has 3
+# new tokens at positions 0 to 2, in its block 11. State 0 has 5 at positions
+# 20 to 24, in its second block, 9. Tokens 8 and 9 are padding, so their slots
+# are -1 (PAD_SLOT_ID). Group 1 has no slot mapping, so all its slots are -1.
 query_start_loc = torch.tensor([0, 3, 8], dtype=torch.int32, device="mps")
 positions = torch.zeros(64, dtype=torch.int64)
 positions[:3] = torch.arange(3)

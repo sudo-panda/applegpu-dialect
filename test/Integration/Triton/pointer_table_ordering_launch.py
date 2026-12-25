@@ -1,13 +1,8 @@
 # Checks that a read of an MPS tensor sees each earlier write to it, when the
-# write, the read or both go through a table from pointer_table. A kernel
-# that goes through the table does not take the tensor as an argument. Only
-# the dispatch just before it, which makes the tensor resident, binds the
-# tensor. A stale read would mean that the read ran early.
-#
-# In round r, a slow kernel writes r into x[:M] after a loop of 20000 steps,
-# and the read comes at once. So a read that runs before the write ends
-# gives r - 1. x is 64 MB, so PyTorch puts it in a heap apart from the table
-# and y, the only other tensors that the kernels take as arguments.
+# write, the read or both go through a table from pointer_table. A kernel that
+# goes through the table does not take the tensor as an argument: only the
+# dispatch just before it, which makes the tensor resident, binds the tensor.
+# In round r a slow kernel writes r, so a read that runs too early gives r - 1.
 #
 # REQUIRES: apple-triton-plugin, triton-applegpu, mps
 # RUN: rm -rf %t
@@ -63,6 +58,9 @@ def copy_through(table_ptr, dst_ptr, BLOCK: tl.constexpr):
     tl.store(dst_ptr + offs, tl.load(_load_ptr(table_ptr) + offs))
 
 
+# Each write loops N_ITER times before it stores into x[:M], and the read
+# comes at once. x is 64 MB, so PyTorch puts it in a heap apart from the
+# table and y, the only other tensors that the kernels take as arguments.
 ROUNDS, N_ITER, M, BLOCK = 20, 20000, 1 << 16, 256
 GRID = (M // BLOCK, )
 send = objc_send()
