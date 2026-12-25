@@ -19,14 +19,11 @@ KERNEL = re.compile(r'executing compute function: "([^"]*)"')
 
 
 class MetalValidationTest(lit.formats.ShTest):
-    """Fails a test that passes, but whose stderr, as lit captured it, has a
-    shader validation report from a kernel outside TORCH_KERNELS.
-
-    A report is the line 'Invalid Metal usage: <access>, executing compute
-    function: "<kernel>"'. A report without a kernel name also fails the test.
-    A report never reaches lit when a RUN line redirects stderr, as with 2>&1
-    into FileCheck.
-    """
+    """Fails a passing test whose stderr, as lit captured it, has a shader
+    validation report from a kernel outside TORCH_KERNELS or with no name. A
+    report is the line 'Invalid Metal usage: <access>, executing compute
+    function: "<kernel>"'. lit never sees the reports of a RUN line that
+    redirects stderr, as with 2>&1 into FileCheck."""
 
     def execute(self, test, lit_config):
         result = super().execute(test, lit_config)

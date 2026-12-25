@@ -1,19 +1,9 @@
 """Summarizes one benchmark run as this machine's summary in Markdown,
-benchmarks/results/<chip>-<memory>gb.md (e.g. m4-16gb.md), over the one there.
-
-Serving: for each workload and metric, the median of repetitions 1 and 2 per
-arm with their range, and the ratio of each other arm to arm A. Only the arms
-in the run get a column, in the order A (mps), B (applegpu), C (mlx); so a
-run of arms A and C has no column for arm B. Attention ablation: for each arm
-in the run, the median of all full and all skip times, and attention's share
-of the full time. The header names the chip and memory, the run's date and
-macOS version, and the commit it measured when the run recorded one
-(run_arm.sh's machine-before.txt).
+benchmarks/results/<chip>-<memory>gb.md, over the one there.
 
 Usage: python3 -I benchmarks/summarize.py <run-dir>
-  <run-dir> is a run's folder of raw outputs, e.g.
-  benchmarks/runs/2026-12-19-m4. Prints the summary's path. Any Python 3 runs
-  it: it needs only the standard library.
+  <run-dir>  a run's folder of raw outputs, benchmarks/runs/<YYYY-MM-DD>-<chip>
+Prints the path of the summary. Any Python 3 runs it.
 """
 
 import glob
@@ -38,7 +28,8 @@ def spread(xs):
 
 
 def machine():
-    """Chip, memory in GB, macOS version and the commits from machine-before.txt."""
+    """Returns the chip, the memory in GB, the macOS version and the commits
+    that run_arm.sh recorded in machine-before.txt."""
     chip = mem = macos = None
     commits = set()
     for p in sorted(glob.glob(f"{RUN}/*-r*/machine-before.txt")):
@@ -56,7 +47,8 @@ def machine():
 
 
 def commit(c):
-    """`abc1234`, followed by " with uncommitted changes" when recorded."""
+    """Formats a recorded commit as `abc1234`, followed by " with uncommitted
+    changes" when the line says so."""
     rev, _, rest = c.partition(" ")
     return f"`{rev}` {rest}".rstrip()
 
@@ -66,6 +58,7 @@ if not chip or not mem:
     sys.exit(f"no chip and memory in {RUN}/*-r*/machine-before.txt")
 
 # The arms, in the order of the columns: (run_arm.sh's name, letter, label).
+# Only the arms in the run get a column.
 ARMS = [
     ("mps", "A", "vllm-metal MPS"),
     ("applegpu", "B", "applegpu"),
@@ -116,6 +109,8 @@ ratios = [a for a in arms if a[0] != "mps"] if any(a[0] == "mps" for a in arms) 
 header = ["metric"] + [f"{letter}: {label}" for _, letter, label in arms]
 header += [f"{letter}/A" for _, letter, _ in ratios]
 lines += ["## Serving (`vllm serve` + `vllm bench serve`; median of repetitions, range in brackets)", ""]
+# Gives, for each workload and metric, the median and the range of each arm's
+# repetitions 1 and 2, and each other arm's ratio to arm A.
 for w in workloads:
     lines += [f"### {w}", "", "| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     per_arm = {arm: serving.get((arm, w), []) for arm, _, _ in arms}
@@ -132,6 +127,8 @@ for w in workloads:
     runs = ", ".join(f"{letter} {len(per_arm[arm])}" for arm, letter, _ in arms)
     lines += ["", f"Runs: {runs}; failed requests: {failed}", ""]
 
+# Gives, for each arm of the ablation, the median of all full and all skip
+# times, and attention's share of the full time.
 rows = [
     ("prefill 4096 tokens, batch 1 (s)", "prefill_4096_b1"),
     ("decode step, batch 1 (ms)", "decode_step_ms_b1"),

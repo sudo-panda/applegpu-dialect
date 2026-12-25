@@ -11,7 +11,11 @@ Usage: <python> -I benchmarks/profile_step.py <mps|applegpu> <decode1|decode8|pr
              benchmarks/runs/<YYYY-MM-DD>-<chip>-profile
   --analyze  prints the breakdown of an earlier run again
   --compare  prints applegpu - mps for each part, as the mean over the run folders
-  <python> and arm B's build are as in ablate_attention.py. xctrace needs Xcode.
+  mps        arm A, vllm-metal's MPS backend
+  applegpu   arm B, our vLLM platform, with this checkout's build (arms.py)
+  <python>   the main checkout's .venv/bin/python, or another with vLLM and
+             vllm-metal
+xctrace needs Xcode, and the model must be in the Hugging Face cache.
 """
 
 import bisect
@@ -35,11 +39,11 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
-ARMS = ("mps", "applegpu")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import arms  # noqa: E402
+
 # Gives each case: requests, prompt tokens, output tokens.
 CASES = {"decode1": (1, 512, 257), "decode8": (8, 512, 257), "prefill": (1, 4096, 1)}
-MODEL = "Qwen/Qwen3-0.6B"
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Gives the measured decode steps: STEPS steps from decode step FIRST_STEP
 # (counted from 0), and COUNT_STEPS of them for the operation count.
 FIRST_STEP, STEPS, COUNT_STEPS = 2, 200, 10
@@ -396,32 +400,6 @@ def cpu_categories(profile):
                           for f, v in top]
 
 
-def plugin_library():
-    """Returns the path of the Triton plugin that build/test/lit.site.cfg.py
-    names. Exits when it is missing or older than its sources, since the
-    numbers would then name the wrong code."""
-    build = os.path.join(REPO, "build")
-    site = os.path.join(build, "test", "lit.site.cfg.py")
-    try:
-        with open(site) as f:
-            found = re.search(r'^config\.apple_triton_plugin = "(.*)"$', f.read(), re.M)
-    except OSError:
-        found = None
-    if not found or not os.path.isfile(found.group(1)):
-        sys.exit(f"no Triton plugin named in {site}: build this checkout with Triton")
-    if not shutil.which("ninja"):
-        sys.exit("no ninja on PATH to check that the Triton plugin is up to date")
-    for cmd in (["ninja", "-C", build, "-n", "apple-triton-plugin"],
-                ["ninja", "-C", os.path.join(build, "triton-plugin"), "-n"]):
-        out = subprocess.run(cmd, capture_output=True, text=True).stdout
-        # Skips the plugin's own external-project steps, which the outer build always lists.
-        if any(line.startswith("[") and "'apple-triton-plugin'" not in line
-               for line in out.splitlines()):
-            sys.exit(f"the Triton plugin is older than its sources: run "
-                     f"ninja -C {build} apple-triton-plugin")
-    return found.group(1)
-
-
 def case_prompts(case):
     """Returns the case's prompts: the draws of ablate_attention.py's
     generator, which draws, in order, the prefill prompt and two batches each
@@ -453,22 +431,11 @@ def worker(arm, case, out, sync):
     runs of each trace in TRACES, writes `sync`/<trace>.ready and waits for
     `sync`/<trace>.go. After them, writes `sync`/<trace>.done and waits for
     `sync`/<trace>.stopped."""
-    os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    if arm == "mps":
-        os.environ.pop("VLLM_PLUGINS", None)
-        os.environ["VLLM_METAL_BACKEND"] = "mps"
-        os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "0"
-    else:
-        os.environ["VLLM_PLUGINS"] = "applegpu"
-        os.environ["APPLEGPU_TRITON_PLUGIN"] = plugin_library()
-        sys.path.insert(0, os.path.join(REPO, "triton-plugin"))
+    arms.setup(arm)
     count_metal_kernels()
     from vllm import LLM
     install_timers(arm)
-    llm = LLM(model=MODEL, dtype="bfloat16", max_model_len=4608, max_num_seqs=8,
-              max_num_batched_tokens=2048, block_size=16, kv_cache_memory_bytes=2 << 30,
-              enable_prefix_caching=False, generation_config="vllm")
+    llm = LLM(**arms.ENGINE_ARGS)
     config = llm.llm_engine.vllm_config
     batch = case_prompts(case)
     result = {"arm": arm, "case": case, "pid": os.getpid(),
@@ -821,9 +788,9 @@ def compare(case, run_dirs):
     """Prints, for the case, each arm's mean over the run folders and
     applegpu - mps. The rows above "outside the sum" add up to the plain wall
     time."""
-    s = {arm: [] for arm in ARMS}
+    s = {arm: [] for arm in arms.ARMS}
     for run_dir in run_dirs:
-        for arm in ARMS:
+        for arm in arms.ARMS:
             with open(os.path.join(run_dir, f"{arm}-{case}.summary.json")) as f:
                 s[arm].append(json.load(f))
 
@@ -837,7 +804,7 @@ def compare(case, run_dirs):
     def spread(arm, get):
         return max(values(arm, get)) - min(values(arm, get))
 
-    keys = sorted({k for arm in ARMS for x in s[arm] for k in x["gpu_ms"]},
+    keys = sorted({k for arm in arms.ARMS for x in s[arm] for k in x["gpu_ms"]},
                   key=lambda k: -abs(mean("applegpu", lambda x: x["gpu_ms"].get(k, 0))
                                      - mean("mps", lambda x: x["gpu_ms"].get(k, 0))))
     lines = [(f"GPU: {k}", lambda x, k=k: x["gpu_ms"].get(k, 0)) for k in keys]
@@ -849,7 +816,7 @@ def compare(case, run_dirs):
               ("GPU busy", lambda x: x["gpu_busy_ms"]),
               ("wall in the light trace", lambda x: x["wall_ms"])]
     for key, label in (("cpu_ms", "CPU"), ("launches_per_step", "per step")):
-        names = dict.fromkeys(k for arm in ARMS for x in s[arm] for k in x[key])
+        names = dict.fromkeys(k for arm in arms.ARMS for x in s[arm] for k in x[key])
         lines += [(f"{label}: {k}", lambda x, k=k, key=key: x[key].get(k)) for k in names]
     unit = "prefill" if case == "prefill" else "step"
     print(f"{case}: ms per {unit}, mean of {len(run_dirs)} (range)")
@@ -867,18 +834,18 @@ def compare(case, run_dirs):
 def main(argv):
     if len(argv) >= 2 and argv[1] == "--worker":
         return worker(*argv[2:])
-    if len(argv) == 5 and argv[1] == "--analyze" and argv[2] in ARMS and argv[3] in CASES:
+    if len(argv) == 5 and argv[1] == "--analyze" and argv[2] in arms.ARMS and argv[3] in CASES:
         return analyze(argv[2], argv[3], argv[4])
     if len(argv) >= 4 and argv[1] == "--compare" and argv[2] in CASES:
         return compare(argv[2], argv[3:])
-    if len(argv) not in (3, 4) or argv[1] not in ARMS or argv[2] not in CASES:
+    if len(argv) not in (3, 4) or argv[1] not in arms.ARMS or argv[2] not in CASES:
         sys.exit(__doc__)
     if len(argv) == 4:
         run_dir = argv[3]
     else:
         chip = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
                               text=True).stdout.split()[-1].lower()
-        run_dir = os.path.join(REPO, "benchmarks", "runs",
+        run_dir = os.path.join(arms.REPO, "benchmarks", "runs",
                                f"{datetime.date.today().isoformat()}-{chip}-profile")
     os.makedirs(run_dir, exist_ok=True)
     record(argv[1], argv[2], run_dir)

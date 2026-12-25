@@ -1,16 +1,12 @@
-"""Compare simdgroup_matrix fragments measured on the GPU with the plugin's layouts.
+"""Compares simdgroup_matrix fragments measured on the GPU with the plugin's layouts.
 
 Usage:
   check_simdgroup_fragments.py --tensor-layout PATH --plugin PATH TYPE=RUN_GRID_OUTPUT...
 
-Each RUN_GRID_OUTPUT is what run-grid printed for one kernel of
-test/TritonPlugin/simdgroup_mma_hardware.metal: buffer 0 holds each lane's two
-elements of a loaded matrix of 0..63, buffer 1 the positions the kernel
-assumed, buffer 2 the 8x8 product of operands placed at those positions.
-
-The expected positions come from the plugin itself, through Triton's
-triton-tensor-layout, for the result layout and both operand layouts. Prints
-one line of counts per type and exits with an error on any mismatch.
+  --tensor-layout    Triton's triton-tensor-layout
+  --plugin           the Triton plugin library
+  TYPE=RUN_GRID_OUTPUT  a file with what run-grid printed for the TYPE kernel
+                     of test/TritonPlugin/simdgroup_mma_hardware.metal
 """
 
 import argparse
@@ -28,7 +24,8 @@ LAYOUTS = {
 
 
 def plugin_layout(tool, plugin, layout, tensor):
-    """(lane, register) -> (row, col), as the plugin defines the layout."""
+    """Returns (lane, register) -> (row, col), as triton-tensor-layout prints
+    the plugin's layout."""
     env = dict(os.environ, TRITON_PLUGIN_PATHS=plugin)
     out = subprocess.run([tool, "-l", layout, "-t", tensor], env=env,
                          capture_output=True, text=True, check=True).stdout
@@ -47,6 +44,9 @@ def plugin_layout(tool, plugin, layout, tensor):
 
 
 def run_grid_buffers(path):
+    """Returns buffers 0 to 2 of a run-grid output: each lane's two elements of
+    a loaded matrix of 0..63, the positions that the kernel assumed, and the
+    8x8 product of operands placed at those positions."""
     bufs = {}
     for line in open(path):
         m = re.fullmatch(r"arg(\d+)\[(\d+)\] = (\S+)\s*", line)
@@ -65,6 +65,9 @@ def b_value(k, n):
 
 
 def main():
+    """Checks each TYPE's loaded fragments, assumed positions and product
+    against the plugin's result and operand layouts. Prints one line of counts
+    for each TYPE, and exits with 1 on any mismatch."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--tensor-layout", required=True)
     parser.add_argument("--plugin", required=True)

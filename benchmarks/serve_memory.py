@@ -1,50 +1,18 @@
 """Measures whether memory grows while vLLM serves Qwen3-0.6B on one arm of
 the benchmark, over many requests in one process.
 
-Runs vLLM's engine in this process with the benchmark's engine arguments
-(arms.py), and sends batches of 1 to 8 requests through LLM.generate. Each
-request has a random prompt of 1 to 1500 tokens and 1 to 128 output tokens,
-with EOS ignored. Half the requests decode greedily, and the rest sample at
-temperature 1. One request in four has a penalty: repetition 1.3, frequency
-0.8 or presence 0.8. Arm A drops the penalties, since vllm-metal's MPS backend
-rejects them, but it gets the same prompts and lengths. The load comes from a
-fixed seed.
-
-After each batch, the script waits for the GPU, collects Python's garbage
-and records:
-  rss        the process's resident memory, in bytes
-  footprint  the memory that macOS charges to the process, in bytes, its MPS
-             buffers and compressed pages included
-  malloc     the bytes in use in all malloc zones, which memory pressure does
-             not change, unlike rss and footprint
-  blocks     the memory blocks that Python's own allocator holds
-             (sys.getallocatedblocks())
-  mps        torch.mps.current_allocated_memory(): the bytes of live MPS
-             tensors
-  driver     torch.mps.driver_allocated_memory(): all that Metal holds for
-             MPS, the blocks that the allocator keeps for reuse included
-  kernels    the kernels that Triton compiled, or read from its cache, so
-             far
-
-The first --warmup requests are the warm-up. They start with one batch of 8
-requests of the longest prompts and outputs, so the largest activations come
-first. The next --requests requests are the steady state. For each measure,
-the growth per 100 requests is the least-squares slope over the steady
-state's batches. The warm-up growth is the change from before the first
-request to the end of the warm-up.
-
 Usage: <python> -I benchmarks/serve_memory.py [--warmup N] [--requests N]
            <mps|applegpu> <out.json>
   mps          arm A, vllm-metal's MPS backend
-  applegpu     arm B, our vLLM platform, with this checkout's Triton plugin
-               and triton-plugin/ (arms.py)
+  applegpu     arm B, our vLLM platform, with this checkout's build (arms.py)
   --warmup N   warm-up requests, at least 8 (default 100)
   --requests N steady-state requests (default 500)
+  out.json     gets the arguments, the measures after each batch, and the
+               growth of each measure
   <python>     the repository's .venv/bin/python (utils/setup.sh --with-vllm)
                or another with vLLM and vllm-metal; a worktree has no .venv, so
-               use the main checkout's there
-The JSON holds the arguments, each batch's sample and the growth of each
-measure. The script also prints the growth.
+               use the main checkout's
+The model must be in the Hugging Face cache.
 """
 
 import argparse
@@ -63,6 +31,10 @@ MAX_OUTPUT = 128
 MAX_BATCH = 8
 PENALTIES = ({"repetition_penalty": 1.3}, {"frequency_penalty": 0.8},
              {"presence_penalty": 0.8})
+# The measures after each batch, in bytes: rss, the resident memory; footprint,
+# what macOS charges to the process, MPS buffers included; malloc, the bytes in
+# use in all malloc zones; mps, the live MPS tensors; driver, all that Metal
+# holds for MPS. blocks counts the blocks of Python's own allocator.
 MEASURES = ("rss", "footprint", "malloc", "blocks", "mps", "driver")
 
 parser = argparse.ArgumentParser(usage=__doc__)
@@ -142,7 +114,9 @@ def sample(requests):
 
 def make_batch(rng, size, longest):
     """Returns `size` random requests as prompts and their SamplingParams,
-    each with the longest prompt and output when `longest` is set."""
+    each with the longest prompt and output when `longest` is set. Half decode
+    greedily, and one in four has a penalty. Arm A drops the penalties, because
+    vllm-metal's MPS backend rejects them, but draws the same numbers."""
     prompts, params = [], []
     for _ in range(size):
         length = MAX_PROMPT if longest else rng.randint(1, MAX_PROMPT)
@@ -169,6 +143,9 @@ def slope(points):
 
 llm = LLM(**arms.ENGINE_ARGS)
 rng = random.Random(713)
+# Sends the warm-up requests, then the steady-state ones, in batches of 1 to
+# MAX_BATCH. The first batch has the longest requests, so that the largest
+# activations come first.
 samples = [sample(0)]
 done = 0
 total = args.warmup + args.requests
@@ -187,6 +164,9 @@ while done < total:
 
 warm = next(s for s in samples if s["requests"] == args.warmup)
 steady = [s for s in samples if s["requests"] >= args.warmup]
+# Gives the growth of each measure over the warm-up, per 100 requests in the
+# steady state (the least-squares slope over its batches), and over the whole
+# steady state.
 growth = {}
 for measure in MEASURES:
     growth[measure] = {

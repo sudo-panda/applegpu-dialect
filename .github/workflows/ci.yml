@@ -1,7 +1,6 @@
-# Runs tier 1 of the tests on each push to main and each pull request: this
-# project without Triton (APPLEGPU_ENABLE_TRITON off) and check-applegpu, on
-# Linux and on macOS. Each job runs utils/setup.sh --no-triton, so CI tests the
-# setup that users run, with LLVM from Triton's prebuilt download.
+# Builds this project without Triton and runs check-applegpu (tier 1 of the
+# tests) on Linux and macOS, for each push to main and each pull request. Each
+# job runs utils/setup.sh --no-triton, so that CI tests the setup that users run.
 name: CI
 
 on:

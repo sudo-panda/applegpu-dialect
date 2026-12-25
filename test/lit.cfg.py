@@ -1,4 +1,6 @@
 # -*- Python -*-
+# Configures lit for the applegpu tests: the tools, the substitutions, and the
+# lit features that tell each test what this machine can run.
 
 import os
 import subprocess
@@ -8,26 +10,16 @@ import lit.formats
 
 from lit.llvm import llvm_config
 
-# Configuration file for the 'lit' test runner.
-
-# name: The name of this test suite.
 config.name = "APPLEGPU"
-
 config.test_format = lit.formats.ShTest()
-
-# suffixes: A list of file extensions to treat as test files.
 config.suffixes = [".mlir"]
-
-# test_source_root: The root path where tests are located.
 config.test_source_root = os.path.dirname(__file__)
-
-# test_exec_root: The root path where tests should be run.
 config.test_exec_root = os.path.join(config.applegpu_obj_root, "test")
 
 llvm_config.with_system_environment(["HOME", "INCLUDE", "LIB", "TMP", "TEMP"])
 
-# Only FileCheck and not, which every LLVM build ships (Triton's LLVM has no
-# count). use_default_substitutions() would also require count.
+# Substitutes only FileCheck and not, instead of use_default_substitutions(),
+# because Triton's LLVM has no count.
 from lit.llvm.subst import FindTool, ToolSubst
 llvm_config.add_tool_substitutions(
     [ToolSubst("FileCheck", unresolved="fatal"),
@@ -36,7 +28,6 @@ llvm_config.add_tool_substitutions(
 
 config.applegpu_tools_dir = os.path.join(config.applegpu_obj_root, "bin")
 
-# Tweak the PATH to include the tools dir.
 llvm_config.with_environment("PATH", config.llvm_tools_dir, append_path=True)
 
 tool_dirs = [config.applegpu_tools_dir, config.llvm_tools_dir]
@@ -47,11 +38,11 @@ tools = [
 
 llvm_config.add_tool_substitutions(tools, tool_dirs)
 
-# GPU runner built from test/runners/run_grid.mm (macOS only).
+# The GPU runner from test/runners/run_grid.mm, which is built only on macOS.
 config.substitutions.append(
     ("%run_grid", '"%s"' % os.path.join(config.test_exec_root, "runners", "run-grid")))
 
-# The Metal toolchain, for tests that compile and run kernels on the GPU.
+# Sets the metal feature, for the tests that compile MSL, when xcrun metal runs.
 try:
     subprocess.run(["xcrun", "-sdk", "macosx", "metal", "--version"], check=True,
                    capture_output=True, timeout=60)
@@ -59,21 +50,19 @@ try:
 except Exception:
     pass
 
-# Sets the gpu feature, for tests that run kernels on the GPU, when the Metal
-# toolchain works and "lit -D applegpu_gpu=0" does not turn it off. lit cannot
-# tell if a GPU runs kernels correctly, so the parameter is for machines whose
-# GPU is not expected to, such as a virtual machine with a virtual GPU.
+# Sets the gpu feature, for the tests that run kernels on the GPU, unless
+# "lit -D applegpu_gpu=0" turns it off. lit cannot tell if a GPU runs kernels
+# correctly, so the parameter is for a GPU that is not expected to, such as the
+# virtual GPU of a virtual machine.
 run_on_gpu = lit_config.params.get("applegpu_gpu", "1") not in ("0", "false", "off", "")
 if "metal" in config.available_features and run_on_gpu:
     config.available_features.add("gpu")
 
-# Runs every test under one of Metal's validation layers, which
+# Runs every test under Metal's shader validation or API validation, as
 # "lit -D applegpu_metal_validation=shader" or "=api" chooses. A shader
-# validation report goes to stderr, and MetalValidationTest fails its test.
-# An API validation error aborts the process, so its test fails. The two
-# layers do not run together: under shader validation, the API validation
-# counts twice the threadgroup memory of a kernel, so it rejects a kernel
-# with more than half the limit.
+# validation report fails its test through MetalValidationTest, and an API
+# validation error aborts the process. Only one layer runs, because under shader
+# validation the API validation counts the threadgroup memory of a kernel twice.
 metal_validation = lit_config.params.get("applegpu_metal_validation", "0")
 if metal_validation == "shader":
     sys.path.append(os.path.dirname(__file__))
@@ -89,16 +78,11 @@ elif metal_validation not in ("0", "false", "off", ""):
     lit_config.fatal("applegpu_metal_validation must be shader or api, not %r" % metal_validation)
 
 
-# Runs each test under the sanitizers of the build (LLVM_USE_SANITIZER), on
-# macOS, when lit has the feature asan or ubsan. Each test process loads the
-# sanitizer runtime first, through DYLD_INSERT_LIBRARIES, because the plugin
-# runs in Triton's tools and Python, which do not link the runtime. These
-# options come first in ASAN_OPTIONS and UBSAN_OPTIONS, so the options in the
-# environment override them:
-# - strip_env=0 keeps the runtime in the environment of child processes, such
-#   as the triton-opt that triton_to_ttgir.py starts;
-# - halt_on_error=1 and print_stacktrace=1 make UBSan stop at its first
-#   report and print the stack. ASan always stops at its first report.
+# Loads the sanitizer runtime of the build (LLVM_USE_SANITIZER) into each test
+# process on macOS, through DYLD_INSERT_LIBRARIES, because the plugin runs in
+# Triton's tools and Python, which do not link it. strip_env=0 keeps the runtime
+# in child processes such as triton-opt, and UBSan stops at its first report.
+# The options in the environment override these defaults.
 sanitizer = next((s for s in ("asan", "ubsan") if s in config.available_features), None)
 if sanitizer and "system-darwin" in config.available_features:
     runtime = subprocess.run(
@@ -112,24 +96,24 @@ if sanitizer and "system-darwin" in config.available_features:
         config.environment[name] = ":".join(filter(None, [defaults, os.environ.get(name)]))
 
 
-# Triton support (APPLEGPU_ENABLE_TRITON). Without it, lit does not see the
-# Triton test folders (test/Triton, test/TritonPlugin, test/Integration/Triton)
-# at all. "lit -D applegpu_enable_triton=0|1" overrides the build's setting.
+# Hides the Triton test folders (test/Triton, test/TritonPlugin and
+# test/Integration/Triton) without Triton support (APPLEGPU_ENABLE_TRITON).
+# "lit -D applegpu_enable_triton=0|1" overrides the setting of the build.
 enable_triton = lit_config.params.get("applegpu_enable_triton")
 if enable_triton is not None:
     config.applegpu_enable_triton = enable_triton not in ("0", "false", "off", "")
 if not config.applegpu_enable_triton:
     config.excludes = ["Triton", "TritonPlugin"]
 
-# lit itself, for tests of this configuration.
+# lit itself and the test folder, for the tests of this configuration.
 config.substitutions.append(("%lit", '"%s"' % config.lit_path))
 config.substitutions.append(("%applegpu_test_dir", '"%s"' % config.test_exec_root))
 
 
-# Triton is never linked into this project. Its tests run Triton's own Python
-# and triton-opt as outside programs, and are unsupported without them. The
-# import skips the backends that Triton finds through entry points, such as
-# triton-applegpu: an error in one of them must fail the tests, not hide them.
+# Returns True when the Triton Python imports triton and triton-opt exists.
+# Without them, the Triton tests are unsupported. The import skips the backends
+# that Triton finds through entry points, such as triton-applegpu, so that an
+# error in one of them fails the tests instead of hiding them.
 def triton_available(python, triton_opt):
     if not (os.path.isfile(python) and os.path.isfile(triton_opt)):
         return False
@@ -166,8 +150,7 @@ if config.applegpu_enable_triton and triton_available(config.triton_python, conf
         config.substitutions.append(("%apple_triton_plugin", '"%s"' % config.apple_triton_plugin))
 
     # Sets the triton-applegpu feature when the Triton Python has the entry point
-    # of the triton-applegpu package (utils/setup.sh installs it), through which
-    # Triton finds the backend.
+    # through which Triton finds the Triton backend.
     result = subprocess.run(
         [config.triton_python, "-c",
          "from importlib.metadata import entry_points; "
@@ -176,7 +159,8 @@ if config.applegpu_enable_triton and triton_available(config.triton_python, conf
     if result.stdout.strip() == "True":
         config.available_features.add("triton-applegpu")
 
-    # vLLM's sources, for its Triton kernels (utils/setup.sh --with-vllm).
+    # Sets the vllm feature and %vllm_dir, the folder of vLLM's sources, for the
+    # tests of vLLM's Triton kernels.
     result = subprocess.run(
         [config.triton_python, "-c",
          "import importlib.util, os; s = importlib.util.find_spec('vllm'); "
@@ -186,9 +170,8 @@ if config.applegpu_enable_triton and triton_available(config.triton_python, conf
         config.available_features.add("vllm")
         config.substitutions.append(("%vllm_dir", '"%s"' % result.stdout.strip()))
 
-    # Sets the mps feature when the Triton Python has PyTorch and PyTorch's MPS
-    # backend works (utils/setup.sh --with-vllm), for the tests that run
-    # kernels on MPS tensors.
+    # Sets the mps feature, for the tests that run kernels on MPS tensors, when
+    # the Triton Python has PyTorch and PyTorch's MPS backend works.
     try:
         subprocess.run(
             [config.triton_python, "-c", "import torch; assert torch.backends.mps.is_available()"],

@@ -1,34 +1,14 @@
 #!/bin/zsh
 # Runs the whole benchmark: the attention ablation on arms A (mps) and B
-# (applegpu) with ablate_attention.py, then the serving benchmark for arms A,
-# B and C (mlx) with run_arm.sh, then summarize.py.
+# (applegpu), and the serving benchmark on arms A, B and C (mlx). When every
+# part succeeds, writes this machine's summary in benchmarks/results/.
 #
 # Usage: benchmarks/run_all.sh [-o DIR]
-#   -o DIR   the run's folder, which must not exist yet (default:
-#            benchmarks/runs/<YYYY-MM-DD>-<chip>, e.g. 2026-12-19-m4)
-#
-# Each part runs its arms in alternating order, so that a slow phase of the
-# machine does not fall on one arm only: the ablation runs mps full, mps skip,
-# applegpu full, applegpu skip, twice; the serving benchmark runs A, B, C,
-# twice (repetitions 1 and 2).
-#
-# Checks the power source (`pmset -g batt`) before it starts, before each
-# ablation process, before each run_arm.sh call and before the summary. On
-# battery power it stops there and writes no summary, since every arm runs
-# slower on battery than on AC power.
-#
-# The raw outputs go into DIR (git ignores benchmarks/runs/):
-# ablation/<arm>-<full|skip>-<n>.json and .log, <arm>-r<rep>/ (see
-# run_arm.sh) and run_all.log, this script's output with the exit status of
-# each part (its own is 1 if any failed). When every part succeeded,
-# summarize.py writes this machine's summary,
-# benchmarks/results/<chip>-<memory>gb.md, over the one there. That is the
-# only file a run changes in the working tree: commit it to publish the
-# numbers, or drop it (`git restore` it, or delete it if it is new).
-#
-# Python: as for run_arm.sh, the repository's .venv/bin/python or the one the
-# PYTHON environment variable names. A worktree has no .venv: run with
-# PYTHON=<main checkout>/.venv/bin/python.
+#   -o DIR           the run's folder for the raw outputs, which must not
+#                    exist yet (default: benchmarks/runs/<YYYY-MM-DD>-<chip>)
+#   PYTHON=<python>  a Python with vLLM and vllm-metal (default: the
+#                    repository's .venv/bin/python; a worktree has none, so
+#                    give the main checkout's)
 set -u
 setopt pipe_fail
 SELF=${0:A}
@@ -46,7 +26,8 @@ if ! command -v $PYTHON >/dev/null; then
   echo "no Python at $PYTHON: set PYTHON to one with vLLM and vllm-metal" >&2
   exit 2
 fi
-# Fails, with the reason, when the Mac draws from battery power.
+# Fails, with the reason, when the Mac draws from battery power. Each part
+# checks it first, so a run on battery power stops and writes no summary.
 check_power() {
   [[ $(pmset -g batt) != *"'Battery Power'"* ]] && return 0
   echo "the Mac draws from battery power, which slows every arm:" \
@@ -67,6 +48,8 @@ mkdir -p $RUN/ablation
 # `exit 1` in it stops the run, and pipe_fail makes the script's exit status 1.
 {
   failed=0
+  # Each part runs the arms in alternating order, twice, so that a slow phase
+  # of the machine does not fall on one arm only.
   for n in 1 2; do
     for arm in mps applegpu; do
       for mode in full skip; do
