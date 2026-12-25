@@ -86,6 +86,8 @@ Tests that cannot run on a machine are reported as unsupported rather than faile
 ninja -C build check-applegpu
 ```
 
+To run every test under Metal's shader validation, set `LIT_OPTS='-D applegpu_metal_validation=shader'`. Then a report from one of our kernels fails its test, but a report from PyTorch's own kernels does not. `=api` turns on Metal's API validation instead, which stops the process at an error.
+
 `ninja -C build mlir-doc` builds the dialect documentation from its TableGen description.
 
 To launch Triton kernels through our Triton backend, set `APPLEGPU_TRITON_PLUGIN` to the plugin that the build makes, then use the venv's Python:

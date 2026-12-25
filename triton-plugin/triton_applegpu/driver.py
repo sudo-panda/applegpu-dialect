@@ -10,7 +10,8 @@ gives it (bind):
 - The argument in slot i binds to [[buffer(i)]].
 - A buffer takes an MPS tensor of the JSON type, bound at the tensor's
   storage offset. An i64 buffer also takes a uint64 tensor, and an i8
-  buffer a bool tensor.
+  buffer a bool tensor. A tensor with no elements binds a placeholder
+  tensor of one element instead (placeholder).
 - A scalar takes a Python number: an int for i32 and i64, a float for f32,
   f16 and bf16.
 Each program of the grid is one threadgroup of the JSON's
@@ -87,9 +88,11 @@ def bind(arguments, values):
             if value.dtype not in [getattr(torch, dtype) for dtype in dtypes]:
                 accepted = " or ".join(f"torch.{dtype}" for dtype in dtypes)
                 raise TypeError(f"'{name}' must be {accepted}, got {value.dtype}")
-            bound.append(value)
             if element == "i64" and value.dtype == torch.uint64:
                 resident += getattr(value, TARGETS, ())
+            if value.numel() == 0:
+                value = placeholder(value.dtype)
+            bound.append(value)
             continue
         if element not in SCALAR_CASTS:
             raise TypeError(f"'{name}': the applegpu backend cannot pass a scalar of type {element}")
@@ -103,6 +106,16 @@ def bind(arguments, values):
         if SCALAR_CASTS[element]:
             casts[argument["slot"]] = SCALAR_CASTS[element]
     return bound, casts, resident
+
+
+@functools.cache
+def placeholder(dtype):
+    """Returns an MPS tensor of one element of `dtype`, which a launch binds
+    in place of a tensor with no elements. PyTorch binds such a tensor with
+    no MTLBuffer when it has no storage, and at the end of its MTLBuffer when
+    it ends its storage. Metal's API validation rejects both."""
+    import torch
+    return torch.empty(1, dtype=dtype, device="mps")
 
 
 def dispatch(function, threads_per_threadgroup, grid, bound, casts, resident):
