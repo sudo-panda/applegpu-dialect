@@ -43,9 +43,7 @@ def histogram_kernel(values_ptr, hist_ptr, n, BLOCK: tl.constexpr):
 
 
 # 10000 values, so the last program's mask is partly off. BLOCK is the
-# number of threads, so each thread holds one element. Integer atomics get
-# one element per thread from coalesce, so a larger BLOCK would move the
-# pointers between layouts, which the plugin does not convert.
+# number of threads, so each thread holds one element.
 values = torch.randint(0, 5, (10000,), dtype=torch.int32)
 hist = torch.zeros(5, dtype=torch.int32, device="mps")
 histogram_kernel[(triton.cdiv(10000, 128),)](values.to("mps"), hist, 10000, BLOCK=128)
