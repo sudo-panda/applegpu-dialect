@@ -76,7 +76,7 @@ Each term has one meaning in this file.
 | Operations, types, attributes and passes | Their TableGen descriptions: `include/applegpu/Dialect/AppleGPU/IR/*.td`, `include/applegpu/Conversion/Passes.td` and `triton-plugin/AppleTT.td`. `ninja -C build mlir-doc` makes documents from them. |
 | How the emitter prints each kind of operation | The comment on each function in `lib/Target/MSL/TranslateToMSL.cpp` |
 | How `convert-triton-to-applegpu` lowers each Triton operation | The comment on each conversion pattern in `triton-plugin/ConvertTritonToAppleGPU.cpp` |
-| How the Triton backend compiles and launches kernels | The usage texts of `triton-plugin/triton_applegpu/compiler.py` and `driver.py` |
+| How the Triton backend compiles and launches kernels | The docstrings in `triton-plugin/triton_applegpu/compiler.py` and `driver.py` |
 | How to use a test helper | The docstring of each function, or the usage text of a command-line tool: `test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py`, `test/runners/run_kernel.py`, `test/runners/paged_attention.py` |
 | What a test checks | The header of the test file. `test/Target/MSL/` shows what the emitter prints. `test/TritonPlugin/convert_*.mlir` shows what `convert-triton-to-applegpu` converts. |
 

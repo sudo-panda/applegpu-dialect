@@ -1,4 +1,4 @@
-"""The driver of the inactive "cpu" backend (see __init__.py)."""
+"""Defines the driver of the inactive "cpu" backend (see __init__.py)."""
 
 from triton.backends.driver import DriverBase
 

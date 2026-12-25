@@ -1,5 +1,6 @@
-// Entry point Triton calls when it loads this library (TRITON_PLUGIN_PATHS,
-// or passes.plugin.extend_with and ir.extend_dialects_with from Python).
+// Gives Triton the plugin's passes and dialects, through the entry point that
+// Triton calls when it loads this library (TRITON_PLUGIN_PATHS, or
+// passes.plugin.extend_with and ir.extend_dialects_with from Python).
 
 #include "AppleTT.h"
 
@@ -49,8 +50,8 @@ void registerDialect(DialectRegistry *registry) {
   registry->insert<apple_tt::AppleTTDialect>();
 }
 
-// Our per-thread IR: applegpu with the standard dialects it uses. Triton's
-// process already contains memref's code but does not register it.
+// Registers the dialects of the per-thread IR that Triton does not: applegpu,
+// and memref, whose code Triton's process contains.
 void registerAppleGPUDialect(DialectRegistry *registry) {
   registry->insert<applegpu::AppleGPUDialect, memref::MemRefDialect>();
 }

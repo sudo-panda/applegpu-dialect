@@ -1,12 +1,13 @@
-# The Apple Triton plugin: a shared library that Triton loads into its own
-# process. It is built against Triton's headers and Triton's LLVM, never ours,
-# and never linked into applegpu-opt. Every setting that must match Triton
-# (source folder, LLVM, compiler, version) is read from Triton's CMake cache.
+# Builds the Apple Triton plugin, a shared library that Triton loads into its
+# own process, against Triton's headers and LLVM. Every setting that must
+# match Triton (source folder, LLVM, compiler, version) comes from Triton's
+# CMake cache.
 #
 #   cmake -G Ninja -S triton-plugin -B build/triton-plugin \
 #       -DTRITON_BUILD_DIR=deps/triton/build/cmake.<platform>-cpython-<version>
 #
-# The top-level CMakeLists.txt does this when it finds Triton.
+# The top-level CMakeLists.txt runs this when Triton support is on, and also
+# sets the APPLEGPU_* options below.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -99,20 +100,16 @@ target_compile_definitions(AppleTritonPlugin PRIVATE
 # the process that loads the plugin (libtriton or triton-opt).
 target_link_libraries(AppleTritonPlugin PRIVATE
   "${APPLEGPU_EXPAND_SUBGROUP_REDUCE_LIB}" "${APPLEGPU_MSL_LIB}" "${APPLEGPU_DIALECT_LIB}")
-# Except upstream code that Triton does not contain, linked hidden, so that
-# the plugin exports no MLIR symbol (symbols.mlir):
-# - SubgroupReduceLowering's patterns, in MLIRGPUTransforms;
-# - the CFG-to-SCF lift: ControlFlowToSCF, in MLIRControlFlowToSCF, and
-#   transformCFGToSCF, in the object CFGToSCF.cpp.o of MLIRTransformUtils.
-# The archive's file alone adds only the objects that define what the plugin
-# calls. The imported target would also link its dependencies, a second,
-# static copy of MLIR. All of MLIRTransformUtils would also add its
-# conversion driver, which the plugin calls and Triton contains, as a hidden
-# second copy, so that one object is copied into an archive of its own.
-# Dead stripping drops the AMD patterns of MLIRGPUTransforms' object, which
-# we never use, so the plugin needs no AMD op from the process.
+# Links the upstream code that Triton lacks as hidden, so that the plugin
+# exports no MLIR symbol: SubgroupReduceLowering (MLIRGPUTransforms) and the
+# CFG-to-SCF lift (MLIRControlFlowToSCF, and CFGToSCF.cpp.o of
+# MLIRTransformUtils). It links the archive files, not the imported targets,
+# which would also link a second, static copy of MLIR.
 set(_gpu_transforms "$<TARGET_FILE:MLIRGPUTransforms>")
 set(_cf_to_scf "$<TARGET_FILE:MLIRControlFlowToSCF>")
+# Copies CFGToSCF.cpp.o into an archive of its own, since all of
+# MLIRTransformUtils would add a hidden second copy of the conversion driver,
+# which the plugin calls and Triton contains.
 set(_cfg_to_scf "${CMAKE_CURRENT_BINARY_DIR}/libCFGToSCF.a")
 add_custom_command(OUTPUT "${_cfg_to_scf}"
   COMMAND "${CMAKE_AR}" x "$<TARGET_FILE:MLIRTransformUtils>" CFGToSCF.cpp.o
@@ -123,6 +120,8 @@ add_custom_command(OUTPUT "${_cfg_to_scf}"
 add_custom_target(CFGToSCFArchive DEPENDS "${_cfg_to_scf}")
 add_dependencies(AppleTritonPlugin CFGToSCFArchive)
 set_property(TARGET AppleTritonPlugin APPEND PROPERTY LINK_DEPENDS "${_cfg_to_scf}")
+# Dead stripping drops the AMD patterns of MLIRGPUTransforms' object, so the
+# plugin needs no AMD op from the process.
 if(APPLE)
   target_link_options(AppleTritonPlugin PRIVATE -undefined dynamic_lookup
     "LINKER:-load_hidden,${_gpu_transforms}" "LINKER:-load_hidden,${_cf_to_scf}"
