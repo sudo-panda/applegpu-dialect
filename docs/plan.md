@@ -26,6 +26,34 @@ What is built next, in order, and why. Each step ends with the check that shows 
        - Requests with penalties run, now that the layout of a tensor of pointers converts (step 17). The backend then also compiles the sampler's `_bincount_kernel` and `_penalties_kernel`. **Tested** on 2026-12-25 by hand on an M4: with `repetition_penalty` 1.3 and greedy decoding, 92 of 96 tokens over the 4 prompts of `vllm_qwen3.py` equal the argmax of Hugging Face transformers in f32 with the same penalty; the largest logit gap is 0.066. Requests with a frequency or presence penalty of 0.8 also run.
        - The worker sizes the KV cache with a forward pass without the sampler, instead of vLLM's `profile_run`. **Tested** on 2026-12-25 by hand: `profile_run` also runs the sampler with every option (`SamplingParams.for_sampler_warmup`), and its `_bias_kernel` fails, because `tl.debug_barrier` (`ttg.barrier`) has no conversion.
        - Measured as vllm-metal's `docs/benchmarking-macos.md` describes: `vllm serve` and `vllm bench serve`, warmed up, the backends run in alternating order. The scripts are in `benchmarks/` (`run_all.sh` runs everything), and the summary for each machine in `benchmarks/results/` (`benchmarks/results/m4-16gb.md` for the M4 baseline). They measure three arms with the same `vllm serve` flags: A, vllm-metal's MPS backend; B, this platform (`run_arm.sh applegpu`); C, vllm-metal's MLX backend. The attention ablation runs on arms A and B. Report attention's kernel time next to time to first token and time per output token.
+       - Where arm B loses time against arm A, from `benchmarks/profile_step.py`. **Tested** on 2026-12-25 on an M4 with 16 GB, on AC power, with the prompts of `ablate_attention.py`. Each arm ran each case 3 times, the arms in alternating order, and each measured pass started at the thermal state "nominal". The numbers are means in ms per decode step (200 steps) or per 4096-token prefill (2 chunks of 2048 tokens). The rows under B − A add up to it:
+
+         | | decode, 1 request | decode, 8 requests | prefill, 4096 tokens |
+         |---|---|---|---|
+         | A, wall time | 14.33 | 20.84 | 2191 |
+         | B, wall time | 16.35 | 27.15 | 2690 |
+         | **B − A** | **+2.02** | **+6.32** | **+499** |
+         | PyTorch's other kernels | +1.99 | +2.70 | +509 |
+         | fused RMSNorm and RoPE kernels (A only) | −0.41 | −0.45 | −47 |
+         | attention, with `reduce_segments` on B | +0.41 | +3.09 | +56 |
+         | matmul (the same PyTorch kernels on both arms) | +0.33 | +0.38 | +0.5 |
+         | KV-cache write | −0.09 | −0.08 | −4.3 |
+         | runner Triton kernels and residency dispatches | +0.03 | +0.06 | +0.2 |
+         | GPU time with no shader sample | 0.00 | 0.00 | +0.3 |
+         | GPU idle | 0.00 | +0.39 | −7 |
+         | tracing (the plain wall time minus the light trace's) | −0.24 | +0.23 | −9 |
+
+         - Method: xctrace's Metal System Trace, attached to the vLLM process. A light trace gives the GPU's busy and idle time. A second trace adds the shader profiler, which splits the busy time by kernel. Both arms run the same matmul kernels, so the matmul row shows the noise: 0.3 to 0.5 ms. Over the 3 runs, one arm's matmul time varies by up to 0.7 ms per decode step and 17 ms per prefill.
+         - B's "PyTorch's other kernels" are mostly vLLM's native RMSNorm and RoPE. RMSNorm runs in float32: casts, a square, a mean, an add, `rsqrt`, two multiplies and casts back. RoPE runs in bf16: four multiplies, an add, a subtract and two concatenations each for q and k. A replaces them with vllm-metal's `add_rms_norm_bf16` and `rope_qk_bf16` and PyTorch's `rms_norm_bfloat` (`F.rms_norm`). Per decode step, B runs 1761 PyTorch operations on MPS (not views), and 1548 of them come from RMSNorm (1072) and RoPE (476). A runs 461. The split of B's kernels between RMSNorm, RoPE and the rest is **Expected**, from their names.
+         - The GPU is the limit in decode on both arms: it idles less than 1 ms per step. The main thread's CPU time per decode step is 10.4 ms (1 request) and 11.2 ms (8 requests) on B, and 4.5 and 6.3 ms on A, from the third run.
+         - B launches, per decode step, 92 Triton kernels and 2 residency dispatches: 28 each of `kernel_unified_attention`, `reduce_segments` and `reshape_and_cache_kernel_flash`, and 8 runner kernels. A calls 85 kernels through `torch.mps` (56 `add_rms_norm_bf16`, 28 `rope_qk_bf16`, 1 `gumbel_sample`). Its attention runs through vllm-metal's C++ extension.
+         - The CPU time of one launch on B, at 1 request, is 28.3 µs in `JITFunction.run`: 15.2 µs in our launcher (`bind` 8.5 µs, `dispatch` 4.9 µs) and 13.1 µs in Triton's own launch code. That is 2.6 ms per decode step. These numbers include the profiler's own wrappers: about 1.3 µs per launch, from a loop of calls to an empty function. Under cProfile, B's CPU time per decode step at 1 request splits as vLLM's Python 34%, PyTorch's C++ operations 24%, our launch path 17%, Triton's launch code 16% and PyTorch's Python 8%. cProfile inflates code with many small calls.
+         - The runner's Triton kernels are not a cause: they take 0.03 to 0.06 ms of GPU time per decode step, and their CPU time hides behind the GPU.
+         - Without the wait for a nominal thermal state, the Mac reached the state "fair", and B's wall time per decode step varied by up to 2.7 ms between runs. This explains part of the larger gaps in the attention ablation (**Expected**).
+         - Fixes, ordered by the time they save (**Expected**):
+           1. Fused RMSNorm and RoPE on this platform, as vllm-metal has. The platform's `get_default_ir_op_priority` can pick an `F.rms_norm` implementation, and a RoPE kernel can compile with this backend. If they run as fast as arm A's, they save B's "PyTorch's other kernels" minus A's other and fused kernels: 1.6 ms per decode step at 1 request (78% of the gap), 2.25 ms at 8 requests (36%) and 462 ms per prefill (93%). They also remove about 1300 PyTorch operations per decode step from the CPU.
+           2. The attention kernel at 8 requests: `kernel_unified_attention` and `reduce_segments` take 9.8 ms per step, and vllm-metal's `paged_attention` 6.7 ms. This is 3.1 ms per step, and the work of a kernel change, not a small fix.
+           3. The CPU time of launches (2.6 ms per decode step) saves no wall time while the GPU is the limit. It matters once the GPU time per step falls below the main thread's CPU time.
 
        *Done when* the comparison with vllm-metal is measured. The output check is done.
    16. **Fused MoE**: `vllm/model_executor/layers/fused_moe/fused_moe.py`. One dot in a K loop, from 16×128·128×64 to 128×64·64×128 with the default configurations. *Done when* it matches a torch reference MoE layer for the default configurations.

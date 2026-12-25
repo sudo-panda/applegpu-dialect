@@ -376,8 +376,10 @@ test/
   runners/                 run_grid.mm, triton_to_ttgir.py, run_kernel.py and paged_attention.py
                            (helpers, not tests)
 benchmarks/                vLLM serves Qwen3-0.6B on our platform and on vllm-metal: run_all.sh,
-                           run_arm.sh, ablate_attention.py, summarize.py (usage in each header)
-  runs/                    the raw outputs of each run, <date>-<chip> (git ignores it)
+                           run_arm.sh, ablate_attention.py, profile_step.py, summarize.py
+                           (usage in each header)
+  runs/                    the raw outputs of each run, <date>-<chip>, and of profile_step.py,
+                           <date>-<chip>-profile (git ignores it)
   results/                 one summary for each machine, <chip>-<memory>gb.md
 utils/                     setup.sh, pins.txt and other workflow scripts
 docs/                      plan.md, design-faq.md, applegpu-pipeline.svg
