@@ -8,6 +8,8 @@ config.triton_python = "@APPLEGPU_TRITON_PYTHON@"
 config.triton_opt = "@APPLEGPU_TRITON_OPT@"
 config.triton_tensor_layout = "@APPLEGPU_TRITON_TENSOR_LAYOUT@"
 config.apple_triton_plugin = "@APPLEGPU_TRITON_PLUGIN@"
+config.llvm_use_sanitizer = "@LLVM_USE_SANITIZER@"
+config.host_cxx = "@CMAKE_CXX_COMPILER@"
 
 import lit.llvm
 lit.llvm.initialize(lit_config, config)

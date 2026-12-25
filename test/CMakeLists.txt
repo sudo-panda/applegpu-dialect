@@ -41,7 +41,8 @@ if(APPLE)
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/runners
     OBJCXX_STANDARD 17
     FOLDER "Tests")
-  target_compile_options(run-grid PRIVATE -fobjc-arc)
+  target_compile_options(run-grid PRIVATE -fobjc-arc ${APPLEGPU_SANITIZER_FLAGS})
+  target_link_options(run-grid PRIVATE ${APPLEGPU_SANITIZER_FLAGS})
   target_link_libraries(run-grid PRIVATE "-framework Foundation" "-framework Metal")
   list(APPEND APPLEGPU_TEST_DEPENDS run-grid)
 endif()

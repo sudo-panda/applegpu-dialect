@@ -84,6 +84,14 @@ add_library(AppleTritonPlugin SHARED
   Plugin.cpp)
 add_dependencies(AppleTritonPlugin AppleTTIncGen)
 target_compile_options(AppleTritonPlugin PRIVATE -O2 -fno-exceptions -fno-rtti)
+# Builds with the sanitizer flags of the top-level build
+# (LLVM_USE_SANITIZER), which it passes here. They are empty without
+# sanitizers. The process that loads the plugin must load the sanitizer
+# runtime first, because Triton's tools and Python do not link it.
+set(APPLEGPU_SANITIZER_FLAGS "" CACHE STRING
+    "Compile and link flags of the sanitizers, such as -fsanitize=address")
+target_compile_options(AppleTritonPlugin PRIVATE ${APPLEGPU_SANITIZER_FLAGS})
+target_link_options(AppleTritonPlugin PRIVATE ${APPLEGPU_SANITIZER_FLAGS})
 target_compile_definitions(AppleTritonPlugin PRIVATE
   TRITON_EXT_ENABLED=1
   TRITON_VERSION="${TRITON_TRITON_VERSION}")
