@@ -1,7 +1,7 @@
-# Triton loads pass plugins. This needs Triton built with TRITON_EXT_ENABLED=1
-# (utils/setup.sh does this); otherwise libtriton exports no symbols and Triton
-# does not build its example plugin. This example pass renames every function
-# to "foo".
+# Checks that Triton loads a pass plugin: the pass of Triton's example plugin
+# renames every function to "foo". This needs Triton built with
+# TRITON_EXT_ENABLED=1, as utils/setup.sh builds it. Otherwise libtriton
+# exports no symbols, and Triton does not build the example plugin.
 #
 # RUN: %triton_python %s %t.mlir | FileCheck %s
 # CHECK: plugin passes: add_plugin

@@ -1,12 +1,14 @@
-// apple-accelerate-matmul on vLLM's Triton attention (kernel_unified_attention,
-// 2-D prefill: fp16, head size 128, 32 query heads, 4 per KV head, KV blocks
-// of 16, tiles of 32). Both dots (Q.K^T and P.V) take the simdgroup_matrix
-// layout with all 4 SIMD-groups along N. The online softmax stays in it: the
-// row max and row sum are slices of it, and the loop carries them and the
-// accumulator without conversions. P reaches the second dot through
-// threadgroup memory, and the only conversion left is before the store.
-//
+// Checks that both dots of vLLM's kernel_unified_attention (Q.K^T and P.V)
+// take the simdgroup_matrix layout from apple-accelerate-matmul, and that the
+// online softmax stays in it. The loop carries the row max, the row sum
+// (slices of the layout) and the accumulator, so the only conversion left is
+// the one before the store.
 // REQUIRES: vllm
+
+// The 2-D prefill: fp16, head size 128, 32 query heads, 4 per KV head, KV
+// blocks of 16 and tiles of 32. The dots are chained, so all 4 SIMD-groups go
+// on one axis, along N, as the 16x32 Q.K^T is wider than tall. P reaches the
+// second dot through threadgroup memory.
 // RUN: %triton_to_ttgir %vllm_dir/v1/attention/ops/triton_unified_attention.py \
 // RUN:   kernel_unified_attention --vllm --plugin %apple_triton_plugin \
 // RUN:   --signature 'output_ptr=*fp16,query_ptr=*fp16,key_cache_ptr=*fp16,value_cache_ptr=*fp16,block_tables_ptr=*i32,seq_lens_ptr=*i32,scale=fp32,q_scale=*fp32,k_scale=*fp32,v_scale=*fp32,out_scale=fp32,softcap=fp32,block_table_stride=i64,query_stride_0=i64,query_stride_1=i64,output_stride_0=i64,output_stride_1=i64,qq_bias_stride_0=i64,rswa_prefix_lens_ptr=*i32,stride_k_cache_0=i64,stride_k_cache_1=i64,stride_k_cache_2=i64,stride_v_cache_0=i64,stride_v_cache_1=i64,stride_v_cache_2=i64,query_start_len_ptr=*i32,num_seqs=i32' \

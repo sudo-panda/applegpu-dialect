@@ -8,6 +8,14 @@
 module attributes {gpu.container_module} {
   gpu.module @kernels {
     // No gpu.grid_dim, so no grid.
+    gpu.func @ids() kernel {
+      %tx = gpu.thread_id x
+      %ty = gpu.thread_id y
+      %bx = gpu.block_id x
+      %by = gpu.block_id y
+      %bz = gpu.block_id z
+      gpu.return
+    }
     // CHECK-LABEL: kernel void ids(
     // CHECK-NEXT: uint3 tid {{\[\[}}thread_position_in_threadgroup]],
     // CHECK-NEXT: uint3 bid {{\[\[}}threadgroup_position_in_grid]]) {
@@ -17,17 +25,17 @@ module attributes {gpu.container_module} {
     // CHECK-NEXT: uint v3 = bid.y;
     // CHECK-NEXT: uint v4 = bid.z;
     // CHECK-NEXT: return;
-    gpu.func @ids() kernel {
-      %tx = gpu.thread_id x
-      %ty = gpu.thread_id y
-      %bx = gpu.block_id x
-      %by = gpu.block_id y
-      %bz = gpu.block_id z
-      gpu.return
-    }
 
     // gpu.grid_dim only inside an scf.if still declares grid, since the
     // emitter looks for it in every region of the kernel.
+    gpu.func @grid_dims(%c: i1) kernel {
+      scf.if %c {
+        %gx = gpu.grid_dim x
+        %gy = gpu.grid_dim y
+        %gz = gpu.grid_dim z
+      }
+      gpu.return
+    }
     // CHECK-LABEL: kernel void grid_dims(
     // CHECK-NEXT: constant bool& arg0 {{\[\[}}buffer(0)]],
     // CHECK-NEXT: uint3 tid {{\[\[}}thread_position_in_threadgroup]],
@@ -39,13 +47,5 @@ module attributes {gpu.container_module} {
     // CHECK-NEXT: uint v2 = grid.z;
     // CHECK-NEXT: }
     // CHECK-NEXT: return;
-    gpu.func @grid_dims(%c: i1) kernel {
-      scf.if %c {
-        %gx = gpu.grid_dim x
-        %gy = gpu.grid_dim y
-        %gz = gpu.grid_dim z
-      }
-      gpu.return
-    }
   }
 }

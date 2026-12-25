@@ -1,6 +1,6 @@
-// test/runners/triton_to_ttgir.py on vector add: Triton's passes choose the
-// layout, and the TTGIR survives a round trip through applegpu-opt unchanged.
-//
+// Checks that test/runners/triton_to_ttgir.py runs Triton's passes on vector
+// add, so that they choose the layout, and that the TTGIR survives a round
+// trip through applegpu-opt unchanged.
 // RUN: %triton_to_ttgir %S/../Integration/Triton/vector_add.py add_kernel \
 // RUN:   --signature 'x_ptr=*fp32,y_ptr=*fp32,out_ptr=*fp32,n=i32' \
 // RUN:   --constexpr BLOCK=512 --num-warps 4 > %t.ttgir

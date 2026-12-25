@@ -1,3 +1,5 @@
+// Checks that the parser and the verifiers reject applegpu types and ops that
+// MSL cannot express or that break an op's type rules, each with one error.
 // RUN: applegpu-opt %s -split-input-file -verify-diagnostics
 
 // expected-error @+1 {{pointee must be i8, i16, i32, i64, f16, bf16 or f32, got 'i1'}}
