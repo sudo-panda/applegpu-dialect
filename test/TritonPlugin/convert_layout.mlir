@@ -187,3 +187,50 @@ module attributes {"ttg.num-warps" = 2 : i32, "ttg.threads-per-warp" = 32 : i32,
     tt.return
   }
 }
+
+// -----
+
+// A tensor of pointers, as vLLM's _bincount_kernel converts it before an
+// atomic. Each pointer goes through threadgroup memory as its 64-bit GPU
+// address, 8 bytes, so 512 bytes for 64 pointers. In #s lane l holds
+// elements 2l and 2l + 1, and writes their addresses at those positions. In
+// #d it holds elements l and l + 32, and reads them from those positions.
+// CHECK-LABEL: gpu.func @pointers
+// CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 512 : !applegpu.ptr<i8, threadgroup>
+// CHECK: %[[P0:.*]] = applegpu.addptr %{{.*}}, %{{.*}} : !applegpu.ptr<i32, device>, i32
+// CHECK-NEXT: %[[P1:.*]] = applegpu.addptr %{{.*}}, %{{.*}} : !applegpu.ptr<i32, device>, i32
+// CHECK-NEXT: %[[A0:.*]] = applegpu.ptr_to_int %[[P0]] : !applegpu.ptr<i32, device> -> i64
+// CHECK-NEXT: %[[A1:.*]] = applegpu.ptr_to_int %[[P1]] : !applegpu.ptr<i32, device> -> i64
+// CHECK-NEXT: %[[I64:.*]] = applegpu.ptr_cast %[[BUF]] : !applegpu.ptr<i8, threadgroup> -> !applegpu.ptr<i64, threadgroup>
+// CHECK: %[[W0:.*]] = arith.shli %{{.*}}, %{{.*}} : i32
+// CHECK: %[[W1:.*]] = arith.xori %[[W0]], %{{.*}} : i32
+// CHECK-NEXT: %[[WP0:.*]] = applegpu.addptr %[[I64]], %[[W0]] : !applegpu.ptr<i64, threadgroup>, i32
+// CHECK-NEXT: applegpu.store %[[A0]], %[[WP0]] : i64, !applegpu.ptr<i64, threadgroup>
+// CHECK-NEXT: %[[WP1:.*]] = applegpu.addptr %[[I64]], %[[W1]] : !applegpu.ptr<i64, threadgroup>, i32
+// CHECK-NEXT: applegpu.store %[[A1]], %[[WP1]] : i64, !applegpu.ptr<i64, threadgroup>
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK: %[[LANE:.*]] = arith.andi %{{.*}}, %{{.*}} : i32
+// CHECK: %[[C32:.*]] = arith.constant 32 : i32
+// CHECK-NEXT: %[[R1:.*]] = arith.xori %[[LANE]], %[[C32]] : i32
+// CHECK-NEXT: %[[RP0:.*]] = applegpu.addptr %[[I64]], %[[LANE]] : !applegpu.ptr<i64, threadgroup>, i32
+// CHECK-NEXT: %[[B0:.*]] = applegpu.load %[[RP0]] : !applegpu.ptr<i64, threadgroup> -> i64
+// CHECK-NEXT: %[[RP1:.*]] = applegpu.addptr %[[I64]], %[[R1]] : !applegpu.ptr<i64, threadgroup>, i32
+// CHECK-NEXT: %[[B1:.*]] = applegpu.load %[[RP1]] : !applegpu.ptr<i64, threadgroup> -> i64
+// CHECK-NEXT: %[[Q0:.*]] = applegpu.int_to_ptr %[[B0]] : i64 -> !applegpu.ptr<i32, device>
+// CHECK-NEXT: %[[Q1:.*]] = applegpu.int_to_ptr %[[B1]] : i64 -> !applegpu.ptr<i32, device>
+// CHECK-NEXT: applegpu.load %[[Q0]] : !applegpu.ptr<i32, device> -> i32
+// CHECK-NEXT: applegpu.load %[[Q1]] : !applegpu.ptr<i32, device> -> i32
+#s = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+#d = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @pointers(%p: !tt.ptr<i32>, %q: !tt.ptr<i32>) {
+    %offsets = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32, #s>
+    %ps = tt.splat %p : !tt.ptr<i32> -> tensor<64x!tt.ptr<i32>, #s>
+    %pa = tt.addptr %ps, %offsets : tensor<64x!tt.ptr<i32>, #s>, tensor<64xi32, #s>
+    %pb = ttg.convert_layout %pa : tensor<64x!tt.ptr<i32>, #s> -> tensor<64x!tt.ptr<i32>, #d>
+    %x = tt.load %pb : tensor<64x!tt.ptr<i32>, #d>
+    %qs = tt.splat %q : !tt.ptr<i32> -> tensor<64x!tt.ptr<i32>, #d>
+    tt.store %qs, %x : tensor<64x!tt.ptr<i32>, #d>
+    tt.return
+  }
+}
