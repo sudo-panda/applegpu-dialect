@@ -6,8 +6,8 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// This is a command line utility that translates a file from/to MLIR using one
-// of the registered translations.
+// Translates per-thread IR to Metal Shading Language, or to the metadata of
+// its kernels as JSON.
 //
 //===----------------------------------------------------------------------===//
 

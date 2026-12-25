@@ -6,29 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Prints the gpu.func kernels of a module as Metal Shading Language. The input
-// is per-thread IR: the applegpu dialect with upstream's gpu, arith, math, scf,
-// vector and 1-D memref. Every decision is already made in the IR, so the
-// emitter only prints; what it cannot print exactly fails with emitError,
-// never a guess (test/Target/MSL/invalid.mlir). It also prints the kernels'
-// metadata as JSON, in the format that MSLEmitter.h gives.
-//
-// Conventions, each explained where it is printed:
-// - A kernel's arguments take the [[buffer(i)]] slots in order, and every
-//   kernel declares its thread's position in the threadgroup (tid) and the
-//   threadgroup's in the grid (bid).
-// - Signless integers are MSL's unsigned types, whose arithmetic wraps as
-//   arith's does; operations that read an integer as signed reinterpret it
-//   with as_type. index is 32 bits wide.
-// - Each result is a new variable (v0, v1, ...). The results of scf.if and the
-//   loop-carried values of scf.for and scf.while are declared before the
-//   statement and assigned by its scf.yield, and the values scf.while's
-//   scf.condition forwards by that scf.condition.
-// - Where arith defines a result that MSL leaves undefined, the op prints
-//   with a guard (arith.remsi by -1). What arith defines is in each op's
-//   getSpeculatability and folder too, not only in its description.
-//
-// emitOp lists every op it prints; test/Target/MSL/ has a test for each kind.
+// Prints the gpu.func kernels of per-thread IR as Metal Shading Language, and
+// their metadata as JSON. The IR holds every decision, so the emitter only
+// prints, and fails with emitError on what it cannot print exactly.
 //
 //===----------------------------------------------------------------------===//
 
@@ -88,12 +68,10 @@ public:
     return result;
   }
 
-  // Prints the metadata of the kernels in `top` to `out`, in the JSON format
-  // that translateToMSLMetadata in MSLEmitter.h gives. It finds every
-  // kernel's arguments first, so a failure prints nothing.
-  //
-  // It writes to `out`, not to the emitter's indenting stream, because that
-  // stream drops a write that holds only spaces, such as a JSON indent.
+  // Prints the metadata of the kernels in `top` to `out` as JSON. It finds
+  // the arguments of every kernel first, so that a failure prints nothing. It
+  // does not use the indenting stream, which drops a write of only spaces,
+  // such as a JSON indent.
   static LogicalResult emitMetadata(Operation *top, raw_ostream &out) {
     SmallVector<std::pair<gpu::GPUFuncOp, SmallVector<KernelArgument>>> kernels;
     LogicalResult result = success();
@@ -137,12 +115,10 @@ private:
     return name;
   }
 
-  // Maps an MLIR type to the matching MSL type. Signless integers are MSL's
-  // unsigned types, whose arithmetic wraps as arith's does; MSL leaves signed
-  // overflow undefined. A pointer is a pointer in its address space, a 1-D
-  // vector of 2 to 4 scalars MSL's vector type, such as float4, and a
-  // SIMD-group matrix MSL's simdgroup_matrix, whose template takes the
-  // columns before the rows.
+  // Maps an MLIR type to its MSL type. Signless integers become unsigned
+  // types, whose arithmetic wraps as arith's does, since MSL leaves signed
+  // overflow undefined. A 1-D vector of 2 to 4 elements becomes a type such
+  // as float4. simdgroup_matrix takes the columns before the rows.
   static FailureOr<std::string> mslType(Type t) {
     if (auto matrix = dyn_cast<applegpu::SimdgroupMatrixType>(t)) {
       FailureOr<std::string> element = mslType(matrix.getElementType());
@@ -199,15 +175,11 @@ private:
     return Type();
   }
 
-  // Finds how MSL receives each argument of the kernel `func`. The argument
-  // at position i takes the [[buffer(i)]] slot. A device pointer or a 1-D
-  // memref is a buffer of its element type, and an integer, index or float is
-  // a scalar. emitKernel and emitMetadata both call this, so the MSL
-  // signature and the metadata give the same slots.
-  //
-  // Fails on a kernel with more arguments than maxBufferSlots, since Metal
-  // has no slot for the rest. Also fails on other argument types, and on
-  // types that MSL lacks, such as f64.
+  // Finds how MSL receives each argument of `func`. The argument at position
+  // i takes [[buffer(i)]]: a device pointer or 1-D memref as a buffer of its
+  // element type, an integer, index or float as a scalar. emitKernel and
+  // emitMetadata both use it, so they agree. Fails on other types, and past
+  // maxBufferSlots arguments, since Metal has no slot for the rest.
   static FailureOr<SmallVector<KernelArgument>>
   kernelArguments(gpu::GPUFuncOp func) {
     unsigned slots = func.getNumArguments();
@@ -230,11 +202,13 @@ private:
     return arguments;
   }
 
-  // Prints the fields of one kernel's metadata into the open JSON object,
-  // with the values that translateToMSLMetadata in MSLEmitter.h describes.
+  // Prints the fields of one kernel's metadata into the open JSON object.
+  // `slot` is the argument's [[buffer(slot)]], which is its position. `kind`
+  // is `buffer` for a device pointer and `scalar` for one value.
   static void emitKernelMetadata(llvm::json::OStream &json, gpu::GPUFuncOp func,
                                  ArrayRef<KernelArgument> arguments) {
     json.attribute("name", func.getName());
+    // The kernel's known_block_size, or null without one.
     if (std::optional<ArrayRef<int32_t>> size = func.getKnownBlockSize())
       json.attributeArray("threads_per_threadgroup", [&] {
         for (int32_t threads : *size)
@@ -242,6 +216,9 @@ private:
       });
     else
       json.attribute("threads_per_threadgroup", nullptr);
+    // The sum of the threadgroup arrays, each rounded up to its alignment.
+    // Metal is expected to use at most this, since it places each array at a
+    // multiple of 32 bytes and rounds only the end up to 16.
     uint64_t bytes = 0;
     for (auto alloc : func.getBody().getOps<applegpu::ThreadgroupAllocOp>()) {
       Type pointee = alloc.getResult().getType().getPointee();
@@ -254,11 +231,14 @@ private:
       for (const KernelArgument &arg : arguments)
         json.object([&] {
           json.attribute("slot", arg.slot);
+          // The name location of the argument, such as loc("x_ptr"), or null.
           if (auto name = dyn_cast<NameLoc>(arg.value.getLoc()))
             json.attribute("name", name.getName().strref());
           else
             json.attribute("name", nullptr);
           json.attribute("kind", arg.isBuffer ? "buffer" : "scalar");
+          // The MLIR name of the element or scalar type. index is i32, its
+          // width in MSL.
           Type type = arg.type.isIndex()
                           ? IntegerType::get(arg.type.getContext(), 32)
                           : arg.type;
@@ -380,16 +360,10 @@ private:
   }
 
   // Prints an integer op as `lhs symbol rhs`. divsi and remsi read both
-  // operands as signed, through as_type<int> (or long), and shrsi its left
-  // one; the result goes back into an unsigned variable with the same bits.
-  //
-  // MSL's / and % on int round toward zero and leave division by zero
-  // undefined, as divsi and remsi do. For the most negative value by -1, /
-  // and divsi are both undefined, but % is undefined where remsi gives 0, so
-  // remsi prints as `b == -1 ? 0 : a % b`.
-  //
-  // Only i32, i64 and index print, and i1 for and, or and xor, since MSL
-  // computes narrower integers as int, whose overflow is undefined.
+  // operands as signed through as_type, and shrsi its left one. remsi prints
+  // as `b == -1 ? 0 : a % b`, since MSL leaves INT_MIN % -1 undefined. Only
+  // i32, i64, index and bitwise i1 print, since MSL computes narrower
+  // integers as int, whose overflow is undefined.
   LogicalResult emitIntegerOp(Operation *op, StringRef symbol) {
     Type type = op->getResult(0).getType();
     bool isBitwise = isa<arith::AndIOp, arith::OrIOp, arith::XOrIOp>(op);
@@ -427,12 +401,10 @@ private:
     return std::string(digits);
   }
 
-  // Returns the MSL literal for a float constant of type `type`. A finite
-  // float or half is the shortest decimal with suffix f or h, such as 0.1f,
-  // which the compiler reads in that type. bfloat has no literal, so its
-  // exact value is converted from a float: bfloat(0.100097656f). An infinity
-  // or NaN has no decimal, so it keeps its bits through as_type:
-  // as_type<float>(0x7F800000u).
+  // Returns the MSL literal for a float constant: the shortest decimal with
+  // suffix f or h, such as 0.1f. bfloat has no literal, so its exact value
+  // converts from a float: bfloat(0.100097656f). An infinity or NaN keeps its
+  // bits through as_type: as_type<float>(0x7F800000u).
   FailureOr<std::string> floatLiteral(Operation *op, Type type, APFloat value) {
     FailureOr<std::string> mslName = mslType(type);
     if (failed(mslName))
@@ -524,12 +496,10 @@ private:
     return success();
   }
 
-  // A math op as the MSL function of the same name, on f32 or f16: MSL has
-  // no bfloat math functions, nor erf, erfc, expm1, log1p or cbrt, whose math
-  // ops fail. Three names differ: math.absf is fabs,
-  // math.powf is pow, and math.roundeven is rint (MSL's round, like
-  // math.round, rounds halfway cases away from zero). Fast-math flags are
-  // left to the MSL compiler's options.
+  // Prints a math op as the MSL function of the same name, on f32 or f16,
+  // since MSL has no bfloat math. absf is fabs, powf is pow, and roundeven is
+  // rint, since MSL's round rounds halfway cases away from zero. Fast-math
+  // flags are left to the MSL compiler's options.
   LogicalResult emitMathFunction(Operation *op) {
     Type type = op->getResult(0).getType();
     if (!type.isF32() && !type.isF16())
@@ -542,12 +512,11 @@ private:
                             .Default(name));
   }
 
-  // arith.maxnumf and arith.minnumf as MSL's fmax and fmin, on f32 or f16
-  // (MSL has no bfloat fmax or fmin). They skip a NaN operand: MSL promises
-  // it outside fast math, and Apple GPUs compute them with a compare-select
-  // in which NaN loses, so fast math gives the same. Of +0.0 and -0.0 they
-  // give either, as maxnumf and minnumf allow. maximumf and minimumf have no
-  // MSL function. Fast-math flags are left to the MSL compiler's options.
+  // Prints arith.maxnumf and arith.minnumf as fmax and fmin, on f32 or f16,
+  // since MSL has no bfloat versions. They are expected to skip a NaN operand
+  // in every math mode on every Apple GPU, since the hardware computes them
+  // with a compare-select in which NaN loses. Fast-math flags are left to the
+  // MSL compiler's options.
   LogicalResult emitFloatMinMax(Operation *op) {
     Type type = op->getResult(0).getType();
     if (!type.isF32() && !type.isF16())
@@ -755,23 +724,11 @@ private:
     return success();
   }
 
-  // scf.while as an MSL while (true) whose iteration is the before region,
-  // a break when scf.condition's condition is false, and the after region.
-  // MSL's while and do-while test only an expression, which cannot hold the
-  // before region's operations; this form prints each region once and
-  // covers both a test before the first iteration and a do-while (an after
-  // region that only yields its arguments).
-  // - Each before-region argument is one variable, declared before the loop
-  //   with its initial value and assigned the after region's scf.yield
-  //   values at the end of each iteration.
-  // - Each value scf.condition forwards is one variable, declared before the
-  //   loop and assigned before the break: the after region's argument in the
-  //   iteration, and the loop's result after it.
-  // - A before-region argument that scf.condition forwards at one position
-  //   only is read from its own variable instead: the scf.yield assigns that
-  //   variable after the after region's last read of it, and nothing assigns
-  //   it after the loop. At several positions, each gets its own variable,
-  //   so that the targets of scf.condition's assignments stay distinct.
+  // Prints scf.while as `while (true) { before; if (!c) break; after; }`,
+  // since an MSL loop condition cannot hold the before region's ops. Its
+  // arguments and forwarded values are variables declared before the loop.
+  // A before-region argument that scf.condition forwards once reuses its own
+  // variable. One forwarded several times gets a variable for each position.
   LogicalResult emitWhile(scf::WhileOp op) {
     Block *before = op.getBeforeBody();
     for (auto [init, arg] : llvm::zip(op.getInits(), before->getArguments())) {
@@ -809,16 +766,11 @@ private:
     return success();
   }
 
-  // The operations of a region's block, one level deeper, then the
-  // assignment of the values its terminator passes on to the variables
-  // `targets`: an scf.if's results, an scf.for's loop-carried values, or an
-  // scf.while's forwarded values (scf.condition, which then breaks out of
-  // the loop when its condition is false) or loop-carried values
-  // (scf.yield). Values are compared by variable name, since scf.while
-  // reads some forwarded values from the before region's arguments'
-  // variables. A value already in its target's variable is not assigned. A
-  // value in the variable of a target earlier in the list, as when a loop's
-  // yield swaps two loop-carried values, is copied before any assignment.
+  // Prints the ops of a region one level deeper, then assigns the values that
+  // its terminator passes on to the variables of `targets`, and breaks when
+  // an scf.condition is false. Values are compared by variable name, since
+  // scf.while shares some variables. A value in an earlier target's variable,
+  // as when a yield swaps two values, is copied first.
   LogicalResult emitBody(Region &region, ValueRange targets) {
     os.indent();
     Block &block = region.front();
@@ -860,14 +812,11 @@ private:
            *mslType(type) + "*)" + names[ptr];
   }
 
-  // gpu.barrier as MSL's threadgroup_barrier, which waits for every thread of
-  // the threadgroup and orders the memory accesses its mem_flags name:
-  // mem_device for #gpu.address_space<global>, mem_threadgroup for
-  // #gpu.address_space<workgroup>, and mem_none for an empty memfence list.
-  // Without memfence, gpu.barrier orders all memory, which for the kernels
-  // printed here is device and threadgroup memory: they access no textures,
-  // so mem_texture is left out. MSL has no flag for private or constant
-  // memory. Only the workgroup scope without a named barrier is printed.
+  // Prints gpu.barrier as threadgroup_barrier, with mem_device for global,
+  // mem_threadgroup for workgroup, and mem_none for an empty fence list.
+  // Without a list it fences both, since these kernels use no textures. MSL
+  // has no flag for private or constant memory. Only the workgroup scope
+  // without a named barrier prints.
   LogicalResult emitBarrier(gpu::BarrierOp op) {
     if (op.getNamedBarrier())
       return op.emitError("unsupported named barrier");
@@ -897,21 +846,11 @@ private:
     return success();
   }
 
-  // Prints an applegpu.atomic_rmw as MSL's atomic function for its kind, on
-  // the pointer cast to the atomic type of its pointee, with
-  // memory_order_relaxed, the only order those functions take:
-  // `uint v2 = atomic_fetch_add_explicit((device atomic_uint*)v0, v1,
-  // memory_order_relaxed);`. An unused result gets no variable.
-  // - i32 in device or threadgroup memory: atomic_uint, or atomic_int for
-  //   max and min, whose value and result pass through as_type<int> and
-  //   as_type<uint>. exch is atomic_exchange_explicit, the other kinds
-  //   atomic_fetch_<kind>_explicit, with umax and umin as max and min.
-  // - f32: add and exch on atomic_float, in device memory only. MSL has a
-  //   threadgroup atomic_float only from Metal 4.1, which
-  //   torch.mps.compile_shader does not compile.
-  // - i64: umax and umin as atomic_max_explicit and atomic_min_explicit on
-  //   atomic_ulong, in device memory. They return nothing, so the result
-  //   must be unused. MSL has no other 64-bit atomics.
+  // Prints applegpu.atomic_rmw as MSL's atomic for its kind, with
+  // memory_order_relaxed, the only order MSL allows. i32 uses atomic_uint, or
+  // atomic_int for max and min. f32 add and exch use a device atomic_float,
+  // since a threadgroup one needs Metal 4.1, which torch does not compile.
+  // i64 has only umax and umin on a device atomic_ulong, which return nothing.
   LogicalResult emitAtomicRMW(applegpu::AtomicRMWOp op) {
     using Kind = applegpu::AtomicRMWKind;
     applegpu::PtrType ptrType = op.getPtr().getType();
@@ -984,21 +923,11 @@ private:
            t.isSignlessInteger(16) || t.isSignlessInteger(32);
   }
 
-  // gpu.shuffle as MSL's shuffle across the SIMD-group: xor is
-  // simd_shuffle_xor, down simd_shuffle_down, up simd_shuffle_up and idx
-  // simd_shuffle, each given the offset's variable as its ushort mask, delta
-  // or lane.
-  // - The width must be the SIMD-group's, as a constant, and the offset a
-  //   constant below it: MSL needs the mask or delta to be the same in every
-  //   lane and simd_shuffle's lane to exist, which only a constant shows.
-  //   Every source lane is then in the SIMD-group, except with down and up:
-  //   there a lane whose source is outside it keeps its own value in MSL,
-  //   where gpu.shuffle's value is poison.
-  // - The valid result would need the lane's index, which kernels do not
-  //   declare, so it must be unused.
-  // - The value is an isSimdgroupElement type or a vector of one. MSL's
-  //   specification lists simd_shuffle_xor for integers only, but
-  //   <metal_simdgroup> declares it for the same types as the other shuffles.
+  // Prints gpu.shuffle as simd_shuffle_xor, simd_shuffle_down,
+  // simd_shuffle_up or simd_shuffle. The width must be the SIMD-group's and
+  // the offset a constant below it, since MSL needs the same offset in every
+  // lane. down and up keep a lane's own value where gpu.shuffle gives poison.
+  // The valid result must be unused, since kernels do not declare the lane.
   LogicalResult emitShuffle(gpu::ShuffleOp op) {
     APInt width, offset;
     if (!matchPattern(op.getWidth(), m_ConstantInt(&width)) ||
@@ -1018,6 +947,8 @@ private:
     StringRef function;
     switch (op.getMode()) {
     case gpu::ShuffleMode::XOR:
+      // MSL's specification lists it for integers only, but <metal_simdgroup>
+      // declares it for the same types as the other shuffles.
       function = "simd_shuffle_xor";
       break;
     case gpu::ShuffleMode::DOWN:
@@ -1037,25 +968,11 @@ private:
     return success();
   }
 
-  // gpu.subgroup_reduce as MSL's reduction across the SIMD-group for its
-  // kind: add is simd_sum, mul simd_product, minui, minsi and minnumf
-  // simd_min, maxui, maxsi and maxnumf simd_max, and and, or and xor
-  // simd_and, simd_or and simd_xor.
-  // - The reduction covers the whole SIMD-group: no cluster, or a cluster of
-  //   the SIMD-group's width with stride 1. MSL has no smaller clusters;
-  //   applegpu-expand-subgroup-reduce expands scalar ones into gpu.shuffle.
-  // - Integer reductions wrap in the value's own width, i8 and i16 included,
-  //   since the values are unsigned. minsi and maxsi read the value as
-  //   signed with as_type, and convert the result back to unsigned.
-  // - simd_min and simd_max are expected to skip NaN lanes and to order
-  //   +0.0 and -0.0 either way, as minnumf and maxnumf do, since the
-  //   hardware's min and max skip a NaN operand (Mesa's agx_fminmax_to).
-  //   minimumf and maximumf have no MSL function;
-  //   applegpu-expand-subgroup-reduce expands scalar ones too.
-  // - The value is an isSimdgroupElement type or a vector of one; the
-  //   verifier has checked that the kind takes it. MSL's and, or and xor
-  //   take integers only, as these kinds do.
-  // - The uniform attribute is a hint, and is ignored.
+  // Prints gpu.subgroup_reduce as MSL's simd_* reduction for its kind, over
+  // the whole SIMD-group, since MSL has no smaller clusters. minsi and maxsi
+  // read the value as signed. simd_min and simd_max are expected to skip NaN
+  // lanes, as minnumf and maxnumf do, since the hardware's min and max skip a
+  // NaN operand. The uniform attribute is a hint, and is ignored.
   LogicalResult emitSubgroupReduce(gpu::SubgroupReduceOp op) {
     std::optional<uint32_t> size = op.getClusterSize();
     if ((size && *size != simdgroupWidth) || op.getClusterStride() != 1)
@@ -1160,9 +1077,8 @@ private:
     return success();
   }
 
-  // MSL's thread_elements() is a 64-element vector whose elements 0 and 1
-  // are the thread's two (test/Integration/simdgroup_matrix_run.mlir), so
-  // applegpu.thread_elements and applegpu.from_thread_elements copy those.
+  // Copies the thread's two elements out of a simdgroup_matrix: elements 0
+  // and 1 of MSL's 64-element thread_elements().
   LogicalResult emitThreadElements(applegpu::ThreadElementsOp op) {
     if (failed(emitDeclaration(op)))
       return failure();
@@ -1181,12 +1097,10 @@ private:
     return success();
   }
 
-  // Prints a cast between index, i32 and i64, or an arith.extui from i1 to
-  // an integer of 8 to 64 bits, as MSL's conversion to the result type. The
-  // conversion to a wider unsigned type extends a signed value's sign
-  // (arith.index_cast, arith.extsi) and an unsigned value's zeros
-  // (arith.index_castui, arith.extui; a bool converts to 0 or 1). The
-  // conversion to a narrower or equal type keeps the low bits.
+  // Prints a cast between index, i32 and i64, or arith.extui from i1, as
+  // MSL's conversion to the result type. index_cast and extsi to a wider type
+  // first read the value as signed, so that it extends its sign. A bool
+  // converts to 0 or 1. A narrower result keeps the low bits.
   LogicalResult emitIntegerCast(Operation *op) {
     Type from = op->getOperand(0).getType();
     Type to = op->getResult(0).getType();
@@ -1205,17 +1119,11 @@ private:
     return success();
   }
 
-  // arith.extf and arith.truncf between float, half and bfloat, as MSL's
-  // conversion to the result type: half(x), or half4(x) on a vector. The
-  // one exception is truncf to bfloat, printed by emitTruncToBfloat.
-  //
-  // MSL widens exactly and narrows by rounding to nearest, ties to even, in
-  // every math mode, which is truncf's default rounding (unless compiled
-  // with -fmetal-rtz-fp-conversion). A NaN is expected to stay NaN, and
-  // overflow to give infinity, as in IEEE 754.
-  //
-  // truncf's other rounding modes fail. Fast-math flags only relax the op,
-  // so the exact conversion is printed without them.
+  // Prints arith.extf and arith.truncf as MSL's conversion: half(x), or
+  // half4(x) on a vector. truncf to bfloat goes to emitTruncToBfloat. MSL
+  // rounds to nearest, ties to even, in every math mode, as truncf does by
+  // default, so other rounding modes fail. Fast-math flags only relax the
+  // op, so the exact conversion prints without them.
   LogicalResult emitFloatCast(Operation *op) {
     Type from = op->getOperand(0).getType();
     Type to = op->getResult(0).getType();
@@ -1237,19 +1145,11 @@ private:
     return success();
   }
 
-  // arith.truncf from float to bfloat, rounding the float's bits with
-  // integer ops instead of MSL's bfloat(x): Apple's GPU compiler gives
-  // bfloat(x) the half's bits when a kernel narrows one value to both.
-  //
-  // Adding 0x7FFF plus the lowest kept bit carries into the top 16 bits
-  // exactly when the dropped bits are above half, or half with the kept
-  // ones odd: rounding to nearest, ties to even. A NaN, which the carry
-  // could turn into infinity, keeps its top bits and is made quiet. NaN is
-  // found from the bits too, so fast math cannot assume it away.
-  //
-  // NOTE: this can be made faster. bfloat(x) is one conversion instead of
-  // about ten integer ops, and is right in kernels that never narrow the
-  // same value to half, or once Apple's compiler is fixed.
+  // Prints arith.truncf from float to bfloat with integer ops, not
+  // bfloat(x): Apple's GPU compiler gives bfloat(x) the half's bits when a
+  // kernel narrows one value to both. Adding 0x7FFF plus the lowest kept bit
+  // rounds to nearest, ties to even. A NaN keeps its top bits and is made
+  // quiet. It is found from the bits, so that fast math cannot drop it.
   LogicalResult emitTruncToBfloat(Operation *op) {
     Value value = op->getOperand(0);
     // The integer type of `width` bits with value's shape, such as uint4.
@@ -1272,22 +1172,11 @@ private:
     return success();
   }
 
-  // Prints arith.sitofp and arith.uitofp as MSL's conversion to the result
-  // type: float(x), and for sitofp float(as_type<int>(x)), or
-  // half4(as_type<int4>(x)) on a vector. uitofp converts an i1 true to 1.0.
-  // Its nneg flag is ignored, since an operand that breaks it gives poison.
-  //
-  // Every Apple GPU is expected to round once, to nearest, ties to even, as
-  // arith's folders do, since Apple's compiler fixes this rounding in AIR.
-  //
-  // i64 to half prints half(float(x)), since Apple's GPU compiler gives
-  // half(long) of 65505 to 65519 infinity instead of 65504. Through float
-  // gives the same result, since float is exact wherever half does not
-  // overflow.
-  //
-  // Sources are i32, i64 and, for uitofp, i1. sitofp from i1 fails, since
-  // arith reads true as -1 and MSL converts it to 1. i8 and i16 fail, since
-  // no GPU test checks their conversion.
+  // Prints arith.sitofp and arith.uitofp as MSL's conversion: float(x), or
+  // float(as_type<int>(x)) for sitofp. Every Apple GPU is expected to round
+  // to nearest, since Apple's compiler fixes the rounding in AIR. i64 to half
+  // goes through float, since the GPU compiler rounds half(long) of 65505 to
+  // 65519 to infinity. nneg is ignored, since breaking it gives poison.
   LogicalResult emitIntToFloat(Operation *op) {
     Type from = op->getOperand(0).getType();
     Type to = op->getResult(0).getType();
@@ -1295,6 +1184,9 @@ private:
     bool isSigned = isa<arith::SIToFPOp>(op);
     bool isBool = !isSigned && element.isSignlessInteger(1);
     FailureOr<std::string> mslName = mslType(to);
+    // Sources are i32, i64 and, for uitofp only, i1, since sitofp reads true
+    // as -1 and MSL converts it to 1. i8 and i16 fail, since no GPU test
+    // checks their conversion.
     if ((!isArithmeticInteger(element) && !isBool) || failed(mslType(from)) ||
         failed(mslName))
       return op->emitError()
@@ -1399,12 +1291,10 @@ private:
         .Case([&](applegpu::AtomicRMWOp op) { return emitAtomicRMW(op); })
         .Case([&](applegpu::FenceOp op) { return emitFence(op); })
         .Case([&](applegpu::ThreadgroupAllocOp op) -> LogicalResult {
-          // An MSL array in threadgroup memory, aligned to 32 bytes as the op
-          // promises, then a pointer to its first element as the result.
-          // MSL takes alignas before the address space, and declares
-          // threadgroup variables only in kernel functions; the verifier
-          // keeps the op directly in a kernel's body. Every valid pointee
-          // has an MSL type.
+          // Declares an array in threadgroup memory, aligned to 32 bytes as
+          // the op promises, and a pointer to its first element. MSL allows
+          // threadgroup variables only in kernel functions, and the verifier
+          // keeps the op directly in a kernel's body.
           std::string array = freshName();
           os << "alignas(" << threadgroupAlignment << ") threadgroup "
              << *mslType(op.getResult().getType().getPointee()) << " " << array

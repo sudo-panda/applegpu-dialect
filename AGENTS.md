@@ -74,7 +74,7 @@ Each term has one meaning in this file.
 | The plan, step by step, with the findings behind each step | `docs/plan.md` |
 | The reason for each design decision | `docs/design-faq.md` |
 | Operations, types, attributes and passes | Their TableGen descriptions: `include/applegpu/Dialect/AppleGPU/IR/*.td`, `include/applegpu/Conversion/Passes.td` and `triton-plugin/AppleTT.td`. `ninja -C build mlir-doc` makes documents from them. |
-| How the emitter prints each kind of operation | The header and the comments of `lib/Target/MSL/TranslateToMSL.cpp` |
+| How the emitter prints each kind of operation | The comment on each function in `lib/Target/MSL/TranslateToMSL.cpp` |
 | How `convert-triton-to-applegpu` lowers each Triton operation | The comment on each conversion pattern in `triton-plugin/ConvertTritonToAppleGPU.cpp` |
 | How the Triton backend compiles and launches kernels | The usage texts of `triton-plugin/triton_applegpu/compiler.py` and `driver.py` |
 | How to use a test helper | The docstring of each function, or the usage text of a command-line tool: `test/runners/run_grid.mm`, `test/runners/triton_to_ttgir.py`, `test/runners/run_kernel.py`, `test/runners/paged_attention.py` |
@@ -436,45 +436,36 @@ Planned, not in the repository yet:
 
 ## Comments
 
-This section is the only place where the comment style is written. It applies to code comments, docstrings, TableGen descriptions and test headers. People read them with the code in front of them.
+This section is the only place where the comment style is written. It covers code comments, docstrings, TableGen descriptions and test headers.
 
-Write each comment in this order:
+When to comment:
 
-1. What the code does, in plain words. Start with a verb: "Prints an `arith.constant`.", "Finds, for each 8x8 fragment ...". Start a test header with "Checks ...".
-2. The rule that the code follows, in concrete terms. Example: "its position in thread 0 rounded down to multiples of 8". Do not give the derivation. In a test, say why the expected values are correct. A small table of registers or coordinates is fine.
-3. The limits, and what the code rejects. Give the reason for each in a clause.
+- Comment only what the code does not show: what a file or function is for, a rule that is not obvious, a limit or a hardware fact.
+- Do not restate the code, for example "Increments the counter".
+- Do not describe your change, for example "Now uses X". Describe the code as it is.
+- Do not edit comments away from the code that you change.
 
-Also:
+What to write:
 
-- Show the output when there is one, for example the MSL that the code prints: `float4(1.5f)`, not `float4(...)`.
-- Define each term that a comment introduces, for example "8x8 fragment (one `simdgroup_matrix`)" or "top-left corner".
-- Write one idea in each sentence.
-- Use "it", "which" and "each" only when the noun that they refer to is clear.
-- Keep comments to a few lines.
-- Put each comment at the code that it describes: a function, a class, a constant or a conversion pattern.
-- Start a file with one or two sentences that say what the file is for. Do not describe its functions there, and do not give an example. A command-line tool also has a usage text: its command line and its options.
-- Write only what a reader needs to use or change the code. Leave out what the code already shows.
-- Do not argue that the code is correct, for example by saying that Triton's other backends do the same. The reasons for limits, rejections and hardware facts stay. A test still says why its expected values are correct.
-- Do not refer to other documents, such as `docs/design-faq.md` or `docs/plan.md`.
-- Do not name a chip, such as M4, in a comment. State what you expect on every Apple GPU, with the reason in one clause.
-  - Example: "Every Apple GPU is expected to round to nearest, since Apple's compiler fixes the rounding in AIR."
-  - Put the evidence in `docs/plan.md`: measurements on one chip, and sources such as Mesa.
-- When a test has several cases, put the reason for each case just above its code. Put its CHECK lines just below that code. Keep only the general rule in the header.
-- Describe only what exists now. Do not name future steps, plan step numbers or things that do not exist yet. Make the code general enough that a later step needs only a small edit.
-- When you change a comment, rewrite all of it in this style, even for a small addition.
+- Say what the code does and why, not how it works line by line. Start with a verb: "Prints an `arith.constant`."
+- Give the reason for each limit or rejection in one clause.
+- Show the real output: `float4(1.5f)`, not `float4(...)`.
+- Define each new term in a few words, for example "8x8 fragment (one `simdgroup_matrix`)".
 
-Example: `fragmentRegisters` in `triton-plugin/ConvertTritonToAppleGPU.cpp`.
+What to leave out:
 
-```cpp
-// Finds, for each 8x8 fragment of `type` (one simdgroup_matrix), the two
-// registers this thread holds in it: fragments[top-left corner of the
-// fragment] = {left element, right element}.
-//
-// Each thread holds two side-by-side elements of every fragment. So a
-// register's fragment is its position in thread 0 rounded down to
-// multiples of 8, and an odd column means the right element.
-//
-// Correct only when both sizes of `type` are multiples of 8, as
-// SimdgroupDotOpConversion checks: below 8, toLinearLayout gives some lanes
-// a zero basis, and a fragment repeats elements.
-```
+- Derivations, measurements and evidence that the code is correct. Put them in `docs/plan.md`.
+- References to other documents, names of chips and future steps. Instead of a chip, state what you expect on every Apple GPU.
+
+Length:
+
+- Start a file with one or two sentences that say what the file is for. A command-line tool adds a usage text: its command lines and its options.
+- Keep every other comment and docstring to at most 5 lines.
+- Usage texts, TableGen descriptions, and tables or sample output in test headers do not count.
+
+Tests:
+
+- Start a test header with "Checks ...". Say why the expected values are correct.
+- Put the reason for each case just above its code, and its CHECK lines just below that code.
+
+When you change a comment, rewrite all of it in this style.
