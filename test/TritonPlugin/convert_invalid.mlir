@@ -108,18 +108,6 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32}
 
 // -----
 
-// Apple GPUs have no tensor memory, so a barrier fencing it has no
-// counterpart.
-module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
-  tt.func public @tensor_memory_barrier() {
-    // expected-error @+1 {{failed to legalize operation 'ttg.barrier'}}
-    ttg.barrier tensor_read
-    tt.return
-  }
-}
-
-// -----
-
 // An FMA dot of f16 operands into f32: the conversion needs a, b and c of
 // one float type, f32 or f16. In the pipeline, apple-accelerate-matmul
 // extends such operands to f32 first.

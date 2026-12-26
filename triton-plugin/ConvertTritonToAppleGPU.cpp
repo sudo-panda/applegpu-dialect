@@ -278,16 +278,14 @@ Value findThreadgroupMemory(Operation *op) {
 
 // Converts a ttg.barrier to a gpu.barrier that fences the same memory:
 // Triton's local memory is threadgroup memory (workgroup), and its global
-// memory is device memory (global). Rejects a barrier that fences tensor
-// memory, since Apple GPUs have none.
+// memory is device memory (global). Ignores tensor memory, since Apple GPUs
+// have none.
 struct BarrierOpConversion : OpConversionPattern<triton::gpu::BarrierOp> {
   using OpConversionPattern::OpConversionPattern;
 
   LogicalResult
   matchAndRewrite(triton::gpu::BarrierOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (op.hasTensorRead() || op.hasTensorWrite())
-      return rewriter.notifyMatchFailure(op, "fences tensor memory");
     SmallVector<Attribute> spaces;
     if (op.hasLocal())
       spaces.push_back(gpu::AddressSpaceAttr::get(

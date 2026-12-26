@@ -91,9 +91,9 @@ class AppleGPUWorker(WorkerBase):
                 raise ValueError(f"kv_cache_memory_bytes={requested} does not fit in one "
                                  f"Metal buffer of at most {limit} bytes")
             return requested
-        # Runs vLLM's profile_run without its sampler warm-up, which runs
-        # _bias_kernel: the backend cannot convert its tl.debug_barrier, which
-        # also fences tensor memory.
+        # Runs vLLM's profile_run without its sampler warm-up, since the
+        # warm-up's top-k and top-p kernel uses tl.cumsum, which the backend
+        # cannot convert.
         with set_current_vllm_config(self.vllm_config):
             self.model_runner._dummy_run(self.model_runner.max_num_tokens, skip_attn=True,
                                          is_profile=True)
