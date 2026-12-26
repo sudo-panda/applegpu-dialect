@@ -5,15 +5,39 @@ import contextlib
 import time
 from functools import partial
 
+import psutil
 import torch
 from vllm.config import set_current_vllm_config
 from vllm.distributed import ensure_model_parallel_initialized, init_distributed_environment
+from vllm.logger import init_logger
 from vllm.utils.torch_utils import set_random_seed
 from vllm.v1.worker.gpu import block_table
 from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
-from triton_applegpu.driver import gpu_address, max_buffer_length, pointer_table
+from triton_applegpu.driver import gpu_address, max_tensor_bytes, pointer_table
+
+# vLLM prints only the messages of loggers under "vllm".
+logger = init_logger("vllm.applegpu")
+
+# Gives the share of the system's available memory that the KV cache may take.
+# The rest is for what vLLM and other programs allocate later.
+AVAILABLE_SHARE = 0.8
+
+
+class CheckedEvent(torch.Event):
+    """An MPS event whose synchronize raises the error of a failed command
+    buffer. A plain MPS event returns as if the work was done, and vLLM then
+    reads tokens that no kernel wrote. Or it waits forever, when Metal also
+    drops the command buffer that signals it."""
+
+    def __new__(cls, *args, **kwargs):
+        return super().__new__(cls, "mps", *args, **kwargs)
+
+    def synchronize(self):
+        # Waits for all streams, and raises before the wait that may not end.
+        torch.mps.synchronize()
+        super().synchronize()
 
 
 def make_ptr_tensor(self, tensors):
@@ -31,7 +55,7 @@ def install():
     """Changes torch and vLLM so that vLLM's GPU model runner runs on MPS."""
     # Maps CUDA streams and events to MPS ones, since the runner names them.
     torch.cuda.Stream = torch.Stream
-    torch.cuda.Event = partial(torch.Event, device="mps")
+    torch.cuda.Event = CheckedEvent
     torch.cuda.current_stream = partial(torch.accelerator.current_stream)
     torch.cuda.set_stream = partial(torch.accelerator.set_stream)
     torch.cuda.stream = lambda stream: contextlib.nullcontext() if stream is None else stream
@@ -39,6 +63,16 @@ def install():
     # gives tiles of at most 512 elements.
     torch.cuda.get_device_capability = lambda device=None: (8, 0)
     block_table.BlockTables._make_ptr_tensor = make_ptr_tensor
+
+
+def kv_cache_bytes(budget, held, available, limit):
+    """Returns the KV cache's size: the GPU memory `budget` less the memory
+    that MPS already holds, but at most `limit` and AVAILABLE_SHARE of the
+    system's `available` memory. The CPU and other programs use the same
+    memory, and a cache that makes the system swap makes GPU work time out."""
+    if budget <= held:
+        raise ValueError("the model and its activations use the whole memory budget")
+    return min(budget - held, int(available * AVAILABLE_SHARE), limit)
 
 
 class AppleGPUModelRunner(GPUModelRunner):
@@ -78,18 +112,16 @@ class AppleGPUWorker(WorkerBase):
 
     def determine_available_memory(self):
         """Gives the KV cache's size in bytes: kv_cache_memory_bytes, or else
-        gpu_memory_utilization times Metal's recommended working set, less the
-        memory that MPS holds with the weights, after a forward pass of the
-        largest batch. MPS keeps freed blocks, so that memory includes the
+        what kv_cache_bytes gives after a forward pass of the largest batch.
+        MPS keeps freed blocks, so the memory that it then holds includes the
         activations."""
-        # vLLM allocates the KV cache as one tensor, so it must fit in one
-        # Metal buffer.
-        limit = max_buffer_length()
+        # vLLM allocates the KV cache as one tensor.
+        limit = max_tensor_bytes()
         requested = self.cache_config.kv_cache_memory_bytes
         if requested is not None:
             if requested > limit:
                 raise ValueError(f"kv_cache_memory_bytes={requested} does not fit in one "
-                                 f"Metal buffer of at most {limit} bytes")
+                                 f"MPS tensor of at most {limit} bytes")
             return requested
         # Runs vLLM's profile_run without its sampler warm-up, since the
         # warm-up's top-k and top-p kernel uses tl.cumsum, which the backend
@@ -100,10 +132,15 @@ class AppleGPUWorker(WorkerBase):
         torch.mps.synchronize()
         budget = int(torch.mps.recommended_max_memory()
                      * self.cache_config.resolved_gpu_memory_utilization)
-        available = budget - torch.mps.driver_allocated_memory()
-        if available <= 0:
-            raise ValueError("the model and its activations use the whole memory budget")
-        return min(available, limit)
+        held = torch.mps.driver_allocated_memory()
+        available = psutil.virtual_memory().available
+        size = kv_cache_bytes(budget, held, available, limit)
+        if size < min(budget - held, limit):
+            logger.warning("The KV cache gets %.2f GiB, because the system has only %.2f GiB of "
+                           "available memory. For a larger cache, close other programs or set "
+                           "--kv-cache-memory-bytes. For a smaller need, set --max-model-len.",
+                           size / 2**30, available / 2**30)
+        return size
 
     def get_kv_cache_spec(self):
         return self.model_runner.get_kv_cache_spec()

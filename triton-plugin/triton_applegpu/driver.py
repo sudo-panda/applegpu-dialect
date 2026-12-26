@@ -27,6 +27,9 @@ TARGETS = "applegpu_targets"
 # Gives the most tensors that one dispatch of residency_kernel takes: Metal
 # has 31 buffer slots, and the kernel takes its 0 in the last one.
 MAX_RESIDENT = 30
+# Gives the multiple, in bytes, to which PyTorch's MPS allocator rounds up a
+# large allocation.
+MPS_HEAP_ALIGNMENT = 2 << 20
 
 
 def load(msl, name):
@@ -206,10 +209,12 @@ def max_threadgroup_memory():
     return metal_device_limit(b"maxThreadgroupMemoryLength")
 
 
-def max_buffer_length():
-    """Returns the size of the largest Metal buffer, so of the largest MPS
-    tensor."""
-    return metal_device_limit(b"maxBufferLength")
+def max_tensor_bytes():
+    """Returns the size of the largest MPS tensor. PyTorch rounds a large
+    allocation up to MPS_HEAP_ALIGNMENT, and the result must be less than the
+    largest Metal buffer."""
+    limit = metal_device_limit(b"maxBufferLength")
+    return (limit - 1) // MPS_HEAP_ALIGNMENT * MPS_HEAP_ALIGNMENT
 
 
 class AppleGPUUtils:
