@@ -61,7 +61,7 @@ if not chip or not mem:
 # Only the arms in the run get a column.
 ARMS = [
     ("mps", "A", "vllm-metal MPS"),
-    ("applegpu", "B", "applegpu"),
+    ("applegpu", "B", "Tritonite"),
     ("mlx", "C", "vllm-metal MLX"),
 ]
 
@@ -87,7 +87,7 @@ for p in sorted(glob.glob(f"{RUN}/ablation/*.json")):
 names = {arm for arm, _ in serving} | set(abl)
 title = "vllm-metal"
 if "applegpu" in names:
-    title = "applegpu and vllm-metal" if names - {"applegpu"} else "applegpu"
+    title = "Tritonite and vllm-metal" if names - {"applegpu"} else "Tritonite"
 about = "Run"
 if dates:
     about += f" of {dates[0][:4]}-{dates[0][4:6]}-{dates[0][6:8]}"
