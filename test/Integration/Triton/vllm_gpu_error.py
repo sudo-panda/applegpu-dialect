@@ -1,10 +1,15 @@
 # Checks that the vLLM worker's event raises the error of a failed command
-# buffer. The GPU fails for real: a wait for an event value that nothing
-# signals ends in Metal's GPU timeout, after about 5 seconds. As in vLLM, the
-# results are copied on a second MPS stream.
+# buffer, with the library of gpu_error.py and without it. The GPU fails for
+# real: a wait for an event value that nothing signals ends in Metal's GPU
+# timeout, after about 5 seconds. As in vLLM, the results are copied on a second
+# MPS stream, and the next step is already queued.
 #
 # REQUIRES: triton-applegpu, vllm, mps, vllm-applegpu
-# RUN: env VLLM_PLUGINS=applegpu %triton_python %s | FileCheck %s
+# RUN: %triton_python -m triton_applegpu.vllm_plugin.gpu_error
+# RUN: env VLLM_PLUGINS=applegpu %triton_python %s library \
+# RUN:     | FileCheck %s --check-prefix=LIBRARY
+# RUN: env VLLM_PLUGINS=applegpu %triton_python %s fallback \
+# RUN:     | FileCheck %s --check-prefix=FALLBACK
 
 import ctypes
 import os
@@ -13,6 +18,7 @@ import sys
 import torch
 
 from triton_applegpu.driver import objc_send
+from triton_applegpu.vllm_plugin import gpu_error
 from triton_applegpu.vllm_plugin.worker import CheckedEvent
 
 POINTER = ctypes.c_void_p
@@ -48,32 +54,53 @@ def break_waits():
     return broken, encode_wait
 
 
+if sys.argv[1] == "fallback":
+    gpu_error.load = lambda: None
+print("library loaded:", gpu_error.load() is not None)
+# LIBRARY: library loaded: True
+# FALLBACK: library loaded: False
+
 broken, keep_alive = break_waits()
 main = torch.accelerator.current_stream()
 copies = torch.Stream("mps")
-x = torch.zeros(8, device="mps")
-torch.mps.synchronize()
 
-start = torch.Event("mps")
-start.record(main)
-broken[0] = True
-start.wait(main)
-broken[0] = False
-x += 1
 
-torch.accelerator.set_stream(copies)
-copies.wait_stream(main)
-result = x.to("cpu", non_blocking=True)
-done = CheckedEvent(blocking=True)
-done.record(copies)
-torch.accelerator.set_stream(main)
+def queue_step(fail):
+    """Queues one step as vLLM does, without a wait. Its command buffer fails
+    if `fail`. Returns the result, the event that says when it is ready, and the
+    GPU tensor. The caller must keep that tensor until then, as vLLM does.
+    Otherwise the next step reuses its memory before the copy has run."""
+    x = torch.zeros(8, device="mps")
+    start = torch.Event("mps")
+    start.record(main)
+    broken[0] = fail
+    start.wait(main)
+    broken[0] = False
+    x += 1
 
-# CHECK: raised: {{.*}}GPU Timeout Error
-try:
-    done.synchronize()
-    print("no error")
-except RuntimeError as error:
-    print("raised:", error)
+    torch.accelerator.set_stream(copies)
+    copies.wait_stream(main)
+    result = x.to("cpu", non_blocking=True)
+    done = CheckedEvent(blocking=True)
+    done.record(copies)
+    torch.accelerator.set_stream(main)
+    return result, done, x
+
+
+# Queues a step that fails behind a step that works. With the library, the wait
+# for the first step ends before the second one fails. Without it, that wait
+# covers both steps, so it raises the error of the second one.
+steps = [queue_step(fail=False), queue_step(fail=True)]
+for number, (result, done, _) in enumerate(steps, 1):
+    try:
+        done.synchronize()
+        print(f"step {number}: {result[0].item()}")
+    except RuntimeError as error:
+        print(f"step {number} raised: {error}")
+        break
+# LIBRARY-NEXT: step 1: 1.0
+# LIBRARY-NEXT: step 2 raised: {{.*}}GPU Timeout Error
+# FALLBACK-NEXT: step 1 raised: {{.*}}GPU Timeout Error
 
 # Skips torch's cleanup, which can abort the process after a GPU error.
 sys.stdout.flush()

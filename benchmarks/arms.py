@@ -57,9 +57,9 @@ def plugin_library():
 def setup(arm):
     """Sets the environment of `arm`, one of ARMS: mps is arm A, vllm-metal's
     MPS backend, and applegpu is arm B, our vLLM platform, with the plugin of
-    plugin_library() and this checkout's triton-plugin/ first on sys.path. Both
-    arms run vLLM's engine in this process, and read the model from the Hugging
-    Face cache."""
+    plugin_library() and this checkout's triton-plugin/ first on sys.path. Exits
+    when arm B's GPU error check does not build. Both arms run vLLM's engine in
+    this process, and read the model from the Hugging Face cache."""
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     os.environ["HF_HUB_OFFLINE"] = "1"
     if arm == "mps":
@@ -69,4 +69,11 @@ def setup(arm):
     else:
         os.environ["VLLM_PLUGINS"] = "applegpu"
         os.environ["APPLEGPU_TRITON_PLUGIN"] = plugin_library()
-        sys.path.insert(0, os.path.join(REPO, "triton-plugin"))
+        plugin = os.path.join(REPO, "triton-plugin")
+        sys.path.insert(0, plugin)
+        # Builds the GPU error check, because the platform runs a slower one
+        # without it.
+        module = "triton_applegpu.vllm_plugin.gpu_error"
+        if subprocess.run([sys.executable, "-P", "-m", module], stdout=subprocess.DEVNULL,
+                          env={**os.environ, "PYTHONPATH": plugin}).returncode:
+            sys.exit(f"{module} did not build")

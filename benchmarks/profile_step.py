@@ -357,6 +357,9 @@ def cpu_categories(profile):
             return None
         if path.endswith("triton_applegpu/driver.py"):
             return LAUNCH
+        # cProfile gives the time of a ctypes call to its caller.
+        if path.endswith("vllm_plugin/gpu_error.py") and func[2] == "wait":
+            return TORCH_SYNC
         if "/triton/" in path or path == "<string>":
             return TRITON
         for part, name in (("/vllm_metal/", "vllm-metal Python"), ("/vllm/", "vLLM Python"),

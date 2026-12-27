@@ -77,6 +77,8 @@ elif [[ $ARM == applegpu ]]; then
   export VLLM_PLUGINS=applegpu
   export APPLEGPU_TRITON_PLUGIN=$plugin
   export PYTHONPATH=$REPO/triton-plugin
+  # Builds the GPU error check, because the platform runs a slower one without it.
+  $PY -P -m triton_applegpu.vllm_plugin.gpu_error >/dev/null || exit 2
 elif [[ $ARM == mlx ]]; then
   unset VLLM_PLUGINS
 else

@@ -31,7 +31,7 @@ This guide gives the setup, the build, the sanitizers and the known failures. Al
 | Option | What it does |
 |---|---|
 | `--no-triton` | Builds without Triton. |
-| `--with-vllm` | Also installs PyTorch, vLLM and vllm-metal in `.venv`. It needs macOS on Apple silicon and the Metal toolchain. |
+| `--with-vllm` | Also installs PyTorch, vLLM and vllm-metal in `.venv`, and builds the GPU error check of the vLLM platform. It needs macOS on Apple silicon and the Metal toolchain. |
 | `--llvm-build DIR` | Uses your own LLVM and MLIR build. It must be from the same LLVM commit. The script reads the commit from `include/llvm/Support/VCSRevision.h`. |
 | `--jobs N` | Builds Triton with N jobs at the same time. The default is `MAX_JOBS`, or else one job for each 4 GB of memory, at most 2 × the number of cores. |
 | `PYTHON=<python3.13>` | An environment variable: the Python for the venv. The script stops if its version is not `PYTHON_VERSION`. |

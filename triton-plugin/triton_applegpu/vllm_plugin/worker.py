@@ -16,6 +16,7 @@ from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 from triton_applegpu.driver import gpu_address, max_tensor_bytes, pointer_table
+from triton_applegpu.vllm_plugin import gpu_error
 
 # vLLM prints only the messages of loggers under "vllm".
 logger = init_logger("vllm.applegpu")
@@ -23,6 +24,8 @@ logger = init_logger("vllm.applegpu")
 # Gives the share of the system's available memory that the KV cache may take.
 # The rest is for what vLLM and other programs allocate later.
 AVAILABLE_SHARE = 0.8
+# Gives the ID of PyTorch's default MPS stream.
+DEFAULT_STREAM = 0
 
 
 class CheckedEvent(torch.Event):
@@ -31,11 +34,26 @@ class CheckedEvent(torch.Event):
     reads tokens that no kernel wrote. Or it waits forever, when Metal also
     drops the command buffer that signals it."""
 
+    fence = None
+
     def __new__(cls, *args, **kwargs):
         return super().__new__(cls, "mps", *args, **kwargs)
 
+    def record(self, stream=None):
+        if stream is None:
+            stream = torch.accelerator.current_stream()
+        super().record(stream)
+        # The kernels run on the default stream, and vLLM records the event on
+        # the stream of its copies, which waits for them.
+        if gpu_error.load() is not None:
+            self.fence = gpu_error.Fence({DEFAULT_STREAM, stream.stream_id})
+
     def synchronize(self):
-        # Waits for all streams, and raises before the wait that may not end.
+        if self.fence is not None:
+            self.fence.wait()
+            return
+        # Waits for all streams, so also for a later step that is already
+        # queued. Raises before the wait that may not end.
         torch.mps.synchronize()
         super().synchronize()
 
@@ -53,6 +71,9 @@ def make_ptr_tensor(self, tensors):
 
 def install():
     """Changes torch and vLLM so that vLLM's GPU model runner runs on MPS."""
+    if gpu_error.load() is None:
+        logger.warning("The GPU error check is slow, because its library is not built for this "
+                       "PyTorch. Build it: python -m triton_applegpu.vllm_plugin.gpu_error")
     # Maps CUDA streams and events to MPS ones, since the runner names them.
     torch.cuda.Stream = torch.Stream
     torch.cuda.Event = CheckedEvent

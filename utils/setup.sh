@@ -6,7 +6,8 @@
 # Usage: utils/setup.sh [--no-triton] [--with-vllm] [--llvm-build DIR] [--jobs N]
 #   --no-triton        builds without Triton support: no Triton code is built,
 #                      and no Triton test runs
-#   --with-vllm        also installs PyTorch, vLLM and vllm-metal into .venv
+#   --with-vllm        also installs PyTorch, vLLM and vllm-metal into .venv,
+#                      and builds the vLLM platform's GPU error check
 #                      (macOS on Apple silicon; needs Triton and the Metal
 #                      toolchain)
 #   --llvm-build DIR   uses your own LLVM and MLIR build, from the LLVM commit
@@ -247,6 +248,9 @@ print(urls[0] if urls else "")') || die "could not read vLLM release $vllm_tag f
   "$py" -c 'import triton, sys; sys.exit(0 if triton.__path__[0].startswith(sys.argv[1]) else "error: installing vLLM replaced deps/triton in .venv")' "$DEPS/triton/" \
       || die "rerun utils/setup.sh without --with-vllm to reinstall Triton from deps/triton"
   "$py" -c 'import torch, vllm, vllm_metal; assert torch.backends.mps.is_available(), "MPS not available"; print("torch", torch.__version__, "vllm", vllm.__version__, "MPS available")'
+
+  step "Building the GPU error check of the vLLM platform"
+  "$py" -m triton_applegpu.vllm_plugin.gpu_error
 fi
 
 # ---------------------------------------------------------------- this project

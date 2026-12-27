@@ -1,5 +1,6 @@
 build/
 build-asan/
 *.pyc
+*.dylib
 deps/
 .venv/

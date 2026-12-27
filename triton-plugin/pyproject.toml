@@ -23,3 +23,6 @@ applegpu = "triton_applegpu.vllm_plugin:register"
 
 [tool.setuptools]
 packages = ["triton_applegpu", "triton_applegpu.inactive_cpu", "triton_applegpu.vllm_plugin"]
+
+[tool.setuptools.package-data]
+"triton_applegpu.vllm_plugin" = ["gpu_error.mm"]
