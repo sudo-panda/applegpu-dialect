@@ -67,7 +67,7 @@ ARMS = [
 
 # Serving benchmark: {(arm, workload): [result of each repetition]}.
 serving = {}
-for p in sorted(glob.glob(f"{RUN}/*-r[12]/W*.json")):
+for p in sorted(glob.glob(f"{RUN}/*-r*/W*.json")):
     arm = os.path.basename(os.path.dirname(p)).rsplit("-r", 1)[0]
     with open(p) as f:
         serving.setdefault((arm, os.path.basename(p)[:-5]), []).append(json.load(f))
@@ -110,7 +110,7 @@ header = ["metric"] + [f"{letter}: {label}" for _, letter, label in arms]
 header += [f"{letter}/A" for _, letter, _ in ratios]
 lines += ["## Serving (`vllm serve` + `vllm bench serve`; median of repetitions, range in brackets)", ""]
 # Gives, for each workload and metric, the median and the range of each arm's
-# repetitions 1 and 2, and each other arm's ratio to arm A.
+# repetitions, and each other arm's ratio to arm A.
 for w in workloads:
     lines += [f"### {w}", "", "| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     per_arm = {arm: serving.get((arm, w), []) for arm, _, _ in arms}
