@@ -62,11 +62,11 @@ class AppleGPUPlatform(Platform):
 
         parallel = vllm_config.parallel_config
         if parallel.tensor_parallel_size > 1 or parallel.pipeline_parallel_size > 1:
-            raise NotImplementedError("the applegpu platform runs on one GPU only")
+            raise NotImplementedError("the Tritonite platform runs on one GPU only")
         # vLLM fills the block tables of context parallelism with data_ptr()
         # values, which are not GPU addresses on MPS.
         if parallel.prefill_context_parallel_size > 1 or parallel.decode_context_parallel_size > 1:
-            raise NotImplementedError("the applegpu platform has no context parallelism")
+            raise NotImplementedError("the Tritonite platform has no context parallelism")
         vllm_config.compilation_config.mode = CompilationMode.NONE
         vllm_config.compilation_config.cudagraph_mode = CUDAGraphMode.NONE
         if vllm_config.model_config is not None:
@@ -80,15 +80,15 @@ class AppleGPUPlatform(Platform):
         if vllm_config.scheduler_config.async_scheduling is None:
             vllm_config.scheduler_config.async_scheduling = False
         if parallel.worker_cls == "auto":
-            parallel.worker_cls = "triton_applegpu.vllm_plugin.worker.AppleGPUWorker"
+            parallel.worker_cls = "tritonite.vllm_plugin.worker.AppleGPUWorker"
         if parallel.distributed_executor_backend in ("auto", None):
             parallel.distributed_executor_backend = "uni"
         parallel.disable_custom_all_reduce = True
 
     @classmethod
     def get_attn_backend_cls(cls, selected_backend, attn_selector_config, num_heads=None) -> str:
-        """Picks vLLM's Triton attention, which the applegpu backend compiles.
-        Rejects MLA and sparse attention, which it has no kernels for."""
+        """Picks vLLM's Triton attention, which Tritonite compiles. Rejects
+        MLA and sparse attention, which it has no kernels for."""
         if attn_selector_config.use_mla or attn_selector_config.use_sparse:
-            raise NotImplementedError("the applegpu platform has no MLA or sparse attention")
+            raise NotImplementedError("the Tritonite platform has no MLA or sparse attention")
         return "vllm.v1.attention.backends.triton_attn.TritonAttentionBackend"

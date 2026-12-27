@@ -4,25 +4,25 @@
 # command buffer than the one that builds the table, as when vLLM builds its
 # tables once.
 #
-# REQUIRES: apple-triton-plugin, triton-applegpu, mps
+# REQUIRES: apple-triton-plugin, tritonite, mps
 # RUN: rm -rf %t
 #
 # The raw case turns the shader validation off, because its write is invalid
 # on purpose, and lit -D applegpu_metal_validation=shader fails a test with a
 # report.
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     MTL_SHADER_VALIDATION=0 %triton_python %s raw | FileCheck --check-prefix=RAW %s
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s later | FileCheck --check-prefix=LATER %s
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     MTL_SHADER_VALIDATION=1 MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1 \
 # RUN:     %triton_python %s validate_raw 2>&1 | FileCheck --check-prefix=VRAW %s
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     MTL_SHADER_VALIDATION=1 MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1 \
 # RUN:     %triton_python %s validate_later 2>&1 \
 # RUN:   | FileCheck --check-prefix=VLATER --implicit-check-not=Invalid \
 # RUN:         --implicit-check-not=resident:No %s
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     MTL_SHADER_VALIDATION=1 MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1 \
 # RUN:     %triton_python %s validate_many 2>&1 \
 # RUN:   | FileCheck --check-prefix=VMANY --implicit-check-not=Invalid \
@@ -34,7 +34,7 @@ import torch
 import triton
 import triton.language as tl
 
-from triton_applegpu.driver import gpu_address, objc_send, pointer_table
+from tritonite.driver import gpu_address, objc_send, pointer_table
 
 
 @triton.jit

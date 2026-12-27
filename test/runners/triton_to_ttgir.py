@@ -37,7 +37,7 @@ import triton
 from triton._C.libtriton import ir
 from triton.backends.compiler import GPUTarget, Language
 from triton.compiler import ASTSource
-from triton_applegpu.compiler import AppleGPUBackend, load_plugin
+from tritonite.compiler import AppleGPUBackend, load_plugin
 
 PRINT_FLAGS = ["--mlir-print-op-generic", "--mlir-print-local-scope", "--mlir-print-debuginfo"]
 

@@ -4,9 +4,9 @@
 # a bound on the rounding errors. Also prints the time per call next to
 # torch.matmul's on MPS.
 #
-# REQUIRES: apple-triton-plugin, triton-applegpu, mps
+# REQUIRES: apple-triton-plugin, tritonite, mps
 # RUN: rm -rf %t
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s | FileCheck %s
 
 import sys

@@ -4,9 +4,9 @@
 # size gives a wrong value or leaves a row at -1. The extra last row stays -1
 # when no program writes past the grid.
 #
-# REQUIRES: apple-triton-plugin, triton-applegpu, mps
+# REQUIRES: apple-triton-plugin, tritonite, mps
 # RUN: rm -rf %t
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s | FileCheck %s
 
 import sys

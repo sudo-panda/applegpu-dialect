@@ -67,13 +67,13 @@ def setup(arm):
         os.environ["VLLM_METAL_BACKEND"] = "mps"
         os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "0"
     else:
-        os.environ["VLLM_PLUGINS"] = "applegpu"
-        os.environ["APPLEGPU_TRITON_PLUGIN"] = plugin_library()
+        os.environ["VLLM_PLUGINS"] = "tritonite"
+        os.environ["TRITONITE_PLUGIN"] = plugin_library()
         plugin = os.path.join(REPO, "triton-plugin")
         sys.path.insert(0, plugin)
         # Builds the GPU error check, because the platform runs a slower one
         # without it.
-        module = "triton_applegpu.vllm_plugin.gpu_error"
+        module = "tritonite.vllm_plugin.gpu_error"
         if subprocess.run([sys.executable, "-P", "-m", module], stdout=subprocess.DEVNULL,
                           env={**os.environ, "PYTHONPATH": plugin}).returncode:
             sys.exit(f"{module} did not build")

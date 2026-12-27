@@ -18,8 +18,8 @@ import math
 import time
 
 import torch
-from triton_applegpu import driver
-from triton_applegpu.compiler import load_plugin
+from tritonite import driver
+from tritonite.compiler import load_plugin
 
 import triton_to_ttgir
 

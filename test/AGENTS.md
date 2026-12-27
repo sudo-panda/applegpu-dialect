@@ -30,9 +30,9 @@ This guide adds to the `AGENTS.md` at the root of the repository. It tells you h
 - Some tests in `test/Integration/Triton/` use `test/runners/run_kernel.py` instead. It runs the kernel on MPS tensors and compares the results with torch.
   - These tests need the lit feature `mps`.
 - Tests whose names end in `_launch.py` launch kernels through Triton itself, with the Triton backend.
-  - They need the lit feature `triton-applegpu`.
-  - They give the backend the plugin in the environment variable `APPLEGPU_TRITON_PLUGIN`.
-- lit puts `test/runners/` and `triton-plugin/` on `PYTHONPATH` for the Triton tests. So they import the `triton_applegpu` of their own checkout, not the installed one.
+  - They need the lit feature `tritonite`.
+  - They give the backend the plugin in the environment variable `TRITONITE_PLUGIN`.
+- lit puts `test/runners/` and `triton-plugin/` on `PYTHONPATH` for the Triton tests. So they import the `tritonite` of their own checkout, not the installed one.
 
 ## Tests that need a GPU or Triton
 
@@ -52,10 +52,10 @@ This guide adds to the `AGENTS.md` at the root of the repository. It tells you h
 | `gpu` | the Metal toolchain works, and lit has no `-D applegpu_gpu=0` |
 | `triton` | Triton support is on, and the Triton Python and `triton-opt` work |
 | `apple-triton-plugin` | the build has the Triton plugin |
-| `triton-applegpu` | the Triton Python finds the entry point of the Triton backend |
+| `tritonite` | the Triton Python finds the entry point of the Triton backend |
 | `vllm` | the Triton Python can find `vllm` |
 | `mps` | the Triton Python has PyTorch, and PyTorch's MPS backend works |
-| `vllm-applegpu` | the Triton Python finds the entry point of the vLLM platform plugin |
+| `vllm-tritonite` | the Triton Python finds the entry point of the vLLM platform plugin |
 | `qwen3-0.6b` | Hugging Face's cache has the weights of `Qwen/Qwen3-0.6B` |
 
 Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%triton_tensor_layout`, `%triton_to_ttgir`, `%apple_triton_plugin` and `%vllm_dir`.

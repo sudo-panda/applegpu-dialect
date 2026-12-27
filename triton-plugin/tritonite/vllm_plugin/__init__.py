@@ -1,5 +1,5 @@
-"""Gives vLLM the platform plugin "applegpu", which serves models on PyTorch's
-MPS device with the applegpu Triton backend."""
+"""Gives vLLM the platform plugin "tritonite", which serves models on PyTorch's
+MPS device with the Triton backend of the same name."""
 
 import importlib.util
 import os
@@ -10,12 +10,12 @@ def register():
     It needs PyTorch's MPS backend. vLLM starts only with one active platform
     plugin, and vllm-metal's is active on every Mac. So with vllm-metal
     installed, this plugin is active only when VLLM_PLUGINS names it, as in
-    VLLM_PLUGINS=applegpu."""
+    VLLM_PLUGINS=tritonite."""
     import torch
 
     if not torch.backends.mps.is_available():
         return None
-    named = "applegpu" in os.environ.get("VLLM_PLUGINS", "").split(",")
+    named = "tritonite" in os.environ.get("VLLM_PLUGINS", "").split(",")
     if importlib.util.find_spec("vllm_metal") is not None and not named:
         return None
-    return "triton_applegpu.vllm_plugin.platform.AppleGPUPlatform"
+    return "tritonite.vllm_plugin.platform.AppleGPUPlatform"

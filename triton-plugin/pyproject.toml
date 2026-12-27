@@ -1,28 +1,28 @@
-# Packages the Triton backend and the vLLM platform plugin in triton_applegpu/
-# as triton-applegpu. utils/setup.sh installs it into .venv, editable and
-# without dependencies, so that pip keeps the Triton that the script built.
+# Packages Tritonite, the Triton backend and vLLM platform plugin in
+# tritonite/. utils/setup.sh installs it into .venv, editable and without
+# dependencies, so that pip keeps the Triton that the script built.
 
 [build-system]
 requires = ["setuptools"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "triton-applegpu"
+name = "tritonite"
 version = "0.1.0"
 description = "A Triton backend for Apple GPUs"
 dependencies = ["triton", "torch"]
 
 # Triton imports <entry>.compiler and <entry>.driver of each backend.
 [project.entry-points."triton.backends"]
-applegpu = "triton_applegpu"
-cpu = "triton_applegpu.inactive_cpu"
+tritonite = "tritonite"
+cpu = "tritonite.inactive_cpu"
 
 # vLLM calls register to find the platform.
 [project.entry-points."vllm.platform_plugins"]
-applegpu = "triton_applegpu.vllm_plugin:register"
+tritonite = "tritonite.vllm_plugin:register"
 
 [tool.setuptools]
-packages = ["triton_applegpu", "triton_applegpu.inactive_cpu", "triton_applegpu.vllm_plugin"]
+packages = ["tritonite", "tritonite.inactive_cpu", "tritonite.vllm_plugin"]
 
 [tool.setuptools.package-data]
-"triton_applegpu.vllm_plugin" = ["gpu_error.mm"]
+"tritonite.vllm_plugin" = ["gpu_error.mm"]

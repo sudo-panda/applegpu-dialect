@@ -129,9 +129,11 @@ if [[ $with_triton == 1 ]]; then
       "$venv/bin/pip" install -q -e . --no-build-isolation)
   llvm_info=$(cat "$triton/cmake/llvm-info.json")
 
-  step "Installing the Triton backend triton-applegpu (editable)"
+  step "Installing the Triton backend Tritonite (editable)"
   # Its entry point lets Triton find the backend. --no-deps keeps the Triton
-  # just built: pip would otherwise replace it.
+  # just built: pip would otherwise replace it. Removes the package's old name
+  # first, because Triton's import fails on an entry point without its module.
+  "$venv/bin/pip" uninstall -q -y triton-applegpu 2>/dev/null
   "$venv/bin/pip" install -q -e "$ROOT/triton-plugin" --no-deps --no-build-isolation
 else
   step "Skipping Triton (--no-triton): building without Triton support"
@@ -250,7 +252,7 @@ print(urls[0] if urls else "")') || die "could not read vLLM release $vllm_tag f
   "$py" -c 'import torch, vllm, vllm_metal; assert torch.backends.mps.is_available(), "MPS not available"; print("torch", torch.__version__, "vllm", vllm.__version__, "MPS available")'
 
   step "Building the GPU error check of the vLLM platform"
-  "$py" -m triton_applegpu.vllm_plugin.gpu_error
+  "$py" -m tritonite.vllm_plugin.gpu_error
 fi
 
 # ---------------------------------------------------------------- this project

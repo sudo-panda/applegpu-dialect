@@ -1,6 +1,6 @@
-"""Compiles Triton kernels to MSL in Triton's process, for the applegpu Triton
-backend, with Triton's passes, the plugin's passes and the MSL emitter. Loads
-the plugin library from the path in APPLEGPU_TRITON_PLUGIN.
+"""Compiles Triton kernels to MSL in Triton's process, for Tritonite, with
+Triton's passes, the plugin's passes and the MSL emitter. Loads the plugin
+library from the path in TRITONITE_PLUGIN.
 """
 
 import dataclasses
@@ -17,7 +17,7 @@ from triton.backends.compiler import BaseBackend, GPUTarget, Language
 from triton.backends.nvidia import compiler as nvidia
 
 THREADS_PER_WARP = 32
-PLUGIN_VARIABLE = "APPLEGPU_TRITON_PLUGIN"
+PLUGIN_VARIABLE = "TRITONITE_PLUGIN"
 
 
 @functools.cache
@@ -152,7 +152,7 @@ class AppleGPUBackend(BaseBackend):
         return target.backend == "metal"
 
     def __init__(self, target, plugin_passes=None):
-        """Loads the plugin at APPLEGPU_TRITON_PLUGIN, unless `plugin_passes`
+        """Loads the plugin at TRITONITE_PLUGIN, unless `plugin_passes`
         gives the passes of a plugin that the caller loaded. Triton creates
         the backend before the MLIR context of each compile, so the plugin's
         dialects reach that context."""
@@ -188,7 +188,7 @@ class AppleGPUBackend(BaseBackend):
         args["arch"] = self.target.arch
         parsed = AppleGPUOptions(**args)
         if parsed.num_ctas != 1:
-            raise ValueError(f"the applegpu backend needs num_ctas=1, got {parsed.num_ctas}")
+            raise ValueError(f"Tritonite needs num_ctas=1, got {parsed.num_ctas}")
         return parsed
 
     def pack_metadata(self, metadata):
@@ -205,7 +205,7 @@ class AppleGPUBackend(BaseBackend):
 
     def add_stages(self, stages, options, language):
         if language != Language.TRITON:
-            raise NotImplementedError(f"the applegpu backend cannot compile {language.name} kernels")
+            raise NotImplementedError(f"Tritonite cannot compile {language.name} kernels")
         stages["ttir"] = lambda src, metadata: make_ttir(src)
         stages["ttgir"] = lambda src, metadata: make_ttgir(src, f"apple:{self.target.arch}",
                                                            options.num_warps, self.plugin_passes)

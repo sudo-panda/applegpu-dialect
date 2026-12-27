@@ -4,11 +4,11 @@
 # timeout, after about 5 seconds. As in vLLM, the results are copied on a second
 # MPS stream, and the next step is already queued.
 #
-# REQUIRES: triton-applegpu, vllm, mps, vllm-applegpu
-# RUN: %triton_python -m triton_applegpu.vllm_plugin.gpu_error
-# RUN: env VLLM_PLUGINS=applegpu %triton_python %s library \
+# REQUIRES: tritonite, vllm, mps, vllm-tritonite
+# RUN: %triton_python -m tritonite.vllm_plugin.gpu_error
+# RUN: env VLLM_PLUGINS=tritonite %triton_python %s library \
 # RUN:     | FileCheck %s --check-prefix=LIBRARY
-# RUN: env VLLM_PLUGINS=applegpu %triton_python %s fallback \
+# RUN: env VLLM_PLUGINS=tritonite %triton_python %s fallback \
 # RUN:     | FileCheck %s --check-prefix=FALLBACK
 
 import ctypes
@@ -17,9 +17,9 @@ import sys
 
 import torch
 
-from triton_applegpu.driver import objc_send
-from triton_applegpu.vllm_plugin import gpu_error
-from triton_applegpu.vllm_plugin.worker import CheckedEvent
+from tritonite.driver import objc_send
+from tritonite.vllm_plugin import gpu_error
+from tritonite.vllm_plugin.worker import CheckedEvent
 
 POINTER = ctypes.c_void_p
 ENCODE_WAIT = ctypes.CFUNCTYPE(None, POINTER, POINTER, POINTER, ctypes.c_uint64)

@@ -1,13 +1,13 @@
-# Checks that vLLM serves Qwen/Qwen3-0.6B on the applegpu platform: vLLM finds
+# Checks that vLLM serves Qwen/Qwen3-0.6B on the Tritonite platform: vLLM finds
 # the platform through its entry point, the model runs in bf16 on MPS, and its
-# Triton kernels compile with the applegpu backend. Greedy decoding is checked
-# against Hugging Face transformers in f32 on the CPU, fed the same tokens:
-# each of vLLM's tokens must be within TOL of the best f32 logit.
+# Triton kernels compile with Tritonite. Greedy decoding is checked against
+# Hugging Face transformers in f32 on the CPU, fed the same tokens: each of
+# vLLM's tokens must be within TOL of the best f32 logit.
 #
-# REQUIRES: apple-triton-plugin, triton-applegpu, vllm, mps, vllm-applegpu, qwen3-0.6b
+# REQUIRES: apple-triton-plugin, tritonite, vllm, mps, vllm-tritonite, qwen3-0.6b
 # RUN: rm -rf %t
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
-# RUN:     VLLM_PLUGINS=applegpu VLLM_ENABLE_V1_MULTIPROCESSING=0 HF_HUB_OFFLINE=1 \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN:     VLLM_PLUGINS=tritonite VLLM_ENABLE_V1_MULTIPROCESSING=0 HF_HUB_OFFLINE=1 \
 # RUN:     %triton_python %s | FileCheck %s
 
 import gc

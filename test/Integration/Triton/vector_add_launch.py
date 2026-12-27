@@ -1,17 +1,17 @@
 # Checks that Triton's own launch, kernel[grid](...), compiles vector add
-# through the applegpu backend and runs it on MPS tensors. Each sum is the
-# exact sum rounded to nearest in the element type, on the GPU and in torch,
-# so each result equals torch's on the CPU in every bit. `out` is a view into
-# a tensor of -1, and the elements outside the sum stay -1.
+# through Tritonite and runs it on MPS tensors. Each sum is the exact sum
+# rounded to nearest in the element type, on the GPU and in torch, so each
+# result equals torch's on the CPU in every bit. `out` is a view into a tensor
+# of -1, and the elements outside the sum stay -1.
 #
-# REQUIRES: apple-triton-plugin, triton-applegpu, mps
+# REQUIRES: apple-triton-plugin, tritonite, mps
 # RUN: rm -rf %t
 #
 # The two runs share one Triton cache: the first compiles each variant of the
 # kernel, and the second loads each one from the cache.
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s | FileCheck %s --check-prefixes=CHECK,FIRST
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s | FileCheck %s --check-prefixes=CHECK,SECOND
 
 import sys

@@ -4,13 +4,13 @@
 # seq_lens entry past the batch. Entries start at 99 and positions at -7, so
 # a missed store, or a wrong batch size from tl.num_programs, shows.
 #
-# REQUIRES: apple-triton-plugin, triton-applegpu, vllm, mps, vllm-applegpu
+# REQUIRES: apple-triton-plugin, tritonite, vllm, mps, vllm-tritonite
 # RUN: rm -rf %t
 #
 # Metal's API validation (MTL_DEBUG_LAYER=1) stops the process when a buffer
 # slot has no buffer, or a buffer bound at its end. PyTorch binds an empty
 # idx_mapping in one of these two ways, so the launch must bind another one.
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     MTL_DEBUG_LAYER=1 %triton_python %s | FileCheck %s
 
 import sys

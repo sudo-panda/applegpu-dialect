@@ -74,11 +74,11 @@ elif [[ $ARM == applegpu ]]; then
       "ninja -C $REPO/build apple-triton-plugin" >&2
     exit 2
   fi
-  export VLLM_PLUGINS=applegpu
-  export APPLEGPU_TRITON_PLUGIN=$plugin
+  export VLLM_PLUGINS=tritonite
+  export TRITONITE_PLUGIN=$plugin
   export PYTHONPATH=$REPO/triton-plugin
   # Builds the GPU error check, because the platform runs a slower one without it.
-  $PY -P -m triton_applegpu.vllm_plugin.gpu_error >/dev/null || exit 2
+  $PY -P -m tritonite.vllm_plugin.gpu_error >/dev/null || exit 2
 elif [[ $ARM == mlx ]]; then
   unset VLLM_PLUGINS
 else
@@ -105,7 +105,7 @@ mkdir -p $OUT
   pmset -g batt | head -1
   pmset -g therm
   ioreg -r -c AGXAccelerator -d 1 | grep -oE '"Device Utilization %"=[0-9]+'
-  env | grep -E '^((VLLM|PYTORCH|APPLEGPU)_|PYTHONPATH=)' | sort
+  env | grep -E '^((VLLM|PYTORCH|TRITONITE)_|PYTHONPATH=)' | sort
   $PY -I -c 'import os, sys, huggingface_hub as h
 path = h.snapshot_download(sys.argv[1], local_files_only=True)
 print(sys.argv[1], os.path.basename(path))' $MODEL

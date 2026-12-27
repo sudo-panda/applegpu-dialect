@@ -2,13 +2,13 @@
 # follows from the budget, the memory that MPS holds, the system's available
 # memory and the largest tensor, in the arguments' order.
 #
-# REQUIRES: triton-applegpu, vllm, mps, vllm-applegpu
-# RUN: env VLLM_PLUGINS=applegpu %triton_python %s | FileCheck %s
+# REQUIRES: tritonite, vllm, mps, vllm-tritonite
+# RUN: env VLLM_PLUGINS=tritonite %triton_python %s | FileCheck %s
 
 import torch
 
-from triton_applegpu.driver import max_tensor_bytes
-from triton_applegpu.vllm_plugin.worker import kv_cache_bytes
+from tritonite.driver import max_tensor_bytes
+from tritonite.vllm_plugin.worker import kv_cache_bytes
 
 # The budget less the held memory is the smallest.
 # CHECK: budget: 600

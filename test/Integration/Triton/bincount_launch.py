@@ -4,9 +4,9 @@
 # each atomic, through threadgroup memory. The rows of requests outside the
 # batch keep their -1 and 99, so a write to the wrong row shows.
 #
-# REQUIRES: apple-triton-plugin, triton-applegpu, vllm, mps
+# REQUIRES: apple-triton-plugin, tritonite, vllm, mps
 # RUN: rm -rf %t
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s | FileCheck %s
 
 import sys

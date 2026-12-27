@@ -98,7 +98,7 @@ def cool_down():
 
 TIME = collections.Counter()   # region -> ns, inclusive
 CALLS = collections.Counter()  # region or "kernel <name>" -> calls
-TRITON_KERNELS = set()         # the kernels that triton_applegpu's driver loaded
+TRITON_KERNELS = set()         # the kernels that tritonite's driver loaded
 RUN = None                     # the Run of the case in progress
 
 
@@ -159,7 +159,7 @@ def install_timers(arm):
     execute_model that is not a dummy run. Records in TRITON_KERNELS the name
     of each kernel that the driver loads."""
     from triton.runtime.jit import JITFunction
-    from triton_applegpu import driver
+    from tritonite import driver
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 
     execute_model = timed("execute_model", GPUModelRunner.execute_model)
@@ -355,7 +355,7 @@ def cpu_categories(profile):
         path = func[0]
         if path == "~" or os.path.abspath(path) == me:
             return None
-        if path.endswith("triton_applegpu/driver.py"):
+        if path.endswith("tritonite/driver.py"):
             return LAUNCH
         # cProfile gives the time of a ctypes call to its caller.
         if path.endswith("vllm_plugin/gpu_error.py") and func[2] == "wait":

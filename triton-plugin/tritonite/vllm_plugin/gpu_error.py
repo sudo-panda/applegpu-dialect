@@ -2,7 +2,7 @@
 PyTorch's MPS streams and raises the GPU error of that work. PyTorch has no
 Python function for it.
 
-Usage: python -m triton_applegpu.vllm_plugin.gpu_error
+Usage: python -m tritonite.vllm_plugin.gpu_error
   Builds the library for the installed PyTorch, if it is not built yet. It
   needs Apple's command line tools.
 """

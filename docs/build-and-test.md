@@ -49,7 +49,7 @@ deps/llvm-<hash>-<platform>-<build>/  Triton's prebuilt LLVM and MLIR, when ~/.t
 deps/triton/        Triton sources and build, at the pinned tag (about 7 GB)
 deps/vllm-metal/    vllm-metal sources, at the pinned tag (--with-vllm)
 .venv/              the venv: lit (requirements.txt), and, unless --no-triton, Triton
-                    and the Triton backend triton-applegpu (both editable)
+                    and the Triton backend Tritonite (both editable)
 ```
 
 - `git clean -fdx` also deletes `deps/` and `.venv/`, and with them hours of builds. To keep them, use `git clean -fdx -e deps/ -e .venv/`.
@@ -105,7 +105,7 @@ ninja -C build check-applegpu
 To launch Triton kernels through the Triton backend, give it the plugin that the build makes, and use the venv's Python:
 
 ```sh
-export APPLEGPU_TRITON_PLUGIN=$PWD/build/triton-plugin/libAppleTritonPlugin.dylib
+export TRITONITE_PLUGIN=$PWD/build/triton-plugin/libAppleTritonPlugin.dylib
 .venv/bin/python my_kernel.py
 ```
 

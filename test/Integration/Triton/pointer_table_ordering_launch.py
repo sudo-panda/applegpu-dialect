@@ -4,9 +4,9 @@
 # dispatch just before it, which makes the tensor resident, binds the tensor.
 # In round r a slow kernel writes r, so a read that runs too early gives r - 1.
 #
-# REQUIRES: apple-triton-plugin, triton-applegpu, mps
+# REQUIRES: apple-triton-plugin, tritonite, mps
 # RUN: rm -rf %t
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s | FileCheck %s
 
 import sys
@@ -16,7 +16,7 @@ import torch
 import triton
 import triton.language as tl
 
-from triton_applegpu.driver import objc_send, pointer_table
+from tritonite.driver import objc_send, pointer_table
 
 
 @triton.jit

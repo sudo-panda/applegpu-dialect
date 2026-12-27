@@ -112,8 +112,8 @@ config.substitutions.append(("%applegpu_test_dir", '"%s"' % config.test_exec_roo
 
 # Returns True when the Triton Python imports triton and triton-opt exists.
 # Without them, the Triton tests are unsupported. The import skips the backends
-# that Triton finds through entry points, such as triton-applegpu, so that an
-# error in one of them fails the tests instead of hiding them.
+# that Triton finds through entry points, such as tritonite, so that an error
+# in one of them fails the tests instead of hiding them.
 def triton_available(python, triton_opt):
     if not (os.path.isfile(python) and os.path.isfile(triton_opt)):
         return False
@@ -139,7 +139,7 @@ if config.applegpu_enable_triton and triton_available(config.triton_python, conf
 
     # Puts test/runners and triton-plugin/ on PYTHONPATH, so that the .py tests
     # can import the helpers, such as run_kernel, and this checkout's
-    # triton_applegpu package, ahead of an installed copy.
+    # tritonite package, ahead of an installed copy.
     config.environment["PYTHONPATH"] = os.pathsep.join(
         [os.path.join(config.test_source_root, "runners"),
          os.path.join(os.path.dirname(config.test_source_root), "triton-plugin")])
@@ -149,15 +149,15 @@ if config.applegpu_enable_triton and triton_available(config.triton_python, conf
         config.available_features.add("apple-triton-plugin")
         config.substitutions.append(("%apple_triton_plugin", '"%s"' % config.apple_triton_plugin))
 
-    # Sets the triton-applegpu feature when the Triton Python has the entry point
+    # Sets the tritonite feature when the Triton Python has the entry point
     # through which Triton finds the Triton backend.
     result = subprocess.run(
         [config.triton_python, "-c",
          "from importlib.metadata import entry_points; "
-         "print(any(e.name == 'applegpu' for e in entry_points(group='triton.backends')))"],
+         "print(any(e.name == 'tritonite' for e in entry_points(group='triton.backends')))"],
         capture_output=True, text=True)
     if result.stdout.strip() == "True":
-        config.available_features.add("triton-applegpu")
+        config.available_features.add("tritonite")
 
     # Sets the vllm feature and %vllm_dir, the folder of vLLM's sources, for the
     # tests of vLLM's Triton kernels.
@@ -180,15 +180,15 @@ if config.applegpu_enable_triton and triton_available(config.triton_python, conf
     except Exception:
         pass
 
-    # Sets vllm-applegpu when the Triton Python has the entry point of the vLLM
+    # Sets vllm-tritonite when the Triton Python has the entry point of the vLLM
     # platform plugin.
     result = subprocess.run(
         [config.triton_python, "-c",
          "from importlib.metadata import entry_points; "
-         "print(any(e.name == 'applegpu' for e in entry_points(group='vllm.platform_plugins')))"],
+         "print(any(e.name == 'tritonite' for e in entry_points(group='vllm.platform_plugins')))"],
         capture_output=True, text=True)
     if result.stdout.strip() == "True":
-        config.available_features.add("vllm-applegpu")
+        config.available_features.add("vllm-tritonite")
 
     # Sets qwen3-0.6b when Hugging Face's cache has the weights of
     # Qwen/Qwen3-0.6B, so that no test downloads them.

@@ -4,13 +4,13 @@
 # It loads each address as vLLM's _load_ptr does. Program (t, j) replaces
 # block j of tensor t with x * 3 + t, exact in int32, as in torch.
 #
-# REQUIRES: apple-triton-plugin, triton-applegpu, mps
+# REQUIRES: apple-triton-plugin, tritonite, mps
 # RUN: rm -rf %t
 #
 # Metal's API validation (MTL_DEBUG_LAYER=1) stops the process when a buffer
 # slot has no buffer, or a buffer bound at its end. Each launch binds the
 # tensors of its table to make them resident, so it must skip empty ones.
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     MTL_DEBUG_LAYER=1 %triton_python %s | FileCheck %s
 
 import sys
@@ -20,7 +20,7 @@ import triton
 import triton.language as tl
 
 import run_kernel
-from triton_applegpu.driver import pointer_table
+from tritonite.driver import pointer_table
 
 
 @triton.jit

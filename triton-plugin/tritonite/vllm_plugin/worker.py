@@ -15,11 +15,11 @@ from vllm.v1.worker.gpu import block_table
 from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
-from triton_applegpu.driver import gpu_address, max_tensor_bytes, pointer_table
-from triton_applegpu.vllm_plugin import gpu_error
+from tritonite.driver import gpu_address, max_tensor_bytes, pointer_table
+from tritonite.vllm_plugin import gpu_error
 
 # vLLM prints only the messages of loggers under "vllm".
-logger = init_logger("vllm.applegpu")
+logger = init_logger("vllm.tritonite")
 
 # Gives the share of the system's available memory that the KV cache may take.
 # The rest is for what vLLM and other programs allocate later.
@@ -73,7 +73,7 @@ def install():
     """Changes torch and vLLM so that vLLM's GPU model runner runs on MPS."""
     if gpu_error.load() is None:
         logger.warning("The GPU error check is slow, because its library is not built for this "
-                       "PyTorch. Build it: python -m triton_applegpu.vllm_plugin.gpu_error")
+                       "PyTorch. Build it: python -m tritonite.vllm_plugin.gpu_error")
     # Maps CUDA streams and events to MPS ones, since the runner names them.
     torch.cuda.Stream = torch.Stream
     torch.cuda.Event = CheckedEvent
@@ -98,7 +98,7 @@ def kv_cache_bytes(budget, held, available, limit):
 
 class AppleGPUModelRunner(GPUModelRunner):
     """vLLM's GPU model runner on device mps:0, after the changes that install
-    makes. Its Triton kernels compile with the applegpu Triton backend."""
+    makes. Its Triton kernels compile with Tritonite."""
 
     def __init__(self, vllm_config):
         install()
@@ -216,13 +216,13 @@ class AppleGPUWorker(WorkerBase):
         torch.mps.synchronize()
 
     def add_lora(self, lora_request):
-        raise NotImplementedError("the applegpu platform has no LoRA")
+        raise NotImplementedError("the Tritonite platform has no LoRA")
 
     def remove_lora(self, lora_id):
-        raise NotImplementedError("the applegpu platform has no LoRA")
+        raise NotImplementedError("the Tritonite platform has no LoRA")
 
     def pin_lora(self, lora_id):
-        raise NotImplementedError("the applegpu platform has no LoRA")
+        raise NotImplementedError("the Tritonite platform has no LoRA")
 
     def list_loras(self):
         return set()

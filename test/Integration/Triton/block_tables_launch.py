@@ -4,17 +4,17 @@
 # _gather_block_tables_kernel and _compute_slot_mappings_kernel read each
 # group's table through a pointer table.
 #
-# REQUIRES: apple-triton-plugin, triton-applegpu, vllm, mps, vllm-applegpu
+# REQUIRES: apple-triton-plugin, tritonite, vllm, mps, vllm-tritonite
 # RUN: rm -rf %t
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
-# RUN:     VLLM_PLUGINS=applegpu %triton_python %s | FileCheck %s
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN:     VLLM_PLUGINS=tritonite %triton_python %s | FileCheck %s
 
 import sys
 
 import torch
 from vllm.v1.worker.gpu.block_table import BlockTables
 
-from triton_applegpu.vllm_plugin import worker
+from tritonite.vllm_plugin import worker
 
 worker.install()
 

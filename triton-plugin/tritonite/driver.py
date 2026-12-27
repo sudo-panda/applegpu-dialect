@@ -1,6 +1,6 @@
-"""Launches the kernels of the applegpu Triton backend on PyTorch's MPS tensors
-and stream. Imports torch only inside functions, because Triton imports this
-module whenever it looks for backends.
+"""Launches the kernels of Tritonite on PyTorch's MPS tensors and stream.
+Imports torch only inside functions, because Triton imports this module
+whenever it looks for backends.
 """
 
 import ctypes
@@ -53,7 +53,7 @@ def bind(arguments, values):
         if argument["kind"] == "buffer":
             dtypes = TENSOR_TYPES.get(element)
             if dtypes is None:
-                raise TypeError(f"'{name}': the applegpu backend has no tensor type for "
+                raise TypeError(f"'{name}': Tritonite has no tensor type for "
                                 f"{element} buffers")
             if not isinstance(value, torch.Tensor) or value.device.type != "mps":
                 raise TypeError(f"'{name}' must be an MPS tensor")
@@ -67,7 +67,7 @@ def bind(arguments, values):
             bound.append(value)
             continue
         if element not in SCALAR_CASTS:
-            raise TypeError(f"'{name}': the applegpu backend cannot pass a scalar of type {element}")
+            raise TypeError(f"'{name}': Tritonite cannot pass a scalar of type {element}")
         if element in INT_BITS:
             bits = INT_BITS[element]
             if not isinstance(value, int) or not -2**(bits - 1) <= value < 2**(bits - 1):
@@ -133,7 +133,7 @@ class AppleGPULauncher:
     def __init__(self, src, metadata):
         self.kernel = metadata.applegpu
         if not hasattr(src, "fn"):
-            raise NotImplementedError(f"the applegpu backend launches only kernels compiled "
+            raise NotImplementedError(f"Tritonite launches only kernels compiled "
                                       f"from Python, not {self.kernel['name']} from IR")
         names = src.fn.arg_names
         self.indices = []
@@ -260,7 +260,7 @@ class AppleGPUDriver(DriverBase):
         name = torch.backends.mps.get_name()
         match = re.match(r"Apple (M\d+)", name)
         if not match:
-            raise RuntimeError(f"the applegpu backend does not know the GPU {name!r}")
+            raise RuntimeError(f"Tritonite does not know the GPU {name!r}")
         return GPUTarget("metal", match.group(1).lower(), THREADS_PER_WARP)
 
     def get_active_torch_device(self):
@@ -275,7 +275,7 @@ class AppleGPUDriver(DriverBase):
         return 0
 
     def map_python_to_cpp_type(self, ty):
-        raise NotImplementedError("the applegpu backend has no C++ launcher")
+        raise NotImplementedError("Tritonite has no C++ launcher")
 
     def get_benchmarker(self):
-        raise NotImplementedError("the applegpu backend has no benchmarker")
+        raise NotImplementedError("Tritonite has no benchmarker")

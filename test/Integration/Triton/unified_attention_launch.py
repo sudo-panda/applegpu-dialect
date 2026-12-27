@@ -1,12 +1,12 @@
 # Checks that vLLM's own wrapper, unified_attention, runs on MPS tensors
 # through Triton's kernel[grid](...), with kernel_unified_attention and
-# reduce_segments compiled by the applegpu backend. Each output matches a
-# torch attention over the same paged KV cache, within the bound of the
-# kernel's two roundings to bf16 (paged_attention.check).
+# reduce_segments compiled by Tritonite. Each output matches a torch
+# attention over the same paged KV cache, within the bound of the kernel's two
+# roundings to bf16 (paged_attention.check).
 #
-# REQUIRES: apple-triton-plugin, triton-applegpu, mps, vllm
+# REQUIRES: apple-triton-plugin, tritonite, mps, vllm
 # RUN: rm -rf %t
-# RUN: env APPLEGPU_TRITON_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
+# RUN: env TRITONITE_PLUGIN=%apple_triton_plugin TRITON_CACHE_DIR=%t \
 # RUN:     %triton_python %s | FileCheck %s
 
 import sys
