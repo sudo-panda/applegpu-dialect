@@ -30,12 +30,12 @@ Larger Qwen3 models use the same kernels at larger shapes.
 **What does the comparison with vllm-metal measure?**
 vLLM's own Triton kernels on this backend, against vllm-metal's hand-written replacements.
 - Both runs use vLLM's same PyTorch model code on MPS. Ours runs on our platform, with vLLM's Triton attention and runner kernels compiled by this backend. vllm-metal's MPS backend runs its own Metal attention and torch code instead.
-- vllm-metal also has hand-written Metal for RoPE and for the fused add and RMSNorm. Our platform uses vLLM's PyTorch versions of both. So the gap is not only attention.
+- vllm-metal also has hand-written Metal for RoPE and for the fused add and RMSNorm. Our platform has a Triton kernel for RoPE, and uses vLLM's PyTorch version of RMSNorm. So the gap is not only attention.
 - Attention is a small part of one request's decode step and a large part of long prompts and batches. So results give attention's kernel time next to the end-to-end times, which depend on the workload.
 
 **Why our own vLLM platform instead of vllm-metal's?**
 - vllm-metal's MPS backend replaces vLLM's Triton kernels with its own code. Its platform always picks its own attention. So our kernels would run only after patches to it.
-- Our platform is small: a platform class, a worker, and vLLM's own GPU model runner. Every Triton kernel that vLLM launches then goes to this backend.
+- Our platform is small: a platform class, a worker, and vLLM's own GPU model runner. Every Triton kernel that vLLM launches then goes to this backend. It adds one Triton kernel of its own, for RoPE, because vLLM has none for it.
 - vllm-metal stays as the baseline in the benchmarks.
 
 **Why vLLM's GPU model runner, and not its CPU runner?**

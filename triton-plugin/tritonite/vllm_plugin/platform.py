@@ -54,6 +54,16 @@ class AppleGPUPlatform(Platform):
         return float(torch.mps.current_allocated_memory())
 
     @classmethod
+    def apply_config_platform_defaults(cls, vllm_config) -> None:
+        """Turns off torch.compile when the user gives no mode. vLLM picks its
+        custom ops after this call but before check_and_update_config, and
+        disables them all, the RoPE kernel included, for torch.compile."""
+        from vllm.config.compilation import CompilationMode
+
+        if vllm_config.compilation_config.mode is None:
+            vllm_config.compilation_config.mode = CompilationMode.NONE
+
+    @classmethod
     def check_and_update_config(cls, vllm_config) -> None:
         """Turns off torch.compile and CUDA graphs, and picks AppleGPUWorker
         in one process. Rejects tensor and pipeline parallelism, which need

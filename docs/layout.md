@@ -18,8 +18,8 @@ triton-plugin/             the Triton plugin (only with APPLEGPU_ENABLE_TRITON):
                            It links the applegpu libraries. applegpu-opt never links it.
   tritonite/               the Triton backend (compiler.py, driver.py), installed through
                            pyproject.toml
-    vllm_plugin/           the vLLM platform plugin "tritonite": platform, worker, and the
-                           check for GPU errors
+    vllm_plugin/           the vLLM platform plugin "tritonite": platform, worker, the
+                           RoPE kernel, and the check for GPU errors
     inactive_cpu/          a Triton backend named "cpu" that is never active; it keeps
                            Triton on in vLLM's macOS wheel
 test/

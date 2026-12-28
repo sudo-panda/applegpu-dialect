@@ -16,7 +16,10 @@ from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 from tritonite.driver import gpu_address, max_tensor_bytes, pointer_table
-from tritonite.vllm_plugin import gpu_error
+from tritonite.vllm_plugin import (
+    gpu_error,
+    rotary,  # noqa: F401  (its import registers the RoPE kernel)
+)
 
 # vLLM prints only the messages of loggers under "vllm".
 logger = init_logger("vllm.tritonite")

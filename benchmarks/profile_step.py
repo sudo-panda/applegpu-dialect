@@ -667,16 +667,16 @@ def traced(result, base, trace, shaders):
 
 
 # Gives the GPU category of each shader, by name: the first pattern that
-# matches. A pattern of None matches the Triton kernels that are not
-# attention and not the KV-cache write: the runner's. Busy time with no
-# shader interval, or at an address in no listed shader, is unattributed.
+# matches. A pattern of None matches the Triton kernels that no earlier
+# pattern matches: the runner's. Busy time with no shader interval, or at an
+# address in no listed shader, is unattributed.
 GPU_CATEGORIES = (
     ("attention", r"^kernel_unified_attention|^reduce_segments$|attention"),
     ("KV-cache write", r"reshape_and_cache"),
     ("residency dispatches", r"^resident$"),
+    ("fused RMSNorm and RoPE", r"rms_norm|^rope_"),
     ("runner Triton kernels", None),
     ("matmul", r"mmul|matmul|gemm|gemv|MatrixMultipl"),
-    ("fused RMSNorm and RoPE", r"rms_norm|rope"),
     ("unattributed", r"^\((no shader interval|unknown shader)\)$"),
     ("PyTorch other kernels", r""),
 )

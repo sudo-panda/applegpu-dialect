@@ -82,8 +82,8 @@ ok = check(results)
 print("PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)
 
-# The runner's kernels, vLLM's attention and its KV-cache write all compile
-# with the backend. The names print in alphabetical order.
+# The runner's kernels, vLLM's attention, its KV-cache write and the platform's
+# RoPE all compile with the backend. The names print in alphabetical order.
 # CHECK: platform: AppleGPUPlatform
 # CHECK: compiled by applegpu:
 # CHECK-SAME: _apply_write_kernel
@@ -95,4 +95,5 @@ sys.exit(0 if ok else 1)
 # CHECK-SAME: _prepare_prefill_inputs_kernel
 # CHECK-SAME: kernel_unified_attention
 # CHECK-SAME: reshape_and_cache_kernel_flash
+# CHECK-SAME: rope_kernel
 # CHECK: PASS
