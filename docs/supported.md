@@ -27,7 +27,7 @@ The full lists of what the dialect, the passes, the MSL emitter, the Triton plug
 |---|---|
 | Arithmetic | arithmetic and comparisons on i32, i64, `index`, f32, f16 and bf16; comparisons also on i8 and i16 |
 | `math` functions | on f32 and f16 |
-| Casts | between i32, i64 and `index`; from i1 to wider integers; between `float`, `half` and `bfloat`; from 32-bit and 64-bit integers to these three |
+| Casts | between i32, i64 and `index`; from i1 to wider integers; between `float`, `half` and `bfloat`; between these three and 32-bit and 64-bit integers |
 | Minima and maxima | of i32, i64 and `index`, and of f32 and f16; those of floats skip NaN |
 | Pointers | loads and stores, and casts from and to their 64-bit GPU addresses |
 | Atomics | on 32-bit integers, `float` add and exchange, and 64-bit unsigned maxima and minima that return nothing, as MSL has them. The last two work only in `device` memory. |
@@ -129,7 +129,7 @@ Some requests also use the sampler's Triton kernels, which then compile with thi
 ## Not supported yet
 
 - **vLLM requests with `top_k` or `top_p`** fail.
-  - vLLM's top-k and top-p kernel casts floats to integers. The MSL emitter does not print that.
+  - vLLM's top-k and top-p kernel needs 64 KB of threadgroup memory with the tile size that vLLM picks. Apple GPUs allow 32 KB.
   - vLLM takes default values from the model's `generation_config.json`, and Qwen3-0.6B's sets both. So start the server with `--generation-config vllm`.
 - **Triton's autotuner** cannot run, because the backend has no benchmarker.
 - **An early return inside an `if` whose other path goes on** does not compile.
@@ -142,7 +142,7 @@ Some requests also use the sampler's Triton kernels, which then compile with thi
 - **The MSL emitter** cannot print:
   - `arith.minimumf` and `arith.maximumf`, which propagate NaN, and so the reductions that use them;
   - arithmetic on i8 and i16;
-  - casts from float to integer, from i8 and i16 to float, and between i8 or i16 and other integers, except from i1;
+  - casts between floats and i8 or i16, and between i8 or i16 and other integers, except from i1;
   - `math` functions, minima and maxima on `bf16`, because MSL has none for `bfloat`;
   - `math.erf` (`tl.math.erf`);
   - shuffles and SIMD-group reductions of `bf16` and of 64-bit integers, because MSL has none.

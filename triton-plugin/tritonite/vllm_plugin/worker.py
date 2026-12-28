@@ -146,8 +146,8 @@ class AppleGPUWorker(WorkerBase):
                                  f"MPS tensor of at most {limit} bytes")
             return requested
         # Runs vLLM's profile_run without its sampler warm-up, since the
-        # warm-up's top-k and top-p kernel moves an i1 tensor to another
-        # layout, which the backend cannot convert.
+        # warm-up's top-k and top-p kernel needs more threadgroup memory than
+        # an Apple GPU has.
         with set_current_vllm_config(self.vllm_config):
             self.model_runner._dummy_run(self.model_runner.max_num_tokens, skip_attn=True,
                                          is_profile=True)
