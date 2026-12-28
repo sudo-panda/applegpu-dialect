@@ -16,10 +16,7 @@ from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 from tritonite.driver import gpu_address, max_tensor_bytes, pointer_table
-from tritonite.vllm_plugin import (
-    gpu_error,
-    rotary,  # noqa: F401  (its import registers the RoPE kernel)
-)
+from tritonite.vllm_plugin import gpu_error, rotary
 
 # vLLM prints only the messages of loggers under "vllm".
 logger = init_logger("vllm.tritonite")
@@ -183,6 +180,9 @@ class AppleGPUWorker(WorkerBase):
         self.model_runner.initialize_kv_cache(kv_cache_config)
 
     def compile_or_warm_up_model(self):
+        # Checks here and not when the model loads, because vLLM fits
+        # max_model_len=-1 to the KV cache in between.
+        rotary.check_cache_size(self.get_model(), self.model_config.max_model_len)
         set_random_seed(self.model_config.seed)
         start = time.perf_counter()
         self.model_runner.warm_up()

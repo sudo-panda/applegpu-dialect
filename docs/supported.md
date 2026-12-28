@@ -114,7 +114,7 @@ Tritonite is also a vLLM platform plugin, named `tritonite`. With it, vLLM serve
 
 - **What compiles with this backend**: vLLM's own Triton attention, its KV-cache write and 10 of its model runner's Triton kernels. So do the platform's own two Triton kernels, for RMSNorm and for rotary position embeddings (RoPE). The rest is vLLM's PyTorch code.
 - **RMSNorm**: the kernel serves vLLM's `rms_norm` and `fused_add_rms_norm`, on tensors of 2 or 3 dimensions with a weight of the same type, in bf16, f16 and f32. The width can be any size. Norms without a weight, and norms that take the variance of a part of the row, use vLLM's PyTorch code.
-- **RoPE**: the kernel serves vLLM's plain `RotaryEmbedding`, for whole heads whose size is a power of two, in bf16, f16 and f32. Its scaled variants, such as Llama 3's, and all other cases use vLLM's PyTorch code.
+- **RoPE**: the kernel serves vLLM's plain `RotaryEmbedding`, for whole heads whose size is a power of two, in bf16, f16 and f32. Its scaled variants, such as Llama 3's, and all other cases use vLLM's PyTorch code. The platform rejects a `max_model_len` above the number of positions in the model's RoPE cache.
 - **Output**: greedy output agrees with Hugging Face transformers in f32.
 
 Some requests also use the sampler's Triton kernels, which then compile with this backend too:

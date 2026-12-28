@@ -43,15 +43,19 @@ class AppleGPURotaryEmbedding(RotaryEmbedding):
     """vLLM's RotaryEmbedding with rope_kernel. vLLM makes this class in place
     of RotaryEmbedding itself, but not in place of its subclasses."""
 
-    def supports(self, positions, query, key):
-        """Returns whether rope_kernel can rotate these tensors. It rotates
-        whole heads whose halves are a power of two, the size that
+    def supports_heads(self):
+        """Returns whether rope_kernel can rotate this layer's heads. It
+        rotates whole heads whose halves are a power of two, the size that
         tl.arange needs."""
         half = self.head_size // 2
-        return (key is not None
-                and self.is_neox_style
+        return (self.is_neox_style
                 and self.rotary_dim == self.head_size == 2 * half
-                and half & (half - 1) == 0
+                and half & (half - 1) == 0)
+
+    def supports(self, positions, query, key):
+        """Returns whether rope_kernel can rotate these tensors."""
+        return (key is not None
+                and self.supports_heads()
                 and positions.ndim == 1
                 and positions.dtype == torch.int64
                 and positions.is_contiguous()
@@ -72,3 +76,16 @@ class AppleGPURotaryEmbedding(RotaryEmbedding):
             query.stride(0), key.stride(0), QUERY_HEADS=query_heads,
             HALF=self.head_size // 2, num_warps=1)
         return query, key
+
+
+def check_cache_size(model, max_model_len):
+    """Rejects a model whose RoPE cache has fewer than `max_model_len`
+    positions. rope_kernel does not check its positions, since reading them on
+    the CPU would make each launch wait for the GPU. Skips layers that never
+    use the kernel, such as those that rotate a part of each head for images."""
+    for module in model.modules():
+        if isinstance(module, AppleGPURotaryEmbedding) and module.supports_heads():
+            size = module.cos_sin_cache.shape[0]
+            if max_model_len > size:
+                raise ValueError(f"max_model_len={max_model_len} is larger than the {size} "
+                                 "positions of the model's RoPE cache")
