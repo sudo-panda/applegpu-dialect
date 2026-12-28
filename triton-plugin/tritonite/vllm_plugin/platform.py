@@ -64,6 +64,22 @@ class AppleGPUPlatform(Platform):
             vllm_config.compilation_config.mode = CompilationMode.NONE
 
     @classmethod
+    def import_ir_kernels(cls) -> None:
+        """Registers the RMSNorm kernel, in place of vLLM's CUDA kernels."""
+        from tritonite.vllm_plugin import rms_norm  # noqa: F401
+
+    @classmethod
+    def get_default_ir_op_priority(cls, vllm_config):
+        """Picks the RMSNorm kernel, and vLLM's PyTorch code for what the
+        kernel does not support and for every other operation."""
+        from vllm.config.kernel import IrOpPriorityConfig
+
+        from tritonite.vllm_plugin.rms_norm import PROVIDER
+
+        return IrOpPriorityConfig.with_default(["native"], rms_norm=[PROVIDER, "native"],
+                                               fused_add_rms_norm=[PROVIDER, "native"])
+
+    @classmethod
     def check_and_update_config(cls, vllm_config) -> None:
         """Turns off torch.compile and CUDA graphs, and picks AppleGPUWorker
         in one process. Rejects tensor and pipeline parallelism, which need

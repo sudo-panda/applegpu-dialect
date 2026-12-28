@@ -41,7 +41,7 @@ The dialect does not depend on Triton, so standard MLIR can use it too, through 
 
 ## What works today
 
-- **vLLM:** attention, the KV-cache write, rotary position embeddings and 10 of the model runner's Triton kernels compile with this backend. Greedy output agrees with Hugging Face transformers in f32.
+- **vLLM:** attention, the KV-cache write, RMSNorm, rotary position embeddings and 10 of the model runner's Triton kernels compile with this backend. Greedy output agrees with Hugging Face transformers in f32.
 - **Triton:** loads and stores, reductions, loops, atomics and matrix multiplications, launched on PyTorch's MPS stream.
 - **Speed:** on an M4, Tritonite takes 1.15 to 1.38 times as long per output token as vllm-metal on the same PyTorch backend. See the [benchmark results](benchmarks/results/m4-16gb.md).
 

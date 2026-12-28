@@ -30,13 +30,21 @@ Larger Qwen3 models use the same kernels at larger shapes.
 **What does the comparison with vllm-metal measure?**
 vLLM's own Triton kernels on this backend, against vllm-metal's hand-written replacements.
 - Both runs use vLLM's same PyTorch model code on MPS. Ours runs on our platform, with vLLM's Triton attention and runner kernels compiled by this backend. vllm-metal's MPS backend runs its own Metal attention and torch code instead.
-- vllm-metal also has hand-written Metal for RoPE and for the fused add and RMSNorm. Our platform has a Triton kernel for RoPE, and uses vLLM's PyTorch version of RMSNorm. So the gap is not only attention.
+- vllm-metal also has hand-written Metal for RoPE and for the fused add and RMSNorm. Our platform has its own Triton kernels for both. So the results compare more than attention.
 - Attention is a small part of one request's decode step and a large part of long prompts and batches. So results give attention's kernel time next to the end-to-end times, which depend on the workload.
 
 **Why our own vLLM platform instead of vllm-metal's?**
 - vllm-metal's MPS backend replaces vLLM's Triton kernels with its own code. Its platform always picks its own attention. So our kernels would run only after patches to it.
-- Our platform is small: a platform class, a worker, and vLLM's own GPU model runner. Every Triton kernel that vLLM launches then goes to this backend. It adds one Triton kernel of its own, for RoPE, because vLLM has none for it.
+- Our platform is small: a platform class, a worker, and vLLM's own GPU model runner. Every Triton kernel that vLLM launches then goes to this backend. It adds two Triton kernels of its own, for RMSNorm and RoPE, because vLLM has none for them.
 - vllm-metal stays as the baseline in the benchmarks.
+
+**Why a Triton kernel for RMSNorm, when PyTorch has `F.rms_norm` on MPS?**
+- `F.rms_norm` gives other results than vLLM's code in bf16: about a quarter of the elements differ, by up to 0.8%. The kernel rounds where vLLM's code rounds.
+- `F.rms_norm` does not add the residual, which half of the norms in Qwen3 need.
+- `F.rms_norm` also takes about twice the GPU time on the query and the key of a long prompt. `docs/plan.md` has the measurements.
+
+**Why is `rope_kernel` not the MPS version of vLLM's `_C.rotary_embedding`?**
+vLLM's CUDA code calls that operation, so registering the kernel there would replace the platform's own class. But each call takes 2.3 µs more CPU time, and serving shows no difference.
 
 **Why vLLM's GPU model runner, and not its CPU runner?**
 - The GPU runner prepares the inputs and samples with vLLM's own Triton kernels. So those kernels run on this backend too.
