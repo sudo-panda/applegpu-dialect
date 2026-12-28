@@ -2,18 +2,27 @@
 
 This guide gives the setup, the build, the sanitizers and the known failures. All paths are relative to the root of the repository.
 
-- `README.md` gives the requirements and the short version of the setup.
+- `README.md` gives the short version of the setup.
 - `test/AGENTS.md` gives the kinds of tests, the lit features and Metal validation.
 - The labels **Tested**, **Not tested** and **Expected** have the meanings that `AGENTS.md` gives.
 
 ## Terms
 
-`README.md` defines the general terms, and `AGENTS.md` the terms of this project.
+`docs/terms.md` defines the general terms, and `AGENTS.md` the terms of this project.
 
 - **venv**: the Python environment in `.venv/`.
 - **CI** (continuous integration): GitHub Actions builds and tests each push to `main` and each pull request.
 - **ExternalProject**: a CMake feature that builds a separate project as one step of this build.
 - **ASan and UBSan**: AddressSanitizer and UndefinedBehaviorSanitizer. The compiler adds checks for memory errors and undefined behavior to the code.
+
+## Requirements
+
+- **To build and run the non-GPU tests**: Git, CMake 3.20 or newer, Ninja, a C++17 compiler and Python. This also works on Linux.
+  - Python can come from python.org, a package manager or pyenv. Its version is `PYTHON_VERSION` in `utils/pins.txt`, which vllm-metal supports.
+  - Python runs lit (the test runner) and the Triton build.
+- **For the GPU tests**: an Apple silicon Mac with the full Xcode and the Metal toolchain. Install the toolchain with `xcodebuild -downloadComponent MetalToolchain`.
+
+lit reports a test that cannot run on a machine as unsupported, not as failed. These are the GPU tests without the Metal toolchain, and the Triton tests without Triton.
 
 ## Setup
 
