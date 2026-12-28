@@ -62,7 +62,7 @@ The plugin runs inside Triton. It gives `tt.dot` Apple's `simdgroup_matrix` layo
 - **Pointers from addresses**: pointers made from 64-bit GPU addresses (`tt.int_to_ptr`), as in vLLM's pointer tables.
 - **Reductions**: inside a SIMD-group, and across SIMD-groups through threadgroup memory. Inside a SIMD-group they take the types of the MSL emitter's SIMD-group reductions.
 - **Scans**: `tl.cumsum` and `tl.associative_scan` of one tensor, from the first element to the last, inside a SIMD-group and across SIMD-groups. They take the types of the MSL emitter's shuffles.
-- **Layout conversions**: through threadgroup memory, unless each thread keeps its elements. A pointer goes through it as its 64-bit GPU address.
+- **Layout conversions**: through threadgroup memory, unless each thread keeps its elements. A pointer goes through it as its 64-bit GPU address, and a boolean as one byte.
 - **Buffers in threadgroup memory**: written from and read into tensors (`ttg.local_alloc` and `ttg.local_load`), swizzled or not.
 - **Matrix multiplications on `simdgroup_matrix`**: f16, bf16 or f32 operands into f32, with sizes that are multiples of 8. Each is one multiply-accumulate per 8x8 block of the result and 8 of K.
 - **Other matrix multiplications**: one `fma` per product in each thread. The operands and the result are all f32 or all f16, or f16 or bf16 operands are extended to f32 for an f32 result.
@@ -129,7 +129,7 @@ Some requests also use the sampler's Triton kernels, which then compile with thi
 ## Not supported yet
 
 - **vLLM requests with `top_k` or `top_p`** fail.
-  - vLLM's top-k and top-p kernel moves an `i1` tensor to another layout through threadgroup memory. The plugin does not lower that.
+  - vLLM's top-k and top-p kernel casts floats to integers. The MSL emitter does not print that.
   - vLLM takes default values from the model's `generation_config.json`, and Qwen3-0.6B's sets both. So start the server with `--generation-config vllm`.
 - **Triton's autotuner** cannot run, because the backend has no benchmarker.
 - **An early return inside an `if` whose other path goes on** does not compile.

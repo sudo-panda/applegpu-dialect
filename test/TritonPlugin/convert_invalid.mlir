@@ -78,13 +78,13 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32}
 // -----
 
 // A layout conversion that moves elements between threads, which go through
-// threadgroup memory, where MSL cannot keep i1.
+// threadgroup memory, where MSL cannot keep f64.
 #s = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
 #d = #ttg.blocked<{sizePerThread = [4], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
-  tt.func public @convert_i1_across_threads(%x: tensor<128xi1, #s>) {
+  tt.func public @convert_f64_across_threads(%x: tensor<128xf64, #s>) {
     // expected-error @+1 {{failed to legalize operation 'ttg.convert_layout'}}
-    %y = ttg.convert_layout %x : tensor<128xi1, #s> -> tensor<128xi1, #d>
+    %y = ttg.convert_layout %x : tensor<128xf64, #s> -> tensor<128xf64, #d>
     tt.return
   }
 }

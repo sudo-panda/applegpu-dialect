@@ -1177,12 +1177,14 @@ getRegisterPermutation(RankedTensorType srcType, RankedTensorType dstType) {
 }
 
 // Returns the type in which ttg.convert_layout keeps `element` in threadgroup
-// memory: i64 for a pointer (its GPU address), since an !applegpu.ptr cannot
-// point to a pointer, or `element` if an !applegpu.ptr can point to it.
-// Returns null for other types, such as i1.
+// memory: i64 for a pointer (its GPU address), i8 for an i1 (0 or 1), or
+// `element` if an !applegpu.ptr can point to it. Returns null for other types,
+// such as f64, which MSL lacks.
 Type scratchElementType(Type element) {
   if (isa<triton::PointerType>(element))
     return IntegerType::get(element.getContext(), 64);
+  if (element.isInteger(1))
+    return IntegerType::get(element.getContext(), 8);
   if (applegpu::PtrType::isValidPointee(element))
     return element;
   return {};
@@ -1773,8 +1775,8 @@ struct ScanOpConversion : OpConversionPattern<triton::ScanOp> {
 // Converts a ttg.convert_layout. When each thread keeps its elements, only
 // their registers change (getRegisterPermutation). Otherwise every element
 // moves through the scratch buffer (emitMoveThroughScratch), even within a
-// SIMD-group. A pointer moves as its GPU address. Rejects an element without
-// a scratchElementType, such as i1, since threadgroup memory cannot keep it.
+// SIMD-group. A pointer moves as its GPU address, and an i1 as one byte.
+// Rejects an element without a scratchElementType, such as f64.
 struct ConvertLayoutOpConversion
     : OpConversionPattern<triton::gpu::ConvertLayoutOp> {
   ConvertLayoutOpConversion(
@@ -1814,20 +1816,30 @@ struct ConvertLayoutOpConversion
       return rewriter.notifyMatchFailure(op, "no threadgroup memory");
     Location loc = op.getLoc();
     bool isPointer = isa<applegpu::PtrType>(element);
+    bool isBool = element.isInteger(1);
     SmallVector<SmallVector<Value>> elements =
         llvm::map_to_vector(values, [&](Value value) {
           if (isPointer)
             value = applegpu::PtrToIntOp::create(rewriter, loc, stored, value);
+          else if (isBool)
+            value = arith::ExtUIOp::create(rewriter, loc, stored, value);
           return SmallVector<Value>{value};
         });
     elements = emitMoveThroughScratch(
         rewriter, loc, threadgroupMemory, scratchOffsets.lookup(op), stored,
         /* operandOffsets= */ {0}, triton::gpu::toLinearLayout(srcType),
         triton::gpu::toLinearLayout(dstType), elements, threadsPerWarp);
+    Value zero;
+    if (isBool)
+      zero = arith::ConstantOp::create(
+          rewriter, loc, cast<TypedAttr>(rewriter.getZeroAttr(stored)));
     for (ArrayRef<Value> moved : elements) {
       Value value = moved.front();
       if (isPointer)
         value = applegpu::IntToPtrOp::create(rewriter, loc, element, value);
+      else if (isBool)
+        value = arith::CmpIOp::create(rewriter, loc, arith::CmpIPredicate::ne,
+                                      value, zero);
       results.front().push_back(value);
     }
     rewriter.replaceOpWithMultiple(op, std::move(results));
