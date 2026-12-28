@@ -16,7 +16,7 @@ from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 from tritonite.driver import gpu_address, max_tensor_bytes, pointer_table
-from tritonite.vllm_plugin import attention, gpu_error, rotary
+from tritonite.vllm_plugin import attention, gpu_error, rotary, top_k_top_p
 
 # vLLM prints only the messages of loggers under "vllm".
 logger = init_logger("vllm.tritonite")
@@ -85,6 +85,7 @@ def install():
     torch.cuda.get_device_capability = lambda device=None: (8, 0)
     block_table.BlockTables._make_ptr_tensor = make_ptr_tensor
     attention.install()
+    top_k_top_p.install()
 
 
 def kv_cache_bytes(budget, held, available, limit):
@@ -145,9 +146,8 @@ class AppleGPUWorker(WorkerBase):
                 raise ValueError(f"kv_cache_memory_bytes={requested} does not fit in one "
                                  f"MPS tensor of at most {limit} bytes")
             return requested
-        # Runs vLLM's profile_run without its sampler warm-up, since the
-        # warm-up's top-k and top-p kernel needs more threadgroup memory than
-        # an Apple GPU has.
+        # Runs vLLM's profile_run without its sampler warm-up, so the size
+        # does not count the sampler's memory.
         with set_current_vllm_config(self.vllm_config):
             self.model_runner._dummy_run(self.model_runner.max_num_tokens, skip_attn=True,
                                          is_profile=True)

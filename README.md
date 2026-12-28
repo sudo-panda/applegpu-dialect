@@ -28,7 +28,7 @@ print(kernel.asm["msl"].decode())  # the generated Metal
 Or serve a model with vLLM:
 
 ```sh
-VLLM_PLUGINS=tritonite vllm serve Qwen/Qwen3-0.6B --max-model-len 4096 --generation-config vllm
+VLLM_PLUGINS=tritonite vllm serve Qwen/Qwen3-0.6B --max-model-len 4096
 ```
 
 ## How it works
@@ -47,7 +47,6 @@ The dialect does not depend on Triton, so standard MLIR can use it too, through 
 
 Not yet:
 
-- Requests with `top_k` or `top_p` fail. The model's defaults set both, so the server needs `--generation-config vllm`.
 - Triton's autotuner does not run.
 - Some types and operations are missing.
 

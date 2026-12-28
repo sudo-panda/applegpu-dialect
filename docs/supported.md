@@ -124,13 +124,15 @@ Some requests also use the sampler's Triton kernels, which then compile with thi
 | Requests with | Sampler kernels | Check |
 |---|---|---|
 | Penalties (repetition, presence or frequency) | `_bincount_kernel` and `_penalties_kernel` | **Tested** by hand: with a repetition penalty, greedy output agrees with Hugging Face transformers in f32 with the same penalty. |
+| `top_k` or `top_p`, which the defaults of Qwen3-0.6B set | `_topk_topp_kernel` | `test/Integration/Triton/vllm_top_k_top_p_launch.py` compares the kept logits with an f64 reference, also under a grammar mask. |
 | A logit bias, allowed tokens or a minimum number of tokens | `_bias_kernel` | **Tested** by hand: with greedy decoding, each request keeps to its bias, its allowed tokens or its minimum length. |
+
+The platform launches vLLM's top-k and top-p kernel with tiles of 4096 logits. vLLM's own tiles of 8192 need 64 KB of threadgroup memory, and Apple GPUs allow 32 KB.
+
+Top-p without top-k can keep a few more or fewer tokens than an exact top-p. This comes from vLLM's algorithm, which stops its search for the cutoff after 18 steps. The tokens in question have probabilities close to the cutoff.
 
 ## Not supported yet
 
-- **vLLM requests with `top_k` or `top_p`** fail.
-  - vLLM's top-k and top-p kernel needs 64 KB of threadgroup memory with the tile size that vLLM picks. Apple GPUs allow 32 KB.
-  - vLLM takes default values from the model's `generation_config.json`, and Qwen3-0.6B's sets both. So start the server with `--generation-config vllm`.
 - **Triton's autotuner** cannot run, because the backend has no benchmarker.
 - **An early return inside an `if` whose other path goes on** does not compile.
 - **Matrix multiplications** whose result is not f32 or f16 do not compile.

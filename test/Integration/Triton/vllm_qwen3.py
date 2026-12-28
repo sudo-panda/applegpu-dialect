@@ -2,7 +2,8 @@
 # the platform through its entry point, the model runs in bf16 on MPS, and its
 # Triton kernels compile with Tritonite. Greedy decoding is checked against
 # Hugging Face transformers in f32 on the CPU, fed the same tokens: each of
-# vLLM's tokens must be within TOL of the best f32 logit.
+# vLLM's tokens must be within TOL of the best f32 logit. Random sampling with
+# top_k = 1 leaves only the best token, so it must pass the same check.
 #
 # REQUIRES: apple-triton-plugin, tritonite, vllm, mps, vllm-tritonite, qwen3-0.6b
 # RUN: rm -rf %t
@@ -47,9 +48,11 @@ def serve():
     llm = LLM(MODEL, dtype="bfloat16", max_model_len=1024, max_num_seqs=4,
               gpu_memory_utilization=0.3)
     print("platform:", type(current_platform).__name__)
-    outs = llm.generate(PROMPTS, SamplingParams(temperature=0.0, max_tokens=24))
-    results = [(list(o.prompt_token_ids), list(o.outputs[0].token_ids), o.outputs[0].text)
-               for o in outs]
+    results = []
+    for options in (dict(temperature=0.0), dict(temperature=1.0, top_k=1, top_p=0.95)):
+        outs = llm.generate(PROMPTS, SamplingParams(max_tokens=24, **options))
+        results += [(list(o.prompt_token_ids), list(o.outputs[0].token_ids), o.outputs[0].text)
+                    for o in outs]
     del llm
     gc.collect()
     torch.mps.empty_cache()
@@ -82,8 +85,8 @@ ok = check(results)
 print("PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)
 
-# The runner's kernels, vLLM's attention, its KV-cache write and the platform's
-# RMSNorm and RoPE all compile with the backend. The names print in alphabetical order.
+# The runner's kernels, vLLM's top-k and top-p, its attention, its KV-cache
+# write and the platform's RMSNorm and RoPE all compile with the backend. The names print in alphabetical order.
 # CHECK: platform: AppleGPUPlatform
 # CHECK: compiled by applegpu:
 # CHECK-SAME: _apply_write_kernel
@@ -93,6 +96,7 @@ sys.exit(0 if ok else 1)
 # CHECK-SAME: _post_update_kernel
 # CHECK-SAME: _prepare_pos_seq_lens_kernel
 # CHECK-SAME: _prepare_prefill_inputs_kernel
+# CHECK-SAME: _topk_topp_kernel
 # CHECK-SAME: kernel_unified_attention
 # CHECK-SAME: reshape_and_cache_kernel_flash
 # CHECK-SAME: rms_norm_kernel
