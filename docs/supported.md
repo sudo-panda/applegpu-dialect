@@ -61,6 +61,7 @@ The plugin runs inside Triton. It gives `tt.dot` Apple's `simdgroup_matrix` layo
 - **Loads and stores**: masked and vector ones, also of bool tensors, with one byte for each element.
 - **Pointers from addresses**: pointers made from 64-bit GPU addresses (`tt.int_to_ptr`), as in vLLM's pointer tables.
 - **Reductions**: inside a SIMD-group, and across SIMD-groups through threadgroup memory. Inside a SIMD-group they take the types of the MSL emitter's SIMD-group reductions.
+- **Scans**: `tl.cumsum` and `tl.associative_scan` of one tensor, from the first element to the last, inside a SIMD-group and across SIMD-groups. They take the types of the MSL emitter's shuffles.
 - **Layout conversions**: through threadgroup memory, unless each thread keeps its elements. A pointer goes through it as its 64-bit GPU address.
 - **Buffers in threadgroup memory**: written from and read into tensors (`ttg.local_alloc` and `ttg.local_load`), swizzled or not.
 - **Matrix multiplications on `simdgroup_matrix`**: f16, bf16 or f32 operands into f32, with sizes that are multiples of 8. Each is one multiply-accumulate per 8x8 block of the result and 8 of K.
@@ -128,13 +129,14 @@ Some requests also use the sampler's Triton kernels, which then compile with thi
 ## Not supported yet
 
 - **vLLM requests with `top_k` or `top_p`** fail.
-  - The plugin does not lower `tt.scan` (`tl.cumsum`), which vLLM's top-k and top-p kernel uses.
+  - vLLM's top-k and top-p kernel moves an `i1` tensor to another layout through threadgroup memory. The plugin does not lower that.
   - vLLM takes default values from the model's `generation_config.json`, and Qwen3-0.6B's sets both. So start the server with `--generation-config vllm`.
 - **Triton's autotuner** cannot run, because the backend has no benchmarker.
 - **An early return inside an `if` whose other path goes on** does not compile.
 - **Matrix multiplications** whose result is not f32 or f16 do not compile.
 - **Other atomics on i64 and f32** do not compile, because MSL has none.
 - **`tl.atomic_cas`** has no lowering.
+- **Reverse scans**, and scans of several tensors at once, do not compile.
 - **An atomic with `scope="sys"`** does not compile, because MSL's fences do not reach that far.
 - **The old value of an atomic** cannot be used when several threads hold the element, because only one of them gets it. This is always so for a scalar atomic.
 - **The MSL emitter** cannot print:
