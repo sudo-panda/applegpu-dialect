@@ -9,7 +9,7 @@ Two folders have their own guide. Read it, together with this file, when you wor
 
 ## Terms
 
-"Terms" in `README.md` defines the general terms, for example dialect, pass, kernel and SIMD-group. Each term has one meaning in this file.
+`docs/terms.md` defines the general terms, for example dialect, pass, kernel and SIMD-group. Each term has one meaning in this file.
 
 - **Opaque layout**: a layout that the program cannot see. Only the hardware knows which thread holds which element.
 - **Pin**: a fixed version of a dependency, written in `utils/pins.txt`.
@@ -19,7 +19,10 @@ Two folders have their own guide. Read it, together with this file, when you wor
 
 | What you need | Where it is |
 |---|---|
-| What works today, the terms and the folders | `README.md` |
+| The highlights of what works today | `README.md` |
+| The folders of the repository | `docs/layout.md` |
+| The general terms | `docs/terms.md` |
+| Every supported operation, type and tested kernel, and what is missing | `docs/supported.md` |
 | The plan, step by step, with the findings behind each step | `docs/plan.md` |
 | The reason for each design decision | `docs/design-faq.md` |
 | The options of `utils/setup.sh`, the build without it, Triton support, the sanitizers and the known failures | `docs/build-and-test.md` |
@@ -62,11 +65,12 @@ Two folders have their own guide. Read it, together with this file, when you wor
   - How to run a tool: in its usage text.
   - What a test checks: in its header.
   - How to build or test the project: in `docs/build-and-test.md`, or in `test/AGENTS.md` for the tests.
-  - A new folder: in "Layout" in `README.md`.
+  - A new folder: in `docs/layout.md`.
   - A step that is complete or that changed: in `docs/plan.md`.
   - A new reason for a design decision: in `docs/design-faq.md`.
   - A change to the pipeline: in `docs/applegpu-pipeline.svg`.
-  - A change that users can see: in "What works today" in `README.md`.
+  - A change that users can see: in `docs/supported.md`.
+  - A change to a highlight or to a listed limit: also in "What works today" in `README.md`.
 - Change an `AGENTS.md` file only when a rule or an everyday command changes.
 - Put a rule for one folder only in the `AGENTS.md` of that folder.
 

@@ -4,7 +4,7 @@ This guide adds to the `AGENTS.md` at the root of the repository. It gives the r
 
 ## Terms
 
-"Terms" in `README.md` defines the plugin, the Triton backend and the platform plugin.
+`docs/terms.md` defines the plugin, the Triton backend and the platform plugin.
 
 - **Entry point**: a name that an installed Python package registers, so that another package can find it. Triton finds backends this way, and vLLM finds platform plugins.
 - **`coalesce`**: a Triton pass that gives each thread adjacent elements, so that the thread can load them together.
