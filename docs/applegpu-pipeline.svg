@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1170 690" width="1170" height="690" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1170 660" width="1170" height="660" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
   <title id="title">AppleGPU compilation pipeline</title>
-  <desc id="desc">A Triton kernel goes through Triton's own target-independent passes in Triton's process, such as convert_to_ttgpuir, coalesce, remove_layout_conversions and optimize_dot_operands, plus apple-accelerate-matmul from our Triton plugin, which gives dot products the simdgroup_matrix layout; Triton's passes then propagate it. The plugin's convert-triton-to-applegpu then lowers the kernel to per-thread gpu, applegpu and standard operations, using Triton's own LinearLayout, alignment analysis, threadgroup-memory allocation and barrier placement. This Triton part is optional and runs only in Triton's process. Its per-thread IR goes on to our applegpu passes and the MSL emitter, which the plugin links and runs in the same process; the per-thread IR can also be printed as text for applegpu-opt. Our tools never link Triton. Standard MLIR GPU code enters applegpu-opt directly. applegpu passes make the Apple choices by GPU family, and applegpu-translate emits MSL, which the Metal toolchain compiles to AIR and a metallib; the Metal runtime launches it on PyTorch's MPS stream without copies. Later, an AIR lowering pass produces the LLVM dialect with AIR intrinsics, and an AIR emitter serializes it to .air, checked against the MSL path.</desc>
+  <desc id="desc">A Triton kernel, for example one of vLLM's, is compiled and launched by Tritonite, our Triton backend, in Triton's process. Triton's own target-independent passes, such as convert_to_ttgpuir, coalesce, remove_layout_conversions and optimize_dot_operands, choose the layouts, together with apple-accelerate-matmul from our Triton plugin, which gives dot products the simdgroup_matrix layout. The plugin's convert-triton-to-applegpu then lowers the kernel to per-thread gpu, applegpu and standard operations, using Triton's own LinearLayout, alignment analysis, threadgroup-memory allocation and barrier placement. The plugin links our applegpu passes and MSL emitter, so they run in the same process. Tritonite's driver gives the MSL to torch.mps.compile_shader, which needs no Xcode, and launches the kernel on PyTorch's MPS stream without copies, with the arguments bound as the emitter's metadata JSON says. All of this Triton part is optional, and our tools never link Triton. Standard MLIR GPU code enters applegpu-opt directly, and applegpu-translate emits its MSL. In the GPU tests, the Metal toolchain compiles that MSL to AIR and a metallib, and run-grid runs it. Later, an AIR lowering pass produces the LLVM dialect with AIR intrinsics, and an AIR emitter serializes it to .air, checked against the MSL path.</desc>
   <style>
     .bg     { fill: #ffffff; }
     .group  { fill: #f6f8fa; stroke: #d0d7de; }
@@ -57,7 +57,7 @@
     </marker>
   </defs>
 
-  <rect class="bg" x="0" y="0" width="1170" height="690" rx="8"/>
+  <rect class="bg" x="0" y="0" width="1170" height="660" rx="8"/>
 
   <!-- Column titles -->
   <text class="title t-fe" x="140" y="30" text-anchor="middle">Frontends</text>
@@ -65,134 +65,133 @@
   <text class="note small" x="485" y="44" text-anchor="middle">or the same passes linked into the plugin</text>
   <text class="title mono t-tr" x="785" y="28" text-anchor="middle">applegpu-translate</text>
   <text class="note small" x="785" y="44" text-anchor="middle">or the emitter in the plugin</text>
-  <text class="title t-mtl" x="1045" y="30" text-anchor="middle">Metal toolchain</text>
+  <text class="title t-mtl" x="1045" y="30" text-anchor="middle">Compile and launch</text>
 
   <!-- Column backgrounds (drawn first so arrows sit on top) -->
-  <rect class="group" x="340" y="50" width="290" height="580" rx="8"/>
-  <rect class="group" x="680" y="50" width="210" height="580" rx="8"/>
-  <rect class="group" x="940" y="50" width="210" height="580" rx="8"/>
+  <rect class="group" x="340" y="50" width="290" height="550" rx="8"/>
+  <rect class="group" x="680" y="50" width="210" height="550" rx="8"/>
+  <rect class="group" x="940" y="50" width="210" height="550" rx="8"/>
 
-  <!-- ===== Frontends ===== -->
-  <!-- The optional Triton part, all in Triton's process -->
-  <rect class="optional" x="18" y="50" width="244" height="380" rx="8"/>
-  <text class="note small t-fe" x="140" y="424" text-anchor="middle">optional, in Triton's process</text>
-
-  <rect class="box fe" x="30" y="60" width="220" height="50" rx="6"/>
-  <text class="label" x="140" y="82" text-anchor="middle">Triton kernel</text>
-  <text class="note" x="140" y="100" text-anchor="middle">@triton.jit, in Python</text>
-
-  <rect class="box fe" x="30" y="130" width="220" height="156" rx="6"/>
-  <text class="label" x="140" y="152" text-anchor="middle">Triton's own passes</text>
-  <text class="note" x="140" y="170" text-anchor="middle">choose the layouts</text>
-  <text class="note mono small" x="140" y="192" text-anchor="middle">TTIR, convert_to_ttgpuir</text>
-  <text class="note mono small" x="140" y="208" text-anchor="middle">coalesce</text>
-  <text class="note mono small" x="140" y="224" text-anchor="middle">remove_layout_conversions</text>
-  <text class="note mono small" x="140" y="240" text-anchor="middle">optimize_dot_operands, …</text>
-  <text class="label mono small t-fe" x="140" y="258" text-anchor="middle">+ apple-accelerate-matmul</text>
-  <text class="note small" x="140" y="276" text-anchor="middle">(our Triton plugin)</text>
-
-  <rect class="box fe" x="30" y="308" width="220" height="94" rx="6"/>
-  <text class="label mono small t-fe" x="140" y="328" text-anchor="middle">convert-triton-to-applegpu</text>
-  <text class="note small" x="140" y="344" text-anchor="middle">(our Triton plugin)</text>
-  <text class="note small" x="140" y="362" text-anchor="middle">layouts → per-thread code, with</text>
-  <text class="note small" x="140" y="377" text-anchor="middle">Triton's LinearLayout, alignment,</text>
-  <text class="note small" x="140" y="392" text-anchor="middle">memory allocation and barriers</text>
-
-  <rect class="box fe" x="30" y="460" width="220" height="90" rx="6"/>
-  <text class="label" x="140" y="483" text-anchor="middle">Standard MLIR</text>
-  <text class="note mono small" x="140" y="503" text-anchor="middle">gpu.module / gpu.func</text>
-  <text class="note mono small" x="140" y="519" text-anchor="middle">gpu · memref · arith · scf</text>
-  <text class="note mono small" x="140" y="535" text-anchor="middle">+ applegpu ops</text>
+  <!-- ===== Frontends =====
+       The optional Triton part, all in Triton's process -->
+  <rect class="optional" x="18" y="50" width="244" height="434" rx="8"/>
+  <text class="note small t-fe" x="140" y="460" text-anchor="middle">optional, in Triton's process:</text>
+  <text class="note small t-fe" x="140" y="475" text-anchor="middle">Tritonite runs each stage</text>
+  <rect class="box fe" x="30" y="60" width="220" height="46" rx="6"/>
+  <text class="label" x="140" y="80" text-anchor="middle">vLLM</text>
+  <text class="note small" x="140" y="97" text-anchor="middle">attention, KV write, some sampling</text>
+  <rect class="box fe" x="30" y="126" width="220" height="46" rx="6"/>
+  <text class="label" x="140" y="146" text-anchor="middle">Triton kernel</text>
+  <text class="note small" x="140" y="163" text-anchor="middle">@triton.jit, vLLM's or your own</text>
+  <rect class="box fe" x="30" y="192" width="220" height="142" rx="6"/>
+  <text class="label" x="140" y="212" text-anchor="middle">Triton's own passes</text>
+  <text class="note" x="140" y="229" text-anchor="middle">choose the layouts</text>
+  <text class="note mono small" x="140" y="247" text-anchor="middle">TTIR, convert_to_ttgpuir</text>
+  <text class="note mono small" x="140" y="262" text-anchor="middle">coalesce</text>
+  <text class="note mono small" x="140" y="277" text-anchor="middle">remove_layout_conversions</text>
+  <text class="note mono small" x="140" y="292" text-anchor="middle">optimize_dot_operands, …</text>
+  <text class="label mono small t-fe" x="140" y="309" text-anchor="middle">+ apple-accelerate-matmul</text>
+  <text class="note small" x="140" y="325" text-anchor="middle">(our Triton plugin)</text>
+  <rect class="box fe" x="30" y="354" width="220" height="90" rx="6"/>
+  <text class="label mono small t-fe" x="140" y="372" text-anchor="middle">convert-triton-to-applegpu</text>
+  <text class="note small" x="140" y="388" text-anchor="middle">(our Triton plugin)</text>
+  <text class="note small" x="140" y="405" text-anchor="middle">layouts → per-thread code, with</text>
+  <text class="note small" x="140" y="420" text-anchor="middle">Triton's LinearLayout, alignment,</text>
+  <text class="note small" x="140" y="435" text-anchor="middle">memory allocation and barriers</text>
+  <rect class="box fe" x="30" y="504" width="220" height="90" rx="6"/>
+  <text class="label" x="140" y="527" text-anchor="middle">Standard MLIR</text>
+  <text class="note mono small" x="140" y="547" text-anchor="middle">gpu.module / gpu.func</text>
+  <text class="note mono small" x="140" y="563" text-anchor="middle">gpu · memref · arith · scf</text>
+  <text class="note mono small" x="140" y="579" text-anchor="middle">+ applegpu ops</text>
 
   <!-- ===== applegpu-opt ===== -->
   <text class="label t-opt" x="485" y="74" text-anchor="middle">AppleGPU dialect</text>
-  <text class="note" x="485" y="91" text-anchor="middle">per-thread: pointers, SIMD-group ops,</text>
-  <text class="note" x="485" y="107" text-anchor="middle">simdgroup_matrix · no Triton</text>
-
-  <rect class="box opt" x="360" y="322" width="250" height="76" rx="6"/>
-  <text class="label" x="485" y="344" text-anchor="middle">applegpu passes</text>
-  <text class="note" x="485" y="363" text-anchor="middle">Apple choices by GPU family,</text>
-  <text class="note" x="485" y="379" text-anchor="middle">verification of every input</text>
-
-  <rect class="box" x="360" y="480" width="250" height="50" rx="6"/>
-  <text class="label" x="485" y="502" text-anchor="middle">Per-thread IR</text>
-  <text class="note mono small" x="485" y="520" text-anchor="middle">gpu + applegpu + standard</text>
-
-  <rect class="later" x="360" y="571" width="250" height="50" rx="6"/>
-  <text class="label mono muted" x="485" y="592" text-anchor="middle">convert-applegpu-to-air</text>
-  <text class="note" x="485" y="610" text-anchor="middle">→ LLVM dialect + AIR intrinsics</text>
+  <text class="note" x="485" y="91" text-anchor="middle">per-thread: pointers, atomics, threadgroup</text>
+  <text class="note" x="485" y="107" text-anchor="middle">memory, simdgroup_matrix · no Triton</text>
+  <rect class="box opt" x="360" y="160" width="250" height="76" rx="6"/>
+  <text class="label" x="485" y="182" text-anchor="middle">applegpu passes</text>
+  <text class="note mono small" x="485" y="201" text-anchor="middle">applegpu-expand-subgroup-reduce</text>
+  <text class="note" x="485" y="220" text-anchor="middle">expands reductions that MSL lacks</text>
+  <rect class="box" x="360" y="330" width="250" height="50" rx="6"/>
+  <text class="label" x="485" y="352" text-anchor="middle">Per-thread IR</text>
+  <text class="note mono small" x="485" y="370" text-anchor="middle">gpu + applegpu + standard</text>
+  <rect class="later" x="360" y="510" width="250" height="50" rx="6"/>
+  <text class="label muted" x="485" y="531" text-anchor="middle">AIR lowering</text>
+  <text class="note" x="485" y="549" text-anchor="middle">→ LLVM dialect + AIR intrinsics</text>
 
   <!-- ===== applegpu-translate ===== -->
-  <rect class="box tr" x="695" y="453" width="180" height="104" rx="6"/>
-  <text class="label" x="785" y="475" text-anchor="middle">MSL emitter</text>
-  <text class="note mono small" x="785" y="492" text-anchor="middle">--mlir-to-msl</text>
-  <text class="note" x="785" y="514" text-anchor="middle">prints already-lowered IR,</text>
-  <text class="note" x="785" y="530" text-anchor="middle">makes no decisions</text>
-  <text class="note" x="785" y="549" text-anchor="middle">unsupported op → emitError</text>
+  <rect class="box tr" x="695" y="285" width="180" height="140" rx="6"/>
+  <text class="label" x="785" y="307" text-anchor="middle">MSL emitter</text>
+  <text class="note mono small" x="785" y="325" text-anchor="middle">--mlir-to-msl</text>
+  <text class="note mono small" x="785" y="340" text-anchor="middle">--mlir-to-msl-metadata</text>
+  <text class="note" x="785" y="361" text-anchor="middle">prints already-lowered IR,</text>
+  <text class="note" x="785" y="377" text-anchor="middle">makes no decisions</text>
+  <text class="note" x="785" y="396" text-anchor="middle">unsupported op → emitError</text>
+  <text class="note" x="785" y="415" text-anchor="middle">→ MSL + metadata JSON</text>
+  <rect class="later" x="695" y="510" width="180" height="50" rx="6"/>
+  <text class="label muted" x="785" y="531" text-anchor="middle">AIR emitter</text>
+  <text class="note" x="785" y="549" text-anchor="middle">checked against MSL</text>
 
-  <rect class="later" x="695" y="571" width="180" height="50" rx="6"/>
-  <text class="label muted" x="785" y="592" text-anchor="middle">AIR emitter</text>
-  <text class="note" x="785" y="610" text-anchor="middle">checked against MSL</text>
+  <!-- ===== Compile and launch =====
+       Triton kernels: in process, on the stream of PyTorch -->
+  <rect class="optional" x="946" y="58" width="176" height="118" rx="8"/>
+  <rect class="box fe" x="955" y="67" width="158" height="86" rx="6"/>
+  <text class="label" x="1034" y="87" text-anchor="middle">Tritonite driver</text>
+  <text class="note mono small" x="1034" y="105" text-anchor="middle">torch.mps</text>
+  <text class="note mono small" x="1034" y="119" text-anchor="middle">.compile_shader</text>
+  <text class="note small" x="1034" y="135" text-anchor="middle">launches on PyTorch's</text>
+  <text class="note small" x="1034" y="148" text-anchor="middle">MPS stream, no copies</text>
+  <text class="note small t-fe" x="1034" y="168" text-anchor="middle">in Triton's process</text>
 
-  <!-- ===== Metal toolchain ===== -->
-  <rect class="box mtl" x="960" y="70" width="170" height="40" rx="6"/>
-  <text class="label mono" x="1045" y="95" text-anchor="middle">.metal</text>
+  <!-- Standard MLIR: the Metal toolchain, in the GPU tests -->
+  <text class="note small" x="1034" y="200" text-anchor="middle">standard MLIR, in the tests</text>
+  <rect class="box mtl" x="955" y="208" width="158" height="36" rx="6"/>
+  <text class="label mono" x="1034" y="231" text-anchor="middle">.metal</text>
+  <rect class="box mtl" x="955" y="278" width="158" height="36" rx="6"/>
+  <text class="label mono" x="1034" y="301" text-anchor="middle">.air</text>
+  <rect class="box mtl" x="955" y="348" width="158" height="36" rx="6"/>
+  <text class="label mono" x="1034" y="371" text-anchor="middle">.metallib</text>
+  <rect class="box mtl" x="955" y="418" width="158" height="46" rx="6"/>
+  <text class="label mono" x="1034" y="437" text-anchor="middle">run-grid</text>
+  <text class="note small" x="1034" y="454" text-anchor="middle">our test launcher</text>
+  <rect class="box mtl" x="955" y="530" width="158" height="40" rx="6"/>
+  <text class="label" x="1034" y="555" text-anchor="middle">Apple GPU</text>
 
-  <rect class="box mtl" x="960" y="150" width="170" height="40" rx="6"/>
-  <text class="label mono" x="1045" y="175" text-anchor="middle">.air</text>
+  <!-- ===== Arrows =====
+       Within the Triton part -->
+  <path class="edge" d="M140,106 L140,122" marker-end="url(#arrow)"/>
+  <path class="edge" d="M140,172 L140,188" marker-end="url(#arrow)"/>
+  <path class="edge" d="M140,334 L140,350" marker-end="url(#arrow)"/>
 
-  <rect class="box mtl" x="960" y="230" width="170" height="40" rx="6"/>
-  <text class="label mono" x="1045" y="255" text-anchor="middle">.metallib</text>
+  <!-- Both frontends into the applegpu passes -->
+  <path class="edge" d="M250,399 L279,399 Q289,399 289,389 L289,195 Q289,185 299,185 L356,185" marker-end="url(#arrow)"/>
+  <path class="edge" d="M250,549 L302,549 Q312,549 312,539 L312,221 Q312,211 322,211 L356,211" marker-end="url(#arrow)"/>
 
-  <rect class="box mtl" x="960" y="310" width="170" height="66" rx="6"/>
-  <text class="label" x="1045" y="331" text-anchor="middle">Metal runtime</text>
-  <text class="note small" x="1045" y="349" text-anchor="middle">launches on PyTorch's</text>
-  <text class="note small" x="1045" y="365" text-anchor="middle">MPS stream, no copies</text>
+  <!-- Within applegpu-opt, and into applegpu-translate -->
+  <path class="edge" d="M485,236 L485,326" marker-end="url(#arrow)"/>
+  <path class="edge-later" d="M485,380 L485,506" marker-end="url(#arrow-later)"/>
+  <path class="edge" d="M610,355 L691,355" marker-end="url(#arrow)"/>
+  <path class="edge-later" d="M610,535 L691,535" marker-end="url(#arrow-later)"/>
 
-  <rect class="box mtl" x="960" y="416" width="170" height="40" rx="6"/>
-  <text class="label" x="1045" y="441" text-anchor="middle">Apple GPU</text>
+  <!-- From the emitters: MSL to the Tritonite driver and to .metal, AIR to .air -->
+  <path class="edge" d="M875,335 L894,335 Q904,335 904,325 L904,120 Q904,110 914,110 L951,110" marker-end="url(#arrow)"/>
+  <path class="edge" d="M875,365 L908,365 Q918,365 918,355 L918,236 Q918,226 928,226 L951,226" marker-end="url(#arrow)"/>
+  <path class="edge-later" d="M875,535 L922,535 Q932,535 932,525 L932,306 Q932,296 942,296 L951,296" marker-end="url(#arrow-later)"/>
 
-  <!-- ===== Arrows ===== -->
-  <!-- Triton: kernel → Triton's passes → lowering → applegpu-opt -->
-  <path class="edge" d="M140,110 L140,126" marker-end="url(#arrow)"/>
-  <path class="edge" d="M140,286 L140,304" marker-end="url(#arrow)"/>
-  <path class="edge" d="M250,345 L356,345" marker-end="url(#arrow)"/>
-  <text class="note small" x="303" y="321" text-anchor="middle">per-thread IR,</text>
-  <text class="note small" x="303" y="335" text-anchor="middle">in-process</text>
-
-  <!-- Standard MLIR enters applegpu-opt directly -->
-  <path class="edge" d="M250,505 L300,505 Q310,505 310,495 L310,385 Q310,375 320,375 L356,375" marker-end="url(#arrow)"/>
-  <text class="note small" x="303" y="438" text-anchor="end">our tools</text>
-  <text class="note small" x="303" y="452" text-anchor="end">never link</text>
-  <text class="note small" x="303" y="466" text-anchor="end">Triton</text>
-
-  <!-- within applegpu-opt -->
-  <path class="edge" d="M485,398 L485,476" marker-end="url(#arrow)"/>
-  <path class="edge-later" d="M485,530 L485,567" marker-end="url(#arrow-later)"/>
-
-  <!-- applegpu-opt into applegpu-translate -->
-  <path class="edge" d="M610,505 L691,505" marker-end="url(#arrow)"/>
-  <path class="edge-later" d="M610,596 L691,596" marker-end="url(#arrow-later)"/>
-
-  <!-- applegpu-translate into the Metal toolchain -->
-  <path class="edge" d="M875,505 L902,505 Q912,505 912,495 L912,100 Q912,90 922,90 L956,90" marker-end="url(#arrow)"/>
-  <path class="edge-later" d="M875,596 L916,596 Q926,596 926,586 L926,180 Q926,170 936,170 L956,170" marker-end="url(#arrow-later)"/>
-
-  <!-- within the Metal toolchain -->
-  <path class="edge" d="M1045,110 L1045,146" marker-end="url(#arrow)"/>
-  <text class="note mono small" x="1056" y="134">metal -c</text>
-  <path class="edge" d="M1045,190 L1045,226" marker-end="url(#arrow)"/>
-  <text class="note mono small" x="1056" y="214">metallib</text>
-  <path class="edge" d="M1045,270 L1045,306" marker-end="url(#arrow)"/>
-  <path class="edge" d="M1045,376 L1045,412" marker-end="url(#arrow)"/>
+  <!-- Down to the GPU -->
+  <path class="edge" d="M1034,244 L1034,274" marker-end="url(#arrow)"/>
+  <text class="note mono small" x="1045" y="264" text-anchor="start">metal -c</text>
+  <path class="edge" d="M1034,314 L1034,344" marker-end="url(#arrow)"/>
+  <text class="note mono small" x="1045" y="334" text-anchor="start">metallib</text>
+  <path class="edge" d="M1034,384 L1034,414" marker-end="url(#arrow)"/>
+  <path class="edge" d="M1034,464 L1034,526" marker-end="url(#arrow)"/>
+  <path class="edge" d="M1113,110 L1126,110 Q1136,110 1136,120 L1136,540 Q1136,550 1126,550 L1117,550" marker-end="url(#arrow)"/>
 
   <!-- ===== Legend ===== -->
-  <rect class="box" x="20" y="652" width="28" height="18" rx="4"/>
-  <text class="note" x="56" y="665">MSL path</text>
-
-  <rect class="later" x="150" y="652" width="28" height="18" rx="4"/>
-  <text class="note" x="186" y="665">Later: AIR path</text>
-
-  <rect class="optional" x="310" y="652" width="28" height="18" rx="4"/>
-  <text class="note" x="346" y="665">Optional: Triton support (APPLEGPU_ENABLE_TRITON)</text>
+  <rect class="box" x="20" y="622" width="28" height="18" rx="4"/>
+  <text class="note" x="56" y="635" text-anchor="start">MSL path</text>
+  <rect class="later" x="150" y="622" width="28" height="18" rx="4"/>
+  <text class="note" x="186" y="635" text-anchor="start">Later: AIR path</text>
+  <rect class="optional" x="310" y="622" width="28" height="18" rx="4"/>
+  <text class="note" x="346" y="635" text-anchor="start">Optional: Triton support (APPLEGPU_ENABLE_TRITON)</text>
 </svg>
