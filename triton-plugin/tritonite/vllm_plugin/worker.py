@@ -16,7 +16,7 @@ from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 from tritonite.driver import gpu_address, max_tensor_bytes, pointer_table
-from tritonite.vllm_plugin import gpu_error, rotary
+from tritonite.vllm_plugin import attention, gpu_error, rotary
 
 # vLLM prints only the messages of loggers under "vllm".
 logger = init_logger("vllm.tritonite")
@@ -84,6 +84,7 @@ def install():
     # gives tiles of at most 512 elements.
     torch.cuda.get_device_capability = lambda device=None: (8, 0)
     block_table.BlockTables._make_ptr_tensor = make_ptr_tensor
+    attention.install()
 
 
 def kv_cache_bytes(budget, held, available, limit):

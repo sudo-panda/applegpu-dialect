@@ -93,7 +93,32 @@ What is built next, in order, and why. Each step ends with the check that shows 
               - **Tested** on 2026-12-28 by hand on an M4, on AC power: `LLM.generate` with and without `rms_norm_kernel` (`ir_op_priority` set to `native`), five rounds in alternating processes, each from the thermal state "nominal", medians. A decode step takes 13.1 against 14.4 ms for 1 request and 17.2 against 19.1 ms for 8 requests, and a 4096-token prefill 2290 against 2669 ms. The kernel is faster in each round.
               - vLLM marks the registry of these operations (`vllm.ir`) as deprecated. When vLLM removes it, `RMSNorm.register_oot` can take its place, as for RoPE (**Not tested**).
               - Open: the scaled variants of RoPE, which are subclasses that vLLM does not replace.
-           2. The attention kernel at 8 requests: `kernel_unified_attention` and `reduce_segments` take 9.6 ms per step, and vllm-metal's `paged_attention` 6.7 ms. This is 2.9 ms per step, and the work of a kernel change, not a small fix.
+           2. The attention kernel at 8 requests: `kernel_unified_attention` and `reduce_segments` take 9.6 ms per step, and vllm-metal's `paged_attention` 6.7 ms. This is 2.9 ms per step.
+              - Done, with a change of the launch and not of the kernel. vLLM gives a decode launch 16 query rows. With one new token per sequence and 2 query heads per KV head, 14 of them are masked, and the GPU computes them all the same. The platform launches the same kernel with 8 rows, KV tiles of 32 and at most 4 segments (`triton-plugin/tritonite/vllm_plugin/attention.py`).
+              - **Tested** on 2026-12-28 by hand on an M4, on AC power: GPU time per call in µs with Qwen3-0.6B's shapes in bf16, with `reduce_segments` on this platform, medians of 5:
+
+                | requests, tokens in each | vLLM's launch | the platform's launch | vllm-metal |
+                |---|---|---|---|
+                | 1, 640 | 59 | 41 | 47 |
+                | 1, 4000 | 265 | 181 | 185 |
+                | 4, 640 | 183 | 123 | 132 |
+                | 8, 128 | 107 | 69 | 58 |
+                | 8, 640 | 348 | 226 | 240 |
+                | 8, 2048 | 1012 | 666 | 961 |
+                | 16, 640 | 692 | 439 | 558 |
+
+              - The same launch is also faster than vLLM's with 32, 8 and 32 query heads on 8, 8 and 4 KV heads, and with a head size of 64. 4 rows are slower than 8. With 17 and 32 requests, vLLM uses the 2-D mode, where 8 rows take 7 to 8% less time.
+              - Fewer segments round a little more: the RMS error is about 1.29 times that of the exact answer in bf16, against 1.23. It stays within the bound of the test.
+              - **Tested** on 2026-12-28 by hand on the same M4: `LLM.generate` with the prompts of 512 and 4096 random tokens, five rounds in rotating processes, each from the thermal state "nominal", medians in ms:
+
+                | | decode step, 1 request | decode step, 8 requests | prefill, 4096 tokens |
+                |---|---|---|---|
+                | vLLM's launch | 14.4 | 24.0 | 2412 |
+                | the platform's launch | 13.9 | 20.7 | 2399 |
+                | vllm-metal | 14.3 | 21.1 | 2279 |
+
+              - In each round, the decode steps are faster than with vLLM's launch and than vllm-metal's. The change does not touch the prefill, so its row shows only noise between the first two arms.
+              - Open: a prefill launch that suits Apple GPUs, and launches with 2 to 8 new tokens per sequence (speculative decoding), which keep vLLM's sizes.
            3. The CPU time of launches (2.6 ms per decode step) saves no wall time while the GPU is the limit. It matters once the GPU time per step falls below the main thread's CPU time.
          - The same profile with the platform's own RoPE and RMSNorm kernels. **Tested** on 2026-12-28 on the same M4, on AC power, with the code of commit `130ca96` and the same method. The table gives means over the 3 rounds, and the wall time of a round is the median of its 3 plain runs. The rows under B − A add up to it, except for rounding:
 
@@ -117,7 +142,7 @@ What is built next, in order, and why. Each step ends with the check that shows 
            - The prefill gap is not settled. B's plain wall time was 2234, 2566 and 2218 ms in the 3 rounds, so the mean comes from one slow round with no known cause. From the medians, the gap is 50 ms. In the light trace the arms are equal (2371 ms), and B's GPU is busy 18 ms longer.
            - B launches 233 Triton kernels per decode step, against 92 before, and runs 269 PyTorch operations, against 1761. The main thread's CPU time is 8.9 ms (1 request) and 10.1 ms (8 requests) per step. The GPU is still the limit: it idles 0.3 ms per step.
            - Matmul takes 12.4 of B's 14.4 ms of GPU time per decode step with 1 request, and 13.8 of 24.1 ms with 8 requests. Both arms use PyTorch's kernels for it.
-           - So the attention kernel at 8 requests (fix 2) comes next. **Expected**: a faster matmul puts B ahead of A, but it is not the cause of a gap.
+           - So the attention kernel at 8 requests (fix 2) came next. **Expected**: a faster matmul puts B ahead of A, but it is not the cause of a gap.
        - Memory does not grow while the platform serves. `benchmarks/serve_memory.py` serves 600 requests in one process: 100 to warm up, then 500, in batches of 1 to 8, with prompts of 1 to 1500 tokens, 1 to 128 output tokens, and a penalty on one request in four. Arm A gets the same load without the penalties, which vllm-metal's MPS backend rejects. **Tested** on 2026-12-25 on an M4 with 16 GB, macOS 27.2.1, torch 2.16.0.dev20261013 and vLLM 0.34.0, while no other build or test suite ran on the machine. Growth per 100 requests in the steady state, arm B against arm A, with the second half of the steady state in brackets:
          - bytes in use in all malloc zones: 0.11 against 0.15 MiB (0.09 against 0.17);
          - Python's allocated blocks: 303 against 305 (43 against 44);

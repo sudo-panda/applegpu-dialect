@@ -221,6 +221,9 @@ No subprocess, no printing and no parsing, and the Triton package needs no separ
 **Why is the GPU test runner Objective-C++ and not Swift?**
 CMake builds it with the same toolchain as the rest of the project, with no Swift dependency, and the Metal API is the same from either language.
 
+**Why does the platform change the tile sizes of vLLM's attention?**
+vLLM picks them for NVIDIA GPUs, and it already has other sizes for some AMD GPUs. It has none for Apple GPUs. In a decode step, most rows of its 16-row tile are masked, but the GPU still computes them. The platform changes only the launch, so the kernel stays vLLM's own. vLLM has no setting for these sizes, so the platform puts a stand-in in front of the kernel.
+
 ## Build and tests
 
 **Why put LLVM and Triton in `deps/` inside the repository instead of using submodules?**
