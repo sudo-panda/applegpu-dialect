@@ -128,7 +128,7 @@ Some requests also use the sampler's Triton kernels, which then compile with thi
 ## Not supported yet
 
 - **vLLM requests with `top_k` or `top_p`** fail.
-  - The platform does not give the `num_compute_units` that vLLM asks for, and the plugin does not lower `tt.scan` (`tl.cumsum`).
+  - The plugin does not lower `tt.scan` (`tl.cumsum`), which vLLM's top-k and top-p kernel uses.
   - vLLM takes default values from the model's `generation_config.json`, and Qwen3-0.6B's sets both. So start the server with `--generation-config vllm`.
 - **Triton's autotuner** cannot run, because the backend has no benchmarker.
 - **An early return inside an `if` whose other path goes on** does not compile.

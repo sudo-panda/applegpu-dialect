@@ -30,6 +30,12 @@ class AppleGPUPlatform(Platform):
         return 1
 
     @classmethod
+    def num_compute_units(cls, device_id: int = 0) -> int:
+        """Gives the number of GPU cores. vLLM launches at most one program of
+        its top-k and top-p kernel for each, with a scratch row per program."""
+        return torch.backends.mps.get_core_count()
+
+    @classmethod
     def set_device(cls, device=None) -> None:
         pass
 
