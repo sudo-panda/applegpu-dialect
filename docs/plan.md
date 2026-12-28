@@ -94,6 +94,29 @@ What is built next, in order, and why. Each step ends with the check that shows 
               - Open: the scaled variants of RoPE, which are subclasses that vLLM does not replace.
            2. The attention kernel at 8 requests: `kernel_unified_attention` and `reduce_segments` take 9.6 ms per step, and vllm-metal's `paged_attention` 6.7 ms. This is 2.9 ms per step, and the work of a kernel change, not a small fix.
            3. The CPU time of launches (2.6 ms per decode step) saves no wall time while the GPU is the limit. It matters once the GPU time per step falls below the main thread's CPU time.
+         - The same profile with the platform's own RoPE and RMSNorm kernels. **Tested** on 2026-12-28 on the same M4, on AC power, with the code of commit `130ca96` and the same method. The table gives means over the 3 rounds, and the wall time of a round is the median of its 3 plain runs. The rows under B − A add up to it, except for rounding:
+
+           | | decode, 1 request | decode, 8 requests | prefill, 4096 tokens |
+           |---|---|---|---|
+           | A, wall time | 13.93 | 20.59 | 2222 |
+           | B, wall time | 13.85 | 23.63 | 2339 |
+           | **B − A** | **−0.08** | **+3.04** | **+117** |
+           | attention, with `reduce_segments` on B | +0.43 | +3.08 | +41 |
+           | PyTorch's other kernels | −0.18 | −0.43 | −15 |
+           | fused RMSNorm and RoPE kernels | −0.17 | −0.15 | −1.7 |
+           | matmul (the same PyTorch kernels on both arms) | +0.02 | +0.36 | −2.4 |
+           | KV-cache write | −0.09 | −0.08 | −4.8 |
+           | runner Triton kernels and residency dispatches | +0.03 | +0.05 | +0.2 |
+           | GPU time with no shader sample | −0.00 | +0.00 | +0.4 |
+           | GPU idle | −0.27 | −0.08 | −18 |
+           | tracing (the plain wall time minus the light trace's) | +0.14 | +0.27 | +117 |
+
+           - With 1 request the arms are equal: the gap is smaller than the spread of A over the 3 rounds (0.27 ms).
+           - With 8 requests, attention is as large as the whole gap: 9.6 ms on B against 6.5 ms on A. The spread of the wall time is 0.2 ms on each arm.
+           - The prefill gap is not settled. B's plain wall time was 2234, 2566 and 2218 ms in the 3 rounds, so the mean comes from one slow round with no known cause. From the medians, the gap is 50 ms. In the light trace the arms are equal (2371 ms), and B's GPU is busy 18 ms longer.
+           - B launches 233 Triton kernels per decode step, against 92 before, and runs 269 PyTorch operations, against 1761. The main thread's CPU time is 8.9 ms (1 request) and 10.1 ms (8 requests) per step. The GPU is still the limit: it idles 0.3 ms per step.
+           - Matmul takes 12.4 of B's 14.4 ms of GPU time per decode step with 1 request, and 13.8 of 24.1 ms with 8 requests. Both arms use PyTorch's kernels for it.
+           - So the attention kernel at 8 requests (fix 2) comes next. **Expected**: a faster matmul puts B ahead of A, but it is not the cause of a gap.
        - Memory does not grow while the platform serves. `benchmarks/serve_memory.py` serves 600 requests in one process: 100 to warm up, then 500, in batches of 1 to 8, with prompts of 1 to 1500 tokens, 1 to 128 output tokens, and a penalty on one request in four. Arm A gets the same load without the penalties, which vllm-metal's MPS backend rejects. **Tested** on 2026-12-25 on an M4 with 16 GB, macOS 27.2.1, torch 2.16.0.dev20261013 and vLLM 0.34.0, while no other build or test suite ran on the machine. Growth per 100 requests in the steady state, arm B against arm A, with the second half of the steady state in brackets:
          - bytes in use in all malloc zones: 0.11 against 0.15 MiB (0.09 against 0.17);
          - Python's allocated blocks: 303 against 305 (43 against 44);
