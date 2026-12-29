@@ -134,24 +134,21 @@ class AppleGPUWorker(WorkerBase):
         self.model_runner.load_model()
 
     def determine_available_memory(self):
-        """Gives the KV cache's size in bytes: kv_cache_memory_bytes, or else
-        what kv_cache_bytes gives after a forward pass of the largest batch.
-        MPS keeps freed blocks, so the memory that it then holds includes the
-        activations."""
+        """Runs vLLM's profile_run: the largest batch, and the sampler with
+        every option, which compiles its kernels. Then gives the KV cache's
+        size in bytes: kv_cache_memory_bytes, or else what kv_cache_bytes
+        gives. MPS keeps freed blocks, so the memory that it holds includes
+        the tensors of the run."""
         # vLLM allocates the KV cache as one tensor.
         limit = max_tensor_bytes()
         requested = self.cache_config.kv_cache_memory_bytes
-        if requested is not None:
-            if requested > limit:
-                raise ValueError(f"kv_cache_memory_bytes={requested} does not fit in one "
-                                 f"MPS tensor of at most {limit} bytes")
-            return requested
-        # Runs vLLM's profile_run without its sampler warm-up, so the size
-        # does not count the sampler's memory.
+        if requested is not None and requested > limit:
+            raise ValueError(f"kv_cache_memory_bytes={requested} does not fit in one "
+                             f"MPS tensor of at most {limit} bytes")
         with set_current_vllm_config(self.vllm_config):
-            self.model_runner._dummy_run(self.model_runner.max_num_tokens, skip_attn=True,
-                                         is_profile=True)
-        torch.mps.synchronize()
+            self.model_runner.profile_run()
+        if requested is not None:
+            return requested
         budget = int(torch.mps.recommended_max_memory()
                      * self.cache_config.resolved_gpu_memory_utilization)
         held = torch.mps.driver_allocated_memory()

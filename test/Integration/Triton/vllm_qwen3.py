@@ -85,17 +85,27 @@ ok = check(results)
 print("PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)
 
-# The runner's kernels, vLLM's top-k and top-p, its attention, its KV-cache
-# write and the platform's RMSNorm and RoPE all compile with the backend. The names print in alphabetical order.
+# The runner's and the sampler's kernels, vLLM's attention, its KV-cache write
+# and the platform's RMSNorm and RoPE all compile with the backend. The requests
+# above use no penalties, logit bias, bad words, min_p, logprobs or temperature
+# other than 0 and 1. The kernels for those compile only if the worker warms up
+# the sampler. The names print in alphabetical order.
 # CHECK: platform: AppleGPUPlatform
 # CHECK: compiled by applegpu:
 # CHECK-SAME: _apply_write_kernel
+# CHECK-SAME: _bad_words_kernel
+# CHECK-SAME: _bias_kernel
+# CHECK-SAME: _bincount_kernel
 # CHECK-SAME: _compute_slot_mappings_kernel
 # CHECK-SAME: _gather_block_tables_kernel
 # CHECK-SAME: _gumbel_sample_kernel
+# CHECK-SAME: _min_p_kernel
+# CHECK-SAME: _penalties_kernel
 # CHECK-SAME: _post_update_kernel
 # CHECK-SAME: _prepare_pos_seq_lens_kernel
 # CHECK-SAME: _prepare_prefill_inputs_kernel
+# CHECK-SAME: _temperature_kernel
+# CHECK-SAME: _topk_log_softmax_kernel
 # CHECK-SAME: _topk_topp_kernel
 # CHECK-SAME: kernel_unified_attention
 # CHECK-SAME: reshape_and_cache_kernel_flash
