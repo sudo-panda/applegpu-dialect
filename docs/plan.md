@@ -129,7 +129,32 @@ What is built next, in order, and why. Each step ends with the check that shows 
                 | vllm-metal | 14.3 | 21.1 | 2279 |
 
               - In each round, the decode steps are faster than with vLLM's launch and than vllm-metal's. The change does not touch the prefill, so its row shows only noise between the first two arms.
-              - Open: a prefill launch that suits Apple GPUs, and launches with 2 to 8 new tokens per sequence (speculative decoding), which keep vLLM's sizes.
+              - The prefill launch. Done: when the new tokens fill at least 4 programs of 32 query rows per sequence, as a mean, the platform launches the same kernel with 32 query rows and KV tiles of 16, instead of 16 and 32.
+              - **Tested** on 2026-12-29 by hand on an M4, on AC power: GPU time per call in ms with Qwen3-0.6B's shapes in bf16, medians of 5. All tokens are new, except in the last two rows:
+
+                | requests, tokens in each | vLLM's launch | the platform's launch | vllm-metal |
+                |---|---|---|---|
+                | 1, 128 | 0.078 | 0.070 | 0.131 |
+                | 1, 512 | 0.65 | 0.53 | 0.79 |
+                | 1, 2048 | 9.19 | 7.33 | 9.25 |
+                | 1, 4096 | 35.9 | 28.6 | 34.9 |
+                | 8, 512 | 4.91 | 3.85 | 5.77 |
+                | 1, 4000 with 512 new | 8.42 | 6.75 | 8.42 |
+                | 8, 640 with 1 new in 7 and 512 in one | 1.12 | 1.02 | 1.74 |
+
+              - Of the 16 other sizes tried at 4096 tokens, 12 ran, and 64 rows with tiles of 16 and 8 warps came closest (29.6 ms). Two need more than 32 KB of threadgroup memory, and tiles of 8 do not compile.
+              - With 1024 new tokens, the launch takes 16 to 22% less time than vLLM's on five other shapes: 32 and 8 query heads on 8 KV heads, 32 on 4, and with a head size of 64, 16 on 8 and 32 on 32.
+              - The limit of 4 programs: below it, the launch is often slower. One sequence of 640 tokens with 32 new ones (2 programs) takes 149 against 133 µs, and with 64 new ones 202 against 220 µs. One case above the limit loses too: 16 new tokens with 32 query heads on 4 KV heads take 139 against 129 µs.
+              - **Tested** on 2026-12-29 by hand on the same M4: `LLM.generate` with random tokens, five rounds in rotating processes, each from the thermal state "nominal", medians in ms:
+
+                | | prefill, 4096 tokens | prefill, 512 tokens | prefill, 8 requests of 512 tokens |
+                |---|---|---|---|
+                | without the prefill launch | 2377 | 182.4 | 1423 |
+                | with it | 2161 | 179.3 | 1399 |
+                | vllm-metal | 2254 | 184.8 | 1426 |
+
+              - The prefill of 4096 tokens is faster than both other arms in every round. With 512 tokens, the gain over the arm without the launch is under 2% and not in every round.
+              - Open: launches with 2 to 8 new tokens per sequence (speculative decoding), which keep vLLM's sizes.
            3. The CPU time of launches (2.6 ms per decode step) saves no wall time while the GPU is the limit. It matters once the GPU time per step falls below the main thread's CPU time.
          - The same profile with the platform's own RoPE and RMSNorm kernels. **Tested** on 2026-12-28 on the same M4, on AC power, with the code of commit `130ca96` and the same method. The table gives means over the 3 rounds, and the wall time of a round is the median of its 3 plain runs. The rows under B − A add up to it, except for rounding:
 

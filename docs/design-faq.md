@@ -222,7 +222,7 @@ No subprocess, no printing and no parsing, and the Triton package needs no separ
 CMake builds it with the same toolchain as the rest of the project, with no Swift dependency, and the Metal API is the same from either language.
 
 **Why does the platform change the tile sizes of vLLM's attention?**
-vLLM picks them for NVIDIA GPUs, and it already has other sizes for some AMD GPUs. It has none for Apple GPUs. In a decode step, most rows of its 16-row tile are masked, but the GPU still computes them. The platform changes only the launch, so the kernel stays vLLM's own. vLLM has no setting for these sizes, so the platform puts a stand-in in front of the kernel.
+vLLM picks them for NVIDIA GPUs, and it already has other sizes for some AMD GPUs. It has none for Apple GPUs. In a decode step, most rows of its 16-row tile are masked, but the GPU still computes them. For a long prompt, a tile of 32 rows and 16 KV tokens is faster than vLLM's 16 rows and 32 KV tokens. The platform changes only the launch, so the kernel stays vLLM's own. vLLM has no setting for these sizes, so the platform puts a stand-in in front of the kernel.
 
 ## Build and tests
 
