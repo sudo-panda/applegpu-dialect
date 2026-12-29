@@ -119,13 +119,17 @@ Tritonite is also a vLLM platform plugin, named `tritonite`. With it, vLLM serve
 - **RoPE**: the kernel serves vLLM's plain `RotaryEmbedding`, for whole heads whose size is a power of two, in bf16, f16 and f32. Its scaled variants, such as Llama 3's, and all other cases use vLLM's PyTorch code. The platform rejects a `max_model_len` above the number of positions in the model's RoPE cache.
 - **Output**: greedy output agrees with Hugging Face transformers in f32.
 
-Some requests also use the sampler's Triton kernels, which compile with this backend too. The server compiles them when it starts:
+Requests also use the sampler's Triton kernels, which compile with this backend too. The server compiles them when it starts. `test/Integration/Triton/vllm_sampler_launch.py` compares the results of vLLM's sampler functions with a torch reference on the CPU. Two kernels have a test of their own.
 
 | Requests with | Sampler kernels | Check |
 |---|---|---|
-| Penalties (repetition, presence or frequency) | `_bincount_kernel` and `_penalties_kernel` | **Tested** by hand: with a repetition penalty, greedy output agrees with Hugging Face transformers in f32 with the same penalty. |
-| `top_k` or `top_p`, which the defaults of Qwen3-0.6B set | `_topk_topp_kernel` | `test/Integration/Triton/vllm_top_k_top_p_launch.py` compares the kept logits with an f64 reference, also under a grammar mask. |
-| A logit bias, allowed tokens or a minimum number of tokens | `_bias_kernel` | **Tested** by hand: with greedy decoding, each request keeps to its bias, its allowed tokens or its minimum length. |
+| Any temperature | `_temperature_kernel`, `_gumbel_sample_kernel` and `_gumbel_combine_kernel` | The scaled logits, and the sampled tokens for given seeds and positions. |
+| `min_p` | `_min_p_kernel` | The kept logits. |
+| Penalties (repetition, presence or frequency) | `_bincount_kernel` and `_penalties_kernel` | The changed logits, also with draft tokens. `bincount_launch.py` checks the token counts. |
+| `top_k` or `top_p`, which the defaults of Qwen3-0.6B set | `_topk_topp_kernel` | `vllm_top_k_top_p_launch.py` compares the kept logits with an f64 reference, also under a grammar mask. |
+| A logit bias, allowed tokens or a minimum number of tokens | `_bias_kernel` | The changed logits. |
+| Bad words | `_bad_words_kernel` | The masked tokens, also with draft tokens. |
+| Log probabilities | `_topk_log_softmax_kernel`, `_ranks_kernel` and `_fill_logprob_token_ids_kernel` | The log probabilities and the ranks, from f32 and bf16 logits. |
 
 The platform launches vLLM's top-k and top-p kernel with tiles of 4096 logits. vLLM's own tiles of 8192 need 64 KB of threadgroup memory, and Apple GPUs allow 32 KB.
 
