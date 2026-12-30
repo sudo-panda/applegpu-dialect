@@ -153,3 +153,6 @@ ninja -C build-asan check-applegpu
   - This failure came after a pip change.
   - **Tested**: `pip install nanobind==3.1.0` and a rebuild of the Metal kernels of vllm-metal fixed it.
   - **Expected**: `utils/setup.sh --with-vllm` does the same. The `[build]` extra of vllm-metal pins nanobind, and the script always rebuilds the kernels.
+- If the Triton build fails with `Imported target "MLIRAnalysis" includes non-existent path` and names a `MacOSX<version>.sdk`, an Xcode update removed that SDK. The CMake cache of Triton still names it.
+  - **Tested** on 2026-12-30: the update from the 27.2 SDK to 27.3 caused it. The Triton that is already installed still works.
+  - **Expected**: delete `deps/triton/build` and run `utils/setup.sh` again. This builds all of Triton again.

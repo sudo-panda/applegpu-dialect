@@ -16,7 +16,7 @@ from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 from tritonite.driver import gpu_address, max_tensor_bytes, pointer_table
-from tritonite.vllm_plugin import attention, gpu_error, rotary, top_k_top_p
+from tritonite.vllm_plugin import attention, gpu_error, rotary
 
 # vLLM prints only the messages of loggers under "vllm".
 logger = init_logger("vllm.tritonite")
@@ -36,8 +36,8 @@ class CheckedEvent(torch.Event):
 
     fence = None
 
-    def __new__(cls, *args, **kwargs):
-        return super().__new__(cls, "mps", *args, **kwargs)
+    def __new__(cls, device="mps", **kwargs):
+        return super().__new__(cls, device, **kwargs)
 
     def record(self, stream=None):
         if stream is None:
@@ -74,7 +74,9 @@ def install():
     if gpu_error.load() is None:
         logger.warning("The GPU error check is slow, because its library is not built for this "
                        "PyTorch. Build it: python -m tritonite.vllm_plugin.gpu_error")
-    # Maps CUDA streams and events to MPS ones, since the runner names them.
+    # The runner waits for its results with events that it makes from this name.
+    torch.Event = CheckedEvent
+    # Maps CUDA streams and events to MPS ones, since vLLM also names them.
     torch.cuda.Stream = torch.Stream
     torch.cuda.Event = CheckedEvent
     torch.cuda.current_stream = partial(torch.accelerator.current_stream)
@@ -85,7 +87,6 @@ def install():
     torch.cuda.get_device_capability = lambda device=None: (8, 0)
     block_table.BlockTables._make_ptr_tensor = make_ptr_tensor
     attention.install()
-    top_k_top_p.install()
 
 
 def kv_cache_bytes(budget, held, available, limit):
@@ -161,8 +162,8 @@ class AppleGPUWorker(WorkerBase):
                            size / 2**30, available / 2**30)
         return size
 
-    def get_kv_cache_spec(self):
-        return self.model_runner.get_kv_cache_spec()
+    def get_kv_cache_layer_configs(self):
+        return self.model_runner.get_kv_cache_layer_configs()
 
     def update_max_model_len(self, max_model_len):
         """Takes the max_model_len that vLLM fits to the KV cache when the
@@ -198,9 +199,6 @@ class AppleGPUWorker(WorkerBase):
     def get_model(self):
         return self.model_runner.get_model()
 
-    def get_cache_block_size_bytes(self):
-        return sum(spec.page_size_bytes for spec in self.get_kv_cache_spec().values())
-
     def get_supported_tasks(self):
         return self.model_runner.get_supported_tasks()
 
@@ -215,6 +213,22 @@ class AppleGPUWorker(WorkerBase):
 
     def check_health(self):
         torch.mps.synchronize()
+
+    def probe_forward(self):
+        """Runs one decode step on dummy inputs, for the server's
+        /health_generate. Returns None, or the error as a string, because
+        vLLM needs an answer from the worker in both cases."""
+        try:
+            with set_current_vllm_config(self.vllm_config):
+                self.model_runner._dummy_run(self.model_runner.decode_query_len,
+                                             uniform_decode=True)
+            torch.mps.synchronize()
+        except Exception as error:
+            logger.exception("The forward probe failed")
+            # The dummy run turns the connector off, and the server goes on.
+            self.model_runner.kv_connector.set_disabled(False)
+            return repr(error)
+        return None
 
     def add_lora(self, lora_request):
         raise NotImplementedError("the Tritonite platform has no LoRA")

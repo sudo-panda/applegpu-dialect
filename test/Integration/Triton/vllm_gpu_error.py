@@ -1,8 +1,9 @@
-# Checks that the vLLM worker's event raises the error of a failed command
-# buffer, with the library of gpu_error.py and without it. The GPU fails for
-# real: a wait for an event value that nothing signals ends in Metal's GPU
-# timeout, after about 5 seconds. As in vLLM, the results are copied on a second
-# MPS stream, and the next step is already queued.
+# Checks that vLLM's AsyncOutput, which waits for the results of a step, raises
+# the error of a failed command buffer after the worker's install(), with the
+# library of gpu_error.py and without it. The GPU fails for real: a wait for an
+# event value that nothing signals ends in Metal's GPU timeout, after about 5
+# seconds. As in vLLM, the results are copied on a second MPS stream, and the
+# next step is already queued.
 #
 # REQUIRES: tritonite, vllm, mps, vllm-tritonite
 # RUN: %triton_python -m tritonite.vllm_plugin.gpu_error
@@ -16,10 +17,12 @@ import os
 import sys
 
 import torch
+from vllm.v1.outputs import ModelRunnerOutput
+from vllm.v1.worker.gpu.async_utils import AsyncOutput
+from vllm.v1.worker.gpu.sample.output import SamplerOutput
 
 from tritonite.driver import objc_send
-from tritonite.vllm_plugin import gpu_error
-from tritonite.vllm_plugin.worker import CheckedEvent
+from tritonite.vllm_plugin import gpu_error, worker
 
 POINTER = ctypes.c_void_p
 ENCODE_WAIT = ctypes.CFUNCTYPE(None, POINTER, POINTER, POINTER, ctypes.c_uint64)
@@ -56,6 +59,7 @@ def break_waits():
 
 if sys.argv[1] == "fallback":
     gpu_error.load = lambda: None
+worker.install()
 print("library loaded:", gpu_error.load() is not None)
 # LIBRARY: library loaded: True
 # FALLBACK: library loaded: False
@@ -66,39 +70,32 @@ copies = torch.Stream("mps")
 
 
 def queue_step(fail):
-    """Queues one step as vLLM does, without a wait. Its command buffer fails
-    if `fail`. Returns the result, the event that says when it is ready, and the
-    GPU tensor. The caller must keep that tensor until then, as vLLM does.
-    Otherwise the next step reuses its memory before the copy has run."""
-    x = torch.zeros(8, device="mps")
+    """Queues one step that samples token 1, without a wait. Its command buffer
+    fails if `fail`. Returns vLLM's output of the step."""
+    tokens = torch.zeros((1, 1), dtype=torch.int64, device="mps")
+    sampled = torch.ones(1, dtype=torch.int32, device="mps")
     start = torch.Event("mps")
     start.record(main)
     broken[0] = fail
     start.wait(main)
     broken[0] = False
-    x += 1
-
-    torch.accelerator.set_stream(copies)
-    copies.wait_stream(main)
-    result = x.to("cpu", non_blocking=True)
-    done = CheckedEvent(blocking=True)
-    done.record(copies)
-    torch.accelerator.set_stream(main)
-    return result, done, x
+    tokens += 1
+    sampler_output = SamplerOutput(tokens, None, None, sampled, torch.zeros_like(sampled))
+    return AsyncOutput(ModelRunnerOutput(req_ids=["request"]), sampler_output, sampled, main,
+                       copies, check_ep_fault=False, pending_aux_output=None)
 
 
 # Queues a step that fails behind a step that works. With the library, the wait
 # for the first step ends before the second one fails. Without it, that wait
 # covers both steps, so it raises the error of the second one.
 steps = [queue_step(fail=False), queue_step(fail=True)]
-for number, (result, done, _) in enumerate(steps, 1):
+for number, step in enumerate(steps, 1):
     try:
-        done.synchronize()
-        print(f"step {number}: {result[0].item()}")
+        print(f"step {number}: {step.get_output().sampled_token_ids}")
     except RuntimeError as error:
         print(f"step {number} raised: {error}")
         break
-# LIBRARY-NEXT: step 1: 1.0
+# LIBRARY-NEXT: step 1: {{\[\[1\]\]}}
 # LIBRARY-NEXT: step 2 raised: {{.*}}GPU Timeout Error
 # FALLBACK-NEXT: step 1 raised: {{.*}}GPU Timeout Error
 

@@ -31,8 +31,7 @@ class AppleGPUPlatform(Platform):
 
     @classmethod
     def num_compute_units(cls, device_id: int = 0) -> int:
-        """Gives the number of GPU cores. vLLM launches at most one program of
-        its top-k and top-p kernel for each, with a scratch row per program."""
+        """Gives the number of GPU cores, from which vLLM sizes some launches."""
         return torch.backends.mps.get_core_count()
 
     @classmethod
@@ -65,8 +64,9 @@ class AppleGPUPlatform(Platform):
         custom ops after this call but before check_and_update_config, and
         disables them all, the RoPE kernel included, for torch.compile."""
         from vllm.config.compilation import CompilationMode
+        from vllm.config.utils import is_runtime_default
 
-        if vllm_config.compilation_config.mode is None:
+        if is_runtime_default(vllm_config.compilation_config.mode):
             vllm_config.compilation_config.mode = CompilationMode.NONE
 
     @classmethod

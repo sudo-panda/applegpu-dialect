@@ -1,7 +1,7 @@
 # Checks that vLLM's sampler functions give on MPS tensors what a torch
 # reference gives on the CPU, with the types and table sizes of vLLM's model
 # runner. The references follow the definition of each sampling option, in f64
-# where the kernels round. vllm_top_k_top_p_launch.py checks top-k and top-p,
+# where the kernels round. vllm_top_k_top_p.py checks top-k and top-p,
 # and bincount_launch.py checks the token counts that the penalties read.
 #
 # REQUIRES: apple-triton-plugin, tritonite, vllm, mps

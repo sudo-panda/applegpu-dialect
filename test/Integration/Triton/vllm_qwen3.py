@@ -3,7 +3,8 @@
 # Triton kernels compile with Tritonite. Greedy decoding is checked against
 # Hugging Face transformers in f32 on the CPU, fed the same tokens: each of
 # vLLM's tokens must be within TOL of the best f32 logit. Random sampling with
-# top_k = 1 leaves only the best token, so it must pass the same check.
+# top_k = 1 leaves only the best token, so it must pass the same check. The probe
+# of the server's /health_generate must work between requests.
 #
 # REQUIRES: apple-triton-plugin, tritonite, vllm, mps, vllm-tritonite, qwen3-0.6b
 # RUN: rm -rf %t
@@ -53,6 +54,8 @@ def serve():
         outs = llm.generate(PROMPTS, SamplingParams(max_tokens=24, **options))
         results += [(list(o.prompt_token_ids), list(o.outputs[0].token_ids), o.outputs[0].text)
                     for o in outs]
+        llm.llm_engine.model_executor.probe_forward()
+        print("probe: ok")
     del llm
     gc.collect()
     torch.mps.empty_cache()
@@ -91,6 +94,7 @@ sys.exit(0 if ok else 1)
 # other than 0 and 1. The kernels for those compile only if the worker warms up
 # the sampler. The names print in alphabetical order.
 # CHECK: platform: AppleGPUPlatform
+# CHECK-COUNT-2: probe: ok
 # CHECK: compiled by applegpu:
 # CHECK-SAME: _apply_write_kernel
 # CHECK-SAME: _bad_words_kernel
@@ -106,7 +110,6 @@ sys.exit(0 if ok else 1)
 # CHECK-SAME: _prepare_prefill_inputs_kernel
 # CHECK-SAME: _temperature_kernel
 # CHECK-SAME: _topk_log_softmax_kernel
-# CHECK-SAME: _topk_topp_kernel
 # CHECK-SAME: kernel_unified_attention
 # CHECK-SAME: reshape_and_cache_kernel_flash
 # CHECK-SAME: rms_norm_kernel

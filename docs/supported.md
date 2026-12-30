@@ -113,7 +113,7 @@ These kernels run this way:
 
 Tritonite is also a vLLM platform plugin, named `tritonite`. With it, vLLM serves Qwen3-0.6B on PyTorch's MPS device, without vllm-metal. When vllm-metal is installed too, pick this platform with `VLLM_PLUGINS=tritonite`.
 
-- **What compiles with this backend**: vLLM's own Triton attention, its KV-cache write and 10 of its model runner's Triton kernels. So do the platform's own two Triton kernels, for RMSNorm and for rotary position embeddings (RoPE). The rest is vLLM's PyTorch code.
+- **What compiles with this backend**: vLLM's own Triton attention, its KV-cache write and 8 of its model runner's Triton kernels, besides the sampler's. So do the platform's own two Triton kernels, for RMSNorm and for rotary position embeddings (RoPE). The rest is vLLM's PyTorch code.
 - **Attention**: the platform launches vLLM's kernel with its own sizes for two kinds of batches. Both need 16-bit types and a head size of at most 128. All other batches keep vLLM's sizes.
   - When each sequence has one new token: 8 query rows, tiles of 32 KV tokens and at most 4 segments. This needs at most 8 query heads per KV head. With `VLLM_BATCH_INVARIANT=1`, these batches keep these sizes, because the output of a request does not depend on them.
   - When the new tokens fill at least 4 programs of 32 query rows per sequence, as a mean: 32 query rows and tiles of 16 KV tokens. With 2 query heads per KV head, this is a mean of 64 new tokens. With `VLLM_BATCH_INVARIANT=1`, these batches keep vLLM's sizes.
@@ -121,21 +121,17 @@ Tritonite is also a vLLM platform plugin, named `tritonite`. With it, vLLM serve
 - **RoPE**: the kernel serves vLLM's plain `RotaryEmbedding`, for whole heads whose size is a power of two, in bf16, f16 and f32. Its scaled variants, such as Llama 3's, and all other cases use vLLM's PyTorch code. When the kernel is on, the platform rejects a `max_model_len` above the number of positions in the model's RoPE cache. When it is off, the platform only warns.
 - **Output**: greedy output agrees with Hugging Face transformers in f32.
 
-Requests also use the sampler's Triton kernels, which compile with this backend too. The server compiles them when it starts. `test/Integration/Triton/vllm_sampler_launch.py` compares the results of vLLM's sampler functions with a torch reference on the CPU. Two kernels have a test of their own.
+Requests also use the sampler's Triton kernels, which compile with this backend too. The server compiles them when it starts. `test/Integration/Triton/vllm_sampler_launch.py` compares the results of vLLM's sampler functions with a torch reference on the CPU. The token counts, and top-k with top-p, have tests of their own.
 
 | Requests with | Sampler kernels | Check |
 |---|---|---|
 | Any temperature | `_temperature_kernel`, `_gumbel_sample_kernel` and `_gumbel_combine_kernel` | The scaled logits, and the sampled tokens for given seeds and positions. |
 | `min_p` | `_min_p_kernel` | The kept logits. |
 | Penalties (repetition, presence or frequency) | `_bincount_kernel` and `_penalties_kernel` | The changed logits, also with draft tokens. `bincount_launch.py` checks the token counts. |
-| `top_k` or `top_p`, which the defaults of Qwen3-0.6B set | `_topk_topp_kernel` | `vllm_top_k_top_p_launch.py` compares the kept logits with an f64 reference, also under a grammar mask. |
+| `top_k` or `top_p`, which the defaults of Qwen3-0.6B set | None: vLLM's PyTorch code, because its Triton kernel runs only on CUDA and AMD GPUs | `vllm_top_k_top_p.py` compares the kept logits with an f64 reference, also with equal logits and under a grammar mask. |
 | A logit bias, allowed tokens or a minimum number of tokens | `_bias_kernel` | The changed logits. |
 | Bad words | `_bad_words_kernel` | The masked tokens, also with draft tokens. |
 | Log probabilities | `_topk_log_softmax_kernel`, `_ranks_kernel` and `_fill_logprob_token_ids_kernel` | The log probabilities and the ranks, from f32 and bf16 logits. |
-
-The platform launches vLLM's top-k and top-p kernel with tiles of 4096 logits. vLLM's own tiles of 8192 need 64 KB of threadgroup memory, and Apple GPUs allow 32 KB.
-
-Top-p without top-k can keep a few more or fewer tokens than an exact top-p. This comes from vLLM's algorithm, which stops its search for the cutoff after 18 steps. The tokens in question have probabilities close to the cutoff.
 
 ## Not supported yet
 
