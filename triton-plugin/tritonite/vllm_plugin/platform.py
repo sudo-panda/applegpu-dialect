@@ -107,10 +107,6 @@ class AppleGPUPlatform(Platform):
         # TRITON_ATTN needs KV-cache blocks of a multiple of 16 tokens.
         if not cache.user_specified_block_size and cache.num_gpu_blocks is None:
             cache.block_size = 16
-        # Async scheduling overlaps steps on separate streams, and MPS has one
-        # queue.
-        if vllm_config.scheduler_config.async_scheduling is None:
-            vllm_config.scheduler_config.async_scheduling = False
         if parallel.worker_cls == "auto":
             parallel.worker_cls = "tritonite.vllm_plugin.worker.AppleGPUWorker"
         if parallel.distributed_executor_backend in ("auto", None):
