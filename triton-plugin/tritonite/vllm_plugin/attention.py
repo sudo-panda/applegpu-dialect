@@ -7,7 +7,9 @@ from vllm.v1.attention.ops import triton_unified_attention
 # program then holds only the query heads of one KV head for that token, and
 # masks its other rows. 8 is the fewest rows that a simdgroup_matrix dot takes.
 DECODE_ROWS = 8
-# Gives the KV tokens in a tile of such a program.
+# Gives the KV tokens in a tile of such a program. vLLM's batch-invariant mode
+# needs the tile of vLLM's 2-D launch here, because mixed batches get that one,
+# and another tile changes the rounding.
 DECODE_TILE = 32
 # Gives the most segments that split one sequence.
 SEGMENTS = 4

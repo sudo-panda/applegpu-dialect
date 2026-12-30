@@ -129,6 +129,7 @@ What is built next, in order, and why. Each step ends with the check that shows 
                 | vllm-metal | 14.3 | 21.1 | 2279 |
 
               - In each round, the decode steps are faster than with vLLM's launch and than vllm-metal's. The change does not touch the prefill, so its row shows only noise between the first two arms.
+              - **Tested** on 2026-12-30 by hand on an M4: with `VLLM_BATCH_INVARIANT=1`, a decoding request gives the same bits alone (8 rows) and beside a short prompt (vLLM's 16 rows). This holds for 1, 2, 4 and 8 query heads per KV head and 4 context lengths. With tiles of 16 KV tokens instead of 32, up to 20% of the elements differ.
               - The prefill launch. Done: when the new tokens fill at least 4 programs of 32 query rows per sequence, as a mean, the platform launches the same kernel with 32 query rows and KV tiles of 16, instead of 16 and 32.
               - **Tested** on 2026-12-29 by hand on an M4, on AC power: GPU time per call in ms with Qwen3-0.6B's shapes in bf16, medians of 5. All tokens are new, except in the last two rows:
 

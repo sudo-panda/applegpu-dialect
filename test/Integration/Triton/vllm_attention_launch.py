@@ -3,7 +3,8 @@
 # of 2 query heads). A batch with many new tokens gets 32 rows (16 tokens), and
 # any other batch keeps vLLM's launch. Each output matches a torch attention
 # over the same paged KV cache, within the bound of the kernel's two roundings
-# to bf16 (paged_attention.check).
+# to bf16 (paged_attention.check). In vLLM's batch-invariant mode, a decoding
+# sequence gives the same bits alone and beside a prompt, as the mode promises.
 #
 # REQUIRES: apple-triton-plugin, tritonite, vllm, mps, vllm-tritonite
 # RUN: rm -rf %t
@@ -11,6 +12,7 @@
 # RUN:     VLLM_PLUGINS=tritonite %triton_python %s | FileCheck %s
 
 import sys
+import types
 
 import torch
 from vllm.v1.attention.ops import triton_unified_attention
@@ -115,6 +117,26 @@ passed &= check_batch("3-D multi-token", [8, 3, 5], [37, 300, 5])
 # CHECK-NEXT: reduce_segments[16, 16] BLOCK_Q=8 TILE_SIZE=16 NUM_SEGMENTS_PER_SEQ=16
 # CHECK-NEXT: 3-D multi-token: ok
 # CHECK-NEXT: 3-D multi-token: RMS error {{[0-9.]+}} times
+
+# In batch-invariant mode, the output of a sequence must not depend on the
+# rest of its batch. Alone, the sequence gets programs of 8 rows, and beside a
+# prompt vLLM's 16. The bits match because both have KV tiles of 32 tokens.
+triton_unified_attention.is_batch_invariant = True
+print("batch-invariant decode:")
+mixed = paged_attention.make_batch([1, 20], [333, 40])
+alone = types.SimpleNamespace(
+    query=mixed.query[:1], key_cache=mixed.key_cache, value_cache=mixed.value_cache,
+    table=mixed.table[:1], starts=mixed.starts[:2], seq_lens=mixed.seq_lens[:1])
+outputs = [paged_attention.launch(alone, [1], [333]).cpu(),
+           paged_attention.launch(mixed, [1, 20], [333, 40]).cpu()[:1]]
+triton_unified_attention.is_batch_invariant = False
+same = torch.equal(*outputs)
+print("same bits:", same)
+passed &= same
+# CHECK-NEXT: batch-invariant decode:
+# CHECK-NEXT: kernel_unified_attention[1, 8] BLOCK_M=8 BLOCK_Q=4 TILE_SIZE=32 NUM_SEGMENTS_PER_SEQ=1
+# CHECK-NEXT: kernel_unified_attention[4, 8] BLOCK_M=16 BLOCK_Q=8 TILE_SIZE=32 NUM_SEGMENTS_PER_SEQ=1
+# CHECK-NEXT: same bits: True
 
 
 def changes(tokens=8, dtype=torch.bfloat16, heads=2, head_size=128, use_td=False):
