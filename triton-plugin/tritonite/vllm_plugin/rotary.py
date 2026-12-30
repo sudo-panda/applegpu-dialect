@@ -4,7 +4,11 @@ kernel. Importing this module registers it with vLLM."""
 import torch
 import triton
 import triton.language as tl
+from vllm.logger import init_logger
 from vllm.model_executor.layers.rotary_embedding.base import RotaryEmbedding
+
+# vLLM prints only the messages of loggers under "vllm".
+logger = init_logger("vllm.tritonite")
 
 DTYPES = (torch.bfloat16, torch.float16, torch.float32)
 
@@ -52,6 +56,12 @@ class AppleGPURotaryEmbedding(RotaryEmbedding):
                 and self.rotary_dim == self.head_size == 2 * half
                 and half & (half - 1) == 0)
 
+    def is_on(self):
+        """Returns whether vLLM sends this layer's calls to forward_oot. vLLM
+        decides it once, from the custom_ops of the engine that makes the
+        layer, and later engines can reuse the layer."""
+        return self._forward_method == self.forward_oot
+
     def supports(self, positions, query, key):
         """Returns whether rope_kernel can rotate these tensors."""
         return (key is not None
@@ -81,11 +91,16 @@ class AppleGPURotaryEmbedding(RotaryEmbedding):
 def check_cache_size(model, max_model_len):
     """Rejects a model whose RoPE cache has fewer than `max_model_len`
     positions. rope_kernel does not check its positions, since reading them on
-    the CPU would make each launch wait for the GPU. Skips layers that never
-    use the kernel, such as those that rotate a part of each head for images."""
+    the CPU would make each launch wait for the GPU. Only warns when the kernel
+    is off, since vLLM's PyTorch code raises an error past the cache. Skips
+    layers that rotate a part of each head, as for images."""
     for module in model.modules():
         if isinstance(module, AppleGPURotaryEmbedding) and module.supports_heads():
             size = module.cos_sin_cache.shape[0]
-            if max_model_len > size:
-                raise ValueError(f"max_model_len={max_model_len} is larger than the {size} "
-                                 "positions of the model's RoPE cache")
+            if max_model_len <= size:
+                continue
+            message = (f"max_model_len={max_model_len} is larger than the {size} "
+                       "positions of the model's RoPE cache")
+            if module.is_on():
+                raise ValueError(message)
+            logger.warning("%s. A longer request fails while the engine runs.", message)
