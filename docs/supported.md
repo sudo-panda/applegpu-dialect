@@ -83,31 +83,24 @@ These compile to MSL in Triton's process and run on the GPU:
 - a tile's column sums and row maxima;
 - a kernel whose programs return early.
 
-The test harness `test/runners/run_kernel.py` loads a compiled kernel's MSL with `torch.mps.compile_shader`. It runs the kernel on PyTorch's MPS tensors, with the arguments bound as the JSON says, and compares the results with torch on the CPU. These pass through it:
+These pass through the test harness `test/runners/run_kernel.py`, which compares the results with torch on the CPU:
 
 - vector add in f32, f16 and bf16;
 - a logical not on bool tensors;
-- vLLM's attention, with Qwen3-0.6B's shapes in bf16: `kernel_unified_attention` in its 2-D and 3-D modes, the 3-D mode followed by `reduce_segments`. It matches a torch attention over the same paged KV cache within its rounding to bf16.
-
-vLLM's KV-cache write, `reshape_and_cache_kernel_flash`, runs with Qwen3-0.6B's shapes in bf16 and f16. It puts each token's key and value into its slot of the paged KV cache, skips padding tokens, and matches torch's copy exactly.
+- vLLM's attention (`kernel_unified_attention` in its 2-D and 3-D modes, and `reduce_segments`), with Qwen3-0.6B's shapes in bf16. It matches a torch attention over the same paged KV cache within its rounding to bf16;
+- vLLM's KV-cache write (`reshape_and_cache_kernel_flash`), with Qwen3-0.6B's shapes in bf16 and f16. It matches torch's copy exactly.
 
 ## Tritonite, the Triton backend
 
-Tritonite makes Triton itself compile and launch kernels for Apple GPUs. A plain `kernel[grid](...)` call on PyTorch's MPS tensors does these steps:
-
-1. It compiles the kernel in Triton's process and stores it in Triton's cache.
-2. It loads the MSL with `torch.mps.compile_shader`.
-3. It runs the kernel on PyTorch's MPS stream.
-
-These kernels run this way:
+With Tritonite, a plain `kernel[grid](...)` call on PyTorch's MPS tensors compiles the kernel in Triton's process, stores it in Triton's cache, and runs it on PyTorch's MPS stream. These kernels run this way:
 
 - **Vector add** in f32, f16 and bf16.
 - **A kernel that stores `tl.num_programs`** of a 3-D grid.
-- **A plain GEMM**, Triton's matmul tutorial, with bf16 or f16 inputs and an f32 accumulator. It runs on `simdgroup_matrix` and on FMA dots. It matches `torch.matmul` within its rounding, also for sizes that are not multiples of its blocks.
-- **Atomics**: a masked histogram, the bit mask of vLLM's `_bincount_kernel`, and signed maxima and minima. Also f32 sums, one add per program, and the old values that an add returns. All equal torch.
-- **vLLM's `bincount`**, which launches `_bincount_kernel` on blocks of 1024 tokens. It gives torch's prompt bit masks and output token counts.
-- **A kernel that uses a table of GPU addresses** to read and write MPS tensors. `pointer_table` in `tritonite/driver.py` builds the table. Each launch makes those tensors resident first, so Metal's shader validation reports nothing.
-- **vLLM's attention wrapper**, `unified_attention`, called with MPS tensors as vLLM's Triton attention backend calls it. Its 2-D and 3-D modes, with Qwen3-0.6B's shapes in bf16, match a torch attention over the same paged KV cache within their rounding to bf16.
+- **A plain GEMM**, Triton's matmul tutorial, with bf16 or f16 inputs and an f32 accumulator. It runs on `simdgroup_matrix` and on FMA dots, also for sizes that are not multiples of its blocks.
+- **Atomics**: a masked histogram, the bit mask of vLLM's `_bincount_kernel`, and signed maxima and minima. Also f32 sums, one add per program, and the old values that an add returns.
+- **vLLM's `bincount`**, on blocks of 1024 tokens.
+- **A kernel that uses a table of GPU addresses** to read and write MPS tensors. `pointer_table` in `tritonite/driver.py` builds the table.
+- **vLLM's attention wrapper**, `unified_attention`, in its 2-D and 3-D modes, with Qwen3-0.6B's shapes in bf16.
 
 ## vLLM platform
 
@@ -121,7 +114,7 @@ Tritonite is also a vLLM platform plugin, named `tritonite`. With it, vLLM serve
 - **RoPE**: the kernel serves vLLM's plain `RotaryEmbedding`, for whole heads whose size is a power of two, in bf16, f16 and f32. Its scaled variants, such as Llama 3's, and all other cases use vLLM's PyTorch code. When the kernel is on, the platform rejects a `max_model_len` above the number of positions in the model's RoPE cache. When it is off, the platform only warns.
 - **Output**: greedy output agrees with Hugging Face transformers in f32.
 
-Requests also use the sampler's Triton kernels, which compile with this backend too. The server compiles them when it starts. `test/Integration/Triton/vllm_sampler_launch.py` compares the results of vLLM's sampler functions with a torch reference on the CPU. The token counts, and top-k with top-p, have tests of their own.
+The sampler's Triton kernels compile with this backend too, when the server starts. `test/Integration/Triton/vllm_sampler_launch.py` compares their results with a torch reference on the CPU.
 
 | Requests with | Sampler kernels | Check |
 |---|---|---|
@@ -151,4 +144,4 @@ Requests also use the sampler's Triton kernels, which compile with this backend 
   - `math.erf` (`tl.math.erf`);
   - shuffles and SIMD-group reductions of `bf16` and of 64-bit integers, because MSL has none.
 
-"Gaps to fix when a kernel needs them" in the [plan](plan.md) has more about some of these.
+"Gaps to fix when a kernel needs them" in the [plan](plan.md) has more.
