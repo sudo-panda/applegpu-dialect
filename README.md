@@ -28,7 +28,7 @@ print(kernel.asm["msl"].decode())  # the generated Metal
 Or serve a model with vLLM:
 
 ```sh
-VLLM_PLUGINS=tritonite vllm serve Qwen/Qwen3-0.6B --max-model-len 4096 --generation-config vllm
+VLLM_PLUGINS=tritonite vllm serve Qwen/Qwen3-0.6B --max-model-len 4096
 ```
 
 ## How it works
@@ -41,13 +41,12 @@ The dialect does not depend on Triton, so standard MLIR can use it too, through 
 
 ## What works today
 
-- **vLLM:** attention, the KV-cache write and 10 of the model runner's Triton kernels compile with this backend. Greedy output agrees with Hugging Face transformers in f32.
+- **vLLM:** attention, the KV-cache write, RMSNorm, rotary position embeddings, the sampler's Triton kernels and 8 others of the model runner compile with this backend. Greedy output agrees with Hugging Face transformers in f32.
 - **Triton:** loads and stores, reductions, loops, atomics and matrix multiplications, launched on PyTorch's MPS stream.
-- **Speed:** on an M4, Tritonite takes 1.15 to 1.38 times as long per output token as vllm-metal on the same PyTorch backend. See the [benchmark results](benchmarks/results/m4-16gb.md).
+- **Speed:** on an M4, Tritonite serves Qwen3-0.6B about as fast as vllm-metal on the same PyTorch backend: its median time per output token is 2 to 3% lower. See the [benchmark results](benchmarks/results/m4-16gb.md).
 
 Not yet:
 
-- Requests with `top_k` or `top_p` fail. The model's defaults set both, so the server needs `--generation-config vllm`.
 - Triton's autotuner does not run.
 - Some types and operations are missing.
 

@@ -1210,6 +1210,35 @@ private:
     return success();
   }
 
+  // Prints arith.fptoui and arith.fptosi as MSL's conversion: uint(x), or
+  // as_type<uint>(int(x)) for fptosi. MSL rounds toward zero, as the ops do.
+  // NaN and values that do not fit need no care, since they give poison.
+  LogicalResult emitFloatToInt(Operation *op) {
+    Type from = op->getOperand(0).getType();
+    Type to = op->getResult(0).getType();
+    Type element = getElementTypeOrSelf(to);
+    FailureOr<std::string> mslName = mslType(to);
+    // Results are i32 and i64. i1 fails, since bool(0.5) is true and fptoui
+    // gives 0. i8 and i16 fail, since no GPU test checks their conversion.
+    if (!isArithmeticInteger(element) || failed(mslType(from)) ||
+        failed(mslName))
+      return op->emitError()
+             << "unsupported cast from " << from << " to " << to;
+    if (failed(emitDeclaration(op)))
+      return failure();
+    std::string value = names[op->getOperand(0)];
+    if (isa<arith::FPToUIOp>(op)) {
+      os << *mslName << "(" << value << ");\n";
+      return success();
+    }
+    std::string signedName = signedType(element).str();
+    if (auto vec = dyn_cast<VectorType>(to))
+      signedName += std::to_string(vec.getDimSize(0));
+    os << "as_type<" << *mslName << ">(" << signedName << "(" << value
+       << "));\n";
+    return success();
+  }
+
   LogicalResult emitOp(Operation &op) {
     return llvm::TypeSwitch<Operation *, LogicalResult>(&op)
         .Case<gpu::ThreadIdOp>([&](gpu::ThreadIdOp id) {
@@ -1387,6 +1416,8 @@ private:
             [&](Operation *op) { return emitFloatCast(op); })
         .Case<arith::SIToFPOp, arith::UIToFPOp>(
             [&](Operation *op) { return emitIntToFloat(op); })
+        .Case<arith::FPToSIOp, arith::FPToUIOp>(
+            [&](Operation *op) { return emitFloatToInt(op); })
         .Case<memref::LoadOp>([&](memref::LoadOp load) -> LogicalResult {
           if (load.getIndices().size() != 1)
             return load.emitError("only 1-D loads are supported");

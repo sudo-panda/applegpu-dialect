@@ -267,6 +267,33 @@ module attributes {gpu.container_module} {
 
 // -----
 
+// arith.fptoui gives 0 for 0.5, while MSL's bool(0.5) is true.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @fptoui_bool(%x: f32) kernel {
+      // expected-error @+1 {{unsupported cast from 'f32' to 'i1'}}
+      %p = arith.fptoui %x : f32 to i1
+      gpu.return
+    }
+  }
+}
+
+// -----
+
+// Floats do not convert to i8 and i16, because no GPU test checks MSL's
+// conversion to them.
+module attributes {gpu.container_module} {
+  gpu.module @kernels {
+    gpu.func @fptosi_short(%x: f32) kernel {
+      // expected-error @+1 {{unsupported cast from 'f32' to 'i16'}}
+      %a = arith.fptosi %x : f32 to i16
+      gpu.return
+    }
+  }
+}
+
+// -----
+
 // MSL has no double.
 module attributes {gpu.container_module} {
   gpu.module @kernels {

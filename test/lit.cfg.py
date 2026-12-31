@@ -71,6 +71,9 @@ if metal_validation == "shader":
         "MTL_SHADER_VALIDATION": "1",
         "MTL_SHADER_VALIDATION_REPORT_TO_STDERR": "1",
     })
+    # lit cuts the stderr of each command at output_limit characters, 10240 by
+    # default. That would hide the reports after the cut from the test format.
+    lit_config.params["output_limit"] = str(sys.maxsize)
     config.test_format = MetalValidationTest()
 elif metal_validation == "api":
     config.environment["MTL_DEBUG_LAYER"] = "1"

@@ -1,11 +1,12 @@
-"""Makes batches for vLLM's paged attention, and checks an attention output
-against torch."""
+"""Makes batches for vLLM's paged attention, runs vLLM's attention wrapper on
+them, and checks an attention output against torch."""
 
 import types
 
 import torch
 
 import run_kernel
+import triton_to_ttgir
 
 # Qwen3-0.6B's attention: bf16, 16 query heads and 8 KV heads of 128
 # elements, KV blocks of 16 tokens, and a softmax scale of 128^-0.5.
@@ -67,6 +68,55 @@ def make_batch(query_lens, seq_lens):
         seq_lens=torch.tensor(seq_lens, dtype=torch.int32))
     batch.expected, batch.weighted = reference(batch, query_lens, seq_lens, starts)
     return batch
+
+
+def launch(batch, query_lens, seq_lens):
+    """Calls vLLM's unified_attention on a batch of make_batch(query_lens,
+    seq_lens), as TritonAttentionImpl.forward does for Qwen3-0.6B, and returns
+    the output. It starts as NaN, as do the segment buffers, so that an element
+    that no program stores fails the check."""
+    # Adds an inactive Triton backend named "cpu" before vLLM's import, because
+    # vLLM's macOS wheel turns Triton off without one.
+    triton_to_ttgir.keep_vllm_triton_on()
+    from vllm.v1.attention.backends.triton_attn import (
+        MIN_LAUNCH_GRID_SIZE_2D, NUM_PAR_SOFTMAX_SEGMENTS)
+    from vllm.v1.attention.ops import triton_unified_attention
+
+    # The values of TritonAttentionMetadataBuilder: a threshold of 16 sequences
+    # (128 / 8 KV heads) for the 3-D mode, and segment buffers for 16 sequences
+    # of 8 tokens, as vLLM allocates them with 7 speculative tokens.
+    threshold = MIN_LAUNCH_GRID_SIZE_2D // KV_HEADS
+    segments = (threshold * triton_unified_attention.MAX_3D_QUERY_LEN, Q_HEADS,
+                NUM_PAR_SOFTMAX_SEGMENTS)
+    query, table, starts, seq_lens_mps = (
+        t.to("mps") for t in (batch.query, batch.table, batch.starts, batch.seq_lens))
+    # The cache as forward receives it, one tensor of [blocks, 8 KV heads,
+    # 16 slots, 2 x 128], and forward's transpose and split into keys and
+    # values. So the values start 128 elements into the storage, and the
+    # strides are not those of a contiguous cache.
+    kv_cache = torch.cat([batch.key_cache, batch.value_cache], dim=-1).transpose(1, 2)
+    kv_cache = kv_cache.contiguous().to("mps")
+    key_cache, value_cache = kv_cache.transpose(1, 2).split(HEAD_SIZE, dim=-1)
+    output = torch.full_like(query, float("nan"))
+    # The FP8 scales: a 1.0 expanded to [sequences, 8 KV heads].
+    scale = torch.tensor(1.0, device="mps").expand(len(seq_lens), KV_HEADS)
+    # Qwen3-0.6B has no sliding window, soft cap, ALiBi, sinks or FP8. Triton
+    # turns each None argument into a constant that the compiled kernel does
+    # not take, and the driver binds the other arguments by their names.
+    triton_unified_attention.unified_attention(
+        q=query, k=key_cache, v=value_cache, out=output, cu_seqlens_q=starts,
+        max_seqlen_q=max(query_lens), seqused_k=seq_lens_mps, max_seqlen_k=max(seq_lens),
+        softmax_scale=SCALE, causal=True, alibi_slopes=None,
+        use_alibi_sqrt=False, window_size=(-1, -1), block_table=table, softcap=0,
+        q_descale=None, k_descale=scale, v_descale=scale,
+        seq_threshold_3D=threshold, num_par_softmax_segments=NUM_PAR_SOFTMAX_SEGMENTS,
+        softmax_segm_output=torch.full((*segments, HEAD_SIZE), float("nan"), device="mps"),
+        softmax_segm_max=torch.full(segments, float("nan"), device="mps"),
+        softmax_segm_expsum=torch.full(segments, float("nan"), device="mps"),
+        sinks=None, output_scale=None, mm_prefix_range=None, rswa_prefix_lens=None,
+        rswa_window=None, chunk_lookback=-1, use_td=False,
+        mm_prefix_clamp_sliding_window=False)
+    return output
 
 
 def check(label, output, batch):

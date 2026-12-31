@@ -10,4 +10,4 @@ TRITON_TAG=v3.9.0
 PYTHON_VERSION=3.13
 
 # vllm-metal tag, which --with-vllm installs from its sources.
-VLLM_METAL_TAG=v0.34.0.dev20261119200334
+VLLM_METAL_TAG=v0.36.0.post1

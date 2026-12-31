@@ -78,13 +78,13 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32}
 // -----
 
 // A layout conversion that moves elements between threads, which go through
-// threadgroup memory, where MSL cannot keep i1.
+// threadgroup memory, where MSL cannot keep f64.
 #s = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
 #d = #ttg.blocked<{sizePerThread = [4], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
-  tt.func public @convert_i1_across_threads(%x: tensor<128xi1, #s>) {
+  tt.func public @convert_f64_across_threads(%x: tensor<128xf64, #s>) {
     // expected-error @+1 {{failed to legalize operation 'ttg.convert_layout'}}
-    %y = ttg.convert_layout %x : tensor<128xi1, #s> -> tensor<128xi1, #d>
+    %y = ttg.convert_layout %x : tensor<128xf64, #s> -> tensor<128xf64, #d>
     tt.return
   }
 }
@@ -360,6 +360,41 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32}
     // expected-error @+1 {{failed to legalize operation 'tt.atomic_rmw'}}
     %old = tt.atomic_rmw add, relaxed, gpu, %p, %v : (!tt.ptr<i32>, i32) -> i32
     tt.store %p, %old : !tt.ptr<i32>
+    tt.return
+  }
+}
+
+// -----
+
+// The lowering scans only from the first element to the last.
+#blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @reverse_scan(%v: i32) {
+    %x = tt.splat %v : i32 -> tensor<32xi32, #blocked>
+    // expected-error @+1 {{failed to legalize operation 'tt.scan'}}
+    %sum = "tt.scan"(%x) <{axis = 0 : i32, reverse = true}> ({
+    ^bb0(%a: i32, %b: i32):
+      %s = arith.addi %a, %b : i32
+      tt.scan.return %s : i32
+    }) : (tensor<32xi32, #blocked>) -> tensor<32xi32, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// The lowering keeps one value for each element, not one for each operand.
+#blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func public @scan_of_two_operands(%v: i32) {
+    %x = tt.splat %v : i32 -> tensor<32xi32, #blocked>
+    // expected-error @+1 {{failed to legalize operation 'tt.scan'}}
+    %sum:2 = "tt.scan"(%x, %x) <{axis = 0 : i32, reverse = false}> ({
+    ^bb0(%a0: i32, %a1: i32, %b0: i32, %b1: i32):
+      %s0 = arith.addi %a0, %b0 : i32
+      %s1 = arith.addi %a1, %b1 : i32
+      tt.scan.return %s0, %s1 : i32, i32
+    }) : (tensor<32xi32, #blocked>, tensor<32xi32, #blocked>) -> (tensor<32xi32, #blocked>, tensor<32xi32, #blocked>)
     tt.return
   }
 }

@@ -36,7 +36,7 @@ SIGNATURE = {
     "output_stride_1": "i64", "qq_bias_stride_0": "i64", "rswa_prefix_lens_ptr": "*i32",
     "stride_k_cache_0": "i64", "stride_k_cache_1": "i64", "stride_k_cache_2": "i64",
     "stride_v_cache_0": "i64", "stride_v_cache_1": "i64", "stride_v_cache_2": "i64",
-    "query_start_len_ptr": "*i32", "num_seqs": "i32"}
+    "v_cache_delta": "i64", "query_start_len_ptr": "*i32", "num_seqs": "i32"}
 CONSTEXPRS = {
     "sink_ptr": None, "alibi_slopes_ptr": None, "qq_bias_ptr": None,
     "per_seq_causal_ptr": None, "mm_prefix_range_ptr": None,
@@ -101,8 +101,8 @@ def check_batch(label, query_lens, seq_lens, is_3d=False):
         rswa_prefix_lens_ptr=seq_lens, stride_k_cache_0=key_cache.stride(0),
         stride_k_cache_1=key_cache.stride(1), stride_k_cache_2=key_cache.stride(2),
         stride_v_cache_0=value_cache.stride(0), stride_v_cache_1=value_cache.stride(1),
-        stride_v_cache_2=value_cache.stride(2), query_start_len_ptr=starts,
-        num_seqs=seqs)
+        stride_v_cache_2=value_cache.stride(2), v_cache_delta=0,
+        query_start_len_ptr=starts, num_seqs=seqs)
     # The 2-D mode runs one program for each query block and KV head, over KV
     # tiles of 32 tokens. vLLM's grid, (tokens // 8 + sequences, 8 KV heads),
     # counts more programs than query blocks, and the extra ones return early.

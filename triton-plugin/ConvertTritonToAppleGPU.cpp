@@ -999,9 +999,9 @@ struct ElementwiseOpConversion : ConversionPattern {
   }
 };
 
-// Applies tt.reduce's combine region to `acc` and `cur`, one value per
-// operand each, by cloning its operations. Returns the values that its
-// tt.reduce.return gives.
+// Applies the combine region of a tt.reduce or a tt.scan to `acc` and `cur`,
+// one value per operand each, by cloning its operations. Returns the values
+// that its terminator gives.
 SmallVector<Value> emitCombine(OpBuilder &b, Region &combine, ValueRange acc,
                                ValueRange cur) {
   Block &block = combine.front();
@@ -1177,22 +1177,94 @@ getRegisterPermutation(RankedTensorType srcType, RankedTensorType dstType) {
 }
 
 // Returns the type in which ttg.convert_layout keeps `element` in threadgroup
-// memory: i64 for a pointer (its GPU address), since an !applegpu.ptr cannot
-// point to a pointer, or `element` if an !applegpu.ptr can point to it.
-// Returns null for other types, such as i1.
+// memory: i64 for a pointer (its GPU address), i8 for an i1 (0 or 1), or
+// `element` if an !applegpu.ptr can point to it. Returns null for other types,
+// such as f64, which MSL lacks.
 Type scratchElementType(Type element) {
   if (isa<triton::PointerType>(element))
     return IntegerType::get(element.getContext(), 64);
+  if (element.isInteger(1))
+    return IntegerType::get(element.getContext(), 8);
   if (applegpu::PtrType::isValidPointee(element))
     return element;
   return {};
 }
 
+// The input bits of a layout, by how they move along the axis of a tt.scan.
+// The position along the axis has, from its lowest bit: the chunk bits
+// (adjacent elements in one thread), the lane bits, the warp bits and the
+// block bits (registers again). A segment is what one SIMD-group holds of one
+// block: the elements whose positions differ only in chunk and lane bits.
+struct ScanBits {
+  SmallVector<int> chunk, lane, warp, block;
+  // The register bits that move along other dimensions only.
+  SmallVector<int> other;
+
+  int segmentSizeLog2() const { return chunk.size() + lane.size(); }
+  int numWarps() const { return 1 << warp.size(); }
+  int numSegments() const { return 1 << (warp.size() + block.size()); }
+};
+
+// Returns the ScanBits of `layout`, or std::nullopt when its bits do not have
+// that order along `axis`, or when a bit also moves along another dimension.
+std::optional<ScanBits> getScanBits(const LinearLayout &layout, unsigned axis) {
+  MLIRContext *ctx = layout.getOutDimNames().begin()->getContext();
+  StringAttr kRegister = StringAttr::get(ctx, "register");
+  for (const auto &[inDim, bases] : layout.getBases())
+    for (ArrayRef<int32_t> basis : bases)
+      if (basis[axis] != 0 && numDimsMoved(basis) != 1)
+        return std::nullopt;
+
+  auto axisBits = [&](StringAttr inDim) {
+    SmallVector<int> bits;
+    for (int i = 0; i < layout.getInDimSizeLog2(inDim); ++i)
+      if (layout.getBasis(inDim, i)[axis] != 0)
+        bits.push_back(i);
+    return bits;
+  };
+  int next = 0;
+  // Moves the leading bits of `from` that continue the position to `to`.
+  auto take = [&](StringAttr inDim, SmallVector<int> &from,
+                  SmallVector<int> &to) {
+    while (!from.empty() &&
+           layout.getBasis(inDim, from.front())[axis] == (1 << next)) {
+      to.push_back(from.front());
+      from.erase(from.begin());
+      ++next;
+    }
+  };
+
+  ScanBits bits;
+  StringAttr kLane = StringAttr::get(ctx, "lane");
+  StringAttr kWarp = StringAttr::get(ctx, "warp");
+  SmallVector<int> registers = axisBits(kRegister), lanes = axisBits(kLane),
+                   warps = axisBits(kWarp);
+  take(kRegister, registers, bits.chunk);
+  take(kLane, lanes, bits.lane);
+  take(kWarp, warps, bits.warp);
+  take(kRegister, registers, bits.block);
+  if (!registers.empty() || !lanes.empty() || !warps.empty())
+    return std::nullopt;
+  for (int bit : nonZeroBits(layout, kRegister))
+    if (layout.getBasis(kRegister, bit)[axis] == 0)
+      bits.other.push_back(bit);
+  return bits;
+}
+
+// Returns how many elements a tt.scan keeps in threadgroup memory: the total
+// of each segment, when several SIMD-groups hold parts of the axis.
+unsigned numScanScratchElements(const LinearLayout &layout,
+                                const ScanBits &bits) {
+  return bits.warp.empty()
+             ? 0
+             : layout.getTotalOutDimSize() >> bits.segmentSizeLog2();
+}
+
 // Returns the size in bytes of an op's scratch buffer (the threadgroup memory
-// it uses while it runs) for ModuleAllocation: numScratchElements for
-// tt.reduce and ttg.convert_layout, and Triton's default for other ops.
-// Returns 0 for an op that moves no element, or that the conversion rejects
-// (no layout, or an element without a scratchElementType).
+// it uses while it runs) for ModuleAllocation. Ops that this pass does not
+// lower itself get Triton's default. Returns 0 for an op that moves no
+// element, or that the conversion rejects (no layout, or an element that
+// threadgroup memory cannot keep).
 unsigned scratchSizeInBytes(Operation *op) {
   auto hasLayout = [](Type type) {
     auto tensor = dyn_cast<RankedTensorType>(type);
@@ -1214,6 +1286,15 @@ unsigned scratchSizeInBytes(Operation *op) {
                               triton::gpu::toLinearLayout(convert.getType()),
                               bitwidth) *
            bitwidth / 8;
+  }
+  if (auto scan = dyn_cast<triton::ScanOp>(op)) {
+    auto srcType = cast<RankedTensorType>(scan.getSrcs().front().getType());
+    LinearLayout layout = triton::gpu::toLinearLayout(srcType);
+    std::optional<ScanBits> bits = getScanBits(layout, scan.getAxis());
+    if (!bits || !applegpu::PtrType::isValidPointee(srcType.getElementType()))
+      return 0;
+    return numScanScratchElements(layout, *bits) *
+           srcType.getElementTypeBitWidth() / 8;
   }
   return triton::defaultAllocationAnalysisScratchSizeFn(op);
 }
@@ -1409,11 +1490,293 @@ struct ReduceOpConversion : OpConversionPattern<triton::ReduceOp> {
   const DenseMap<Operation *, int64_t> &scratchOffsets;
 };
 
+// Converts a tt.scan of one operand. Each thread scans its chunks (ScanBits),
+// then lanes exchange chunk totals with gpu.shuffle xor, one lane bit at a
+// time. SIMD-groups share the segment totals through the scratch buffer. Each
+// element then combines with the total of what comes before it. Rejects
+// reverse scans and several operands, which have no lowering.
+struct ScanOpConversion : OpConversionPattern<triton::ScanOp> {
+  ScanOpConversion(const TypeConverter &converter, MLIRContext *ctx,
+                   int threadsPerWarp,
+                   const DenseMap<Operation *, int64_t> &scratchOffsets)
+      : OpConversionPattern(converter, ctx), threadsPerWarp(threadsPerWarp),
+        scratchOffsets(scratchOffsets) {}
+
+  // The combined elements before some element. `exists` says at run time if
+  // there are any, and is null when there always are. A null `value` means
+  // that there never are.
+  struct Prefix {
+    Value value, exists;
+  };
+
+  LogicalResult
+  matchAndRewrite(triton::ScanOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (op.getReverse())
+      return rewriter.notifyMatchFailure(op, "reverse scan");
+    if (op.getSrcs().size() != 1)
+      return rewriter.notifyMatchFailure(op, "several operands");
+    auto srcType = cast<RankedTensorType>(op.getSrcs().front().getType());
+    if (!isa_and_nonnull<triton::gpu::DistributedEncodingTrait>(
+            srcType.getEncoding()))
+      return rewriter.notifyMatchFailure(op, "no distributed layout");
+    unsigned axis = op.getAxis();
+    LinearLayout layout = triton::gpu::toLinearLayout(srcType);
+    std::optional<ScanBits> bits = getScanBits(layout, axis);
+    if (!bits)
+      return rewriter.notifyMatchFailure(op, "axis bits out of order");
+    Type type = srcType.getElementType();
+    if (!applegpu::PtrType::isValidPointee(type))
+      return rewriter.notifyMatchFailure(
+          op, "operand cannot be kept in threadgroup memory");
+
+    Location loc = op.getLoc();
+    Value buffer;
+    if (!bits->warp.empty()) {
+      Value threadgroupMemory = findThreadgroupMemory(op);
+      if (!threadgroupMemory || !scratchOffsets.contains(op))
+        return rewriter.notifyMatchFailure(op, "no threadgroup memory");
+      buffer = emitBuffer(rewriter, loc, threadgroupMemory,
+                          scratchOffsets.lookup(op), type);
+    }
+    Region &region = op.getCombineOp();
+    auto combine = [&](Value acc, Value cur) {
+      return emitCombine(rewriter, region, acc, cur).front();
+    };
+    auto select = [&](Value condition, Value ifTrue, Value ifFalse) -> Value {
+      return arith::SelectOp::create(rewriter, loc, condition, ifTrue, ifFalse);
+    };
+    // Combines `prefix`, when there is one, with `value`.
+    auto addPrefix = [&](Prefix prefix, Value value) {
+      if (!prefix.value)
+        return value;
+      Value combined = combine(prefix.value, value);
+      return prefix.exists ? select(prefix.exists, combined, value) : combined;
+    };
+
+    // The first register of each block of each line. A line is the elements
+    // that differ only along the axis.
+    unsigned numLines = 1u << bits->other.size();
+    unsigned numBlocks = 1u << bits->block.size();
+    unsigned chunkSize = 1u << bits->chunk.size();
+    auto chunkRegister = [&](unsigned line, unsigned block) {
+      return depositBits(line, bits->other) | depositBits(block, bits->block);
+    };
+
+    SmallVector<Value> values = llvm::to_vector(adaptor.getSrcs().front());
+    // Each chunk's prefix within its segment, and its segment's total, at
+    // line * numBlocks + block.
+    SmallVector<Prefix> lanePrefixes;
+    SmallVector<Value> totals;
+    for (unsigned line = 0; line < numLines; ++line) {
+      for (unsigned block = 0; block < numBlocks; ++block) {
+        unsigned first = chunkRegister(line, block);
+        Value total = values[first];
+        for (unsigned k = 1; k < chunkSize; ++k) {
+          Value &value = values[first | depositBits(k, bits->chunk)];
+          value = combine(total, value);
+          total = value;
+        }
+        lanePrefixes.push_back(
+            emitLaneScan(rewriter, loc, combine, select, bits->lane, total));
+        totals.push_back(total);
+      }
+    }
+
+    SmallVector<Prefix> segmentPrefixes = emitSegmentScan(
+        rewriter, loc, combine, select, layout, axis, *bits, buffer, totals);
+
+    for (unsigned line = 0; line < numLines; ++line) {
+      for (unsigned block = 0; block < numBlocks; ++block) {
+        unsigned chunk = line * numBlocks + block;
+        for (unsigned k = 0; k < chunkSize; ++k) {
+          Value &value =
+              values[chunkRegister(line, block) | depositBits(k, bits->chunk)];
+          value = addPrefix(segmentPrefixes[chunk],
+                            addPrefix(lanePrefixes[chunk], value));
+        }
+      }
+    }
+
+    // A register bit that moves nowhere repeats elements.
+    SmallVector<int> distinctBits =
+        nonZeroBits(layout, rewriter.getStringAttr("register"));
+    SmallVector<SmallVector<Value>> results(1);
+    for (unsigned reg = 0; reg < values.size(); ++reg)
+      results.front().push_back(
+          values[depositBits(extractBits(reg, distinctBits), distinctBits)]);
+    rewriter.replaceOpWithMultiple(op, std::move(results));
+    return success();
+  }
+
+  // Emits this thread's number as i32.
+  static Value emitThread(OpBuilder &b, Location loc) {
+    return arith::IndexCastOp::create(
+        b, loc, b.getI32Type(),
+        gpu::ThreadIdOp::create(b, loc, gpu::Dimension::x));
+  }
+
+  // Emits a comparison of the bits `mask` of `x` with zero.
+  static Value emitTestBits(OpBuilder &b, Location loc,
+                            arith::CmpIPredicate predicate, Value x, int mask) {
+    return arith::CmpIOp::create(
+        b, loc, predicate,
+        arith::AndIOp::create(b, loc, x, constantI32(b, loc, mask)),
+        constantI32(b, loc, 0));
+  }
+
+  // Combines `total` over the lanes that differ in `laneBits`, in place, in
+  // the order of their positions. Returns the prefix of this lane. For each
+  // bit, two halves whose totals are known swap them: the upper half adds the
+  // lower one's total to its prefix.
+  Prefix emitLaneScan(OpBuilder &b, Location loc,
+                      function_ref<Value(Value, Value)> combine,
+                      function_ref<Value(Value, Value, Value)> select,
+                      ArrayRef<int> laneBits, Value &total) const {
+    Prefix prefix;
+    Value thread = laneBits.empty() ? Value() : emitThread(b, loc);
+    int lowerBits = 0;
+    for (int bit : laneBits) {
+      Value other =
+          gpu::ShuffleOp::create(b, loc, total, 1 << bit, threadsPerWarp,
+                                 gpu::ShuffleMode::XOR)
+              .getShuffleResult();
+      Value upper =
+          emitTestBits(b, loc, arith::CmpIPredicate::ne, thread, 1 << bit);
+      if (prefix.value) {
+        Value extended =
+            select(prefix.exists, combine(other, prefix.value), other);
+        prefix.value = select(upper, extended, prefix.value);
+      } else {
+        prefix.value = other;
+      }
+      lowerBits |= 1 << bit;
+      prefix.exists =
+          emitTestBits(b, loc, arith::CmpIPredicate::ne, thread, lowerBits);
+      Value low = select(upper, other, total);
+      Value high = select(upper, total, other);
+      total = combine(low, high);
+    }
+    return prefix;
+  }
+
+  // Returns the prefix of each segment that this thread has a chunk of, from
+  // the segment totals `totals`. When several SIMD-groups hold segments, the
+  // first lane along the axis writes its totals to `buffer`. After a barrier,
+  // each thread combines the totals of all segments in order.
+  SmallVector<Prefix> emitSegmentScan(
+      OpBuilder &b, Location loc, function_ref<Value(Value, Value)> combine,
+      function_ref<Value(Value, Value, Value)> select,
+      const LinearLayout &layout, unsigned axis, const ScanBits &bits,
+      Value buffer, ArrayRef<Value> totals) const {
+    int numWarps = bits.numWarps();
+    unsigned numBlocks = 1u << bits.block.size();
+    unsigned numLines = totals.size() / numBlocks;
+
+    SmallVector<SmallVector<Value>> coordinates;
+    if (buffer)
+      coordinates = emitCoordinates(b, loc, layout, threadsPerWarp);
+    // Returns the address of the total of segment `segment` of a line, given
+    // the coordinates of one of the line's elements.
+    auto address = [&](OpBuilder &b, ArrayRef<Value> element,
+                       Value segment) -> Value {
+      Value index;
+      for (auto [dim, size] : llvm::enumerate(layout.getOutDimSizes())) {
+        bool isAxis = dim == axis;
+        Value coordinate = isAxis ? segment : element[dim];
+        if (!index) {
+          index = coordinate;
+          continue;
+        }
+        index = arith::MulIOp::create(
+            b, loc, index,
+            constantI32(b, loc, isAxis ? bits.numSegments() : size));
+        index = arith::AddIOp::create(b, loc, index, coordinate);
+      }
+      return applegpu::AddPtrOp::create(b, loc, buffer.getType(), buffer,
+                                        index);
+    };
+    auto lineElement = [&](unsigned line, unsigned block) -> ArrayRef<Value> {
+      return coordinates[depositBits(line, bits.other) |
+                         depositBits(block, bits.block)];
+    };
+
+    // The number of this SIMD-group along the axis.
+    Value warp;
+    if (buffer) {
+      auto emitStores = [&](OpBuilder &b, Location loc) {
+        for (auto [i, total] : llvm::enumerate(totals)) {
+          ArrayRef<Value> element = lineElement(i / numBlocks, i % numBlocks);
+          Value segment = arith::ShRUIOp::create(
+              b, loc, element[axis],
+              constantI32(b, loc, bits.segmentSizeLog2()));
+          applegpu::StoreOp::create(b, loc, total,
+                                    address(b, element, segment));
+        }
+      };
+      int laneMask = 0;
+      for (int bit : bits.lane)
+        laneMask |= 1 << bit;
+      if (laneMask == 0) {
+        emitStores(b, loc);
+      } else {
+        Value isFirst = emitTestBits(b, loc, arith::CmpIPredicate::eq,
+                                     emitThread(b, loc), laneMask);
+        scf::IfOp::create(b, loc, isFirst, [&](OpBuilder &b, Location loc) {
+          emitStores(b, loc);
+          scf::YieldOp::create(b, loc);
+        });
+      }
+      gpu::BarrierOp::create(b, loc, gpu::AddressSpace::Workgroup);
+      warp = arith::ShRUIOp::create(
+          b, loc, lineElement(/* line= */ 0, /* block= */ 0)[axis],
+          constantI32(b, loc, bits.segmentSizeLog2()));
+    }
+
+    SmallVector<Prefix> prefixes;
+    for (unsigned line = 0; line < numLines; ++line) {
+      // The total of the segments before the current one.
+      Value before;
+      for (unsigned block = 0; block < numBlocks; ++block) {
+        Prefix prefix;
+        for (int w = 0; w < numWarps; ++w) {
+          if (before && !prefix.value)
+            prefix.value = before;
+          else if (before)
+            prefix.value =
+                select(arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq,
+                                             warp, constantI32(b, loc, w)),
+                       before, prefix.value);
+          // Nothing comes after the last segment.
+          if (block + 1 == numBlocks && w + 1 == numWarps)
+            break;
+          Value total = totals[line * numBlocks + block];
+          if (buffer)
+            total = applegpu::LoadOp::create(
+                b, loc, total.getType(),
+                address(b, lineElement(line, block),
+                        constantI32(b, loc, block * numWarps + w)));
+          before = before ? combine(before, total) : total;
+        }
+        // The first segment has nothing before it.
+        if (block == 0 && prefix.value)
+          prefix.exists = arith::CmpIOp::create(
+              b, loc, arith::CmpIPredicate::ne, warp, constantI32(b, loc, 0));
+        prefixes.push_back(prefix);
+      }
+    }
+    return prefixes;
+  }
+
+  int threadsPerWarp;
+  const DenseMap<Operation *, int64_t> &scratchOffsets;
+};
+
 // Converts a ttg.convert_layout. When each thread keeps its elements, only
 // their registers change (getRegisterPermutation). Otherwise every element
 // moves through the scratch buffer (emitMoveThroughScratch), even within a
-// SIMD-group. A pointer moves as its GPU address. Rejects an element without
-// a scratchElementType, such as i1, since threadgroup memory cannot keep it.
+// SIMD-group. A pointer moves as its GPU address, and an i1 as one byte.
+// Rejects an element without a scratchElementType, such as f64.
 struct ConvertLayoutOpConversion
     : OpConversionPattern<triton::gpu::ConvertLayoutOp> {
   ConvertLayoutOpConversion(
@@ -1453,20 +1816,30 @@ struct ConvertLayoutOpConversion
       return rewriter.notifyMatchFailure(op, "no threadgroup memory");
     Location loc = op.getLoc();
     bool isPointer = isa<applegpu::PtrType>(element);
+    bool isBool = element.isInteger(1);
     SmallVector<SmallVector<Value>> elements =
         llvm::map_to_vector(values, [&](Value value) {
           if (isPointer)
             value = applegpu::PtrToIntOp::create(rewriter, loc, stored, value);
+          else if (isBool)
+            value = arith::ExtUIOp::create(rewriter, loc, stored, value);
           return SmallVector<Value>{value};
         });
     elements = emitMoveThroughScratch(
         rewriter, loc, threadgroupMemory, scratchOffsets.lookup(op), stored,
         /* operandOffsets= */ {0}, triton::gpu::toLinearLayout(srcType),
         triton::gpu::toLinearLayout(dstType), elements, threadsPerWarp);
+    Value zero;
+    if (isBool)
+      zero = arith::ConstantOp::create(
+          rewriter, loc, cast<TypedAttr>(rewriter.getZeroAttr(stored)));
     for (ArrayRef<Value> moved : elements) {
       Value value = moved.front();
       if (isPointer)
         value = applegpu::IntToPtrOp::create(rewriter, loc, element, value);
+      else if (isBool)
+        value = arith::CmpIOp::create(rewriter, loc, arith::CmpIPredicate::ne,
+                                      value, zero);
       results.front().push_back(value);
     }
     rewriter.replaceOpWithMultiple(op, std::move(results));
@@ -1870,8 +2243,9 @@ struct ConvertTritonToAppleGPUPass
         converter, ctx);
     patterns.add<SimdgroupDotOpConversion>(converter, ctx);
     patterns.add<MakeRangeOpConversion>(converter, ctx, threadsPerWarp);
-    patterns.add<ReduceOpConversion, ConvertLayoutOpConversion>(
-        converter, ctx, threadsPerWarp, scratchOffsets);
+    patterns
+        .add<ReduceOpConversion, ScanOpConversion, ConvertLayoutOpConversion>(
+            converter, ctx, threadsPerWarp, scratchOffsets);
     patterns.add<LocalAllocOpConversion>(converter, ctx, threadsPerWarp,
                                          allocOffsets);
     patterns.add<LocalLoadOpConversion>(converter, ctx, threadsPerWarp);

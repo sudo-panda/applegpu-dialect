@@ -1,6 +1,6 @@
 # AGENTS.md for triton-plugin/
 
-This guide adds to the `AGENTS.md` at the root of the repository. It gives the rules for the Triton plugin, the Triton backend and the vLLM platform plugin. Paths are relative to the root of the repository.
+This guide adds to the `AGENTS.md` at the root of the repository. Paths are relative to the root of the repository.
 
 ## Terms
 
@@ -12,7 +12,7 @@ This guide adds to the `AGENTS.md` at the root of the repository. It gives the r
 ## How a kernel compiles
 
 - A Triton kernel compiles fully inside Triton's process. The plugin runs these parts, in this order: Triton's passes, our lowering, our passes and the MSL emitter.
-- The plugin stores the MSL and the kernel metadata on the module, as string attributes. Nothing goes from one process to another as text. Text is only for tests, debugging and other frontends.
+- The plugin stores the MSL and the kernel metadata on the module, as string attributes.
 - Use Triton's passes. Do not write them again. The passes are the TTIR and TTGIR passes in `make_ttir` and `make_ttgir` in `triton-plugin/tritonite/compiler.py`. They run in Triton's process, with the target `apple:<family>` and 32 threads per warp.
 - The Triton backend and the test helpers compile with the same stages. Change the passes only in `compiler.py`.
 - Do not use these Triton passes:

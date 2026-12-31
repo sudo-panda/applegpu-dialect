@@ -231,3 +231,37 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32,
 // CHECK-NEXT: %[[Q1:.*]] = applegpu.int_to_ptr %[[B1]] : i64 -> !applegpu.ptr<i32, device>
 // CHECK-NEXT: applegpu.load %[[Q0]] : !applegpu.ptr<i32, device> -> i32
 // CHECK-NEXT: applegpu.load %[[Q1]] : !applegpu.ptr<i32, device> -> i32
+
+// -----
+
+// A tensor of i1, as vLLM's top-k and top-p kernel converts its masks. Each
+// element goes through threadgroup memory as one byte, 0 or 1, so 64 bytes
+// for 64 elements. A comparison with 0 gives the i1 back.
+#s = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [2], order = [0]}>
+#d = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [2], order = [0]}>
+module attributes {"ttg.num-warps" = 2 : i32, "ttg.threads-per-warp" = 32 : i32, "ttg.num-ctas" = 1 : i32} {
+  tt.func public @bools(%p: !tt.ptr<i32>, %q: !tt.ptr<i32>, %n: i32) {
+    %ps = tt.splat %p : !tt.ptr<i32> -> tensor<64x!tt.ptr<i32>, #s>
+    %x = tt.load %ps : tensor<64x!tt.ptr<i32>, #s>
+    %ns = tt.splat %n : i32 -> tensor<64xi32, #s>
+    %m = arith.cmpi slt, %x, %ns : tensor<64xi32, #s>
+    %y = ttg.convert_layout %m : tensor<64xi1, #s> -> tensor<64xi1, #d>
+    %z = arith.extui %y : tensor<64xi1, #d> to tensor<64xi32, #d>
+    %qs = tt.splat %q : !tt.ptr<i32> -> tensor<64x!tt.ptr<i32>, #d>
+    tt.store %qs, %z : tensor<64x!tt.ptr<i32>, #d>
+    tt.return
+  }
+}
+// CHECK-LABEL: gpu.func @bools
+// CHECK: %[[BUF:.*]] = applegpu.threadgroup_alloc 64 : !applegpu.ptr<i8, threadgroup>
+// CHECK: %[[M:.*]] = arith.cmpi slt
+// CHECK-NEXT: %[[BYTE:.*]] = arith.extui %[[M]] : i1 to i8
+// CHECK: applegpu.store %[[BYTE]], %{{.*}} : i8, !applegpu.ptr<i8, threadgroup>
+// CHECK-NEXT: gpu.barrier memfence [#gpu.address_space<workgroup>]
+// CHECK: %[[Y0:.*]] = applegpu.load %{{.*}} : !applegpu.ptr<i8, threadgroup> -> i8
+// CHECK: %[[Y1:.*]] = applegpu.load %{{.*}} : !applegpu.ptr<i8, threadgroup> -> i8
+// CHECK-NEXT: %[[C0:.*]] = arith.constant 0 : i8
+// CHECK-NEXT: %[[B0:.*]] = arith.cmpi ne, %[[Y0]], %[[C0]] : i8
+// CHECK-NEXT: %[[B1:.*]] = arith.cmpi ne, %[[Y1]], %[[C0]] : i8
+// CHECK-NEXT: arith.extui %[[B0]] : i1 to i32
+// CHECK-NEXT: arith.extui %[[B1]] : i1 to i32

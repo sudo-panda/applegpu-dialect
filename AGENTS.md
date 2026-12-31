@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file is for coding agents and for people who work in this repository. It gives the rules, the everyday commands and where to find everything else. All paths are relative to the root of the repository.
+The rules, the everyday commands and where to find everything else, for coding agents and people. All paths are relative to the root of the repository.
 
 Two folders have their own guide. Read it, together with this file, when you work in that folder:
 
@@ -56,8 +56,7 @@ Two folders have their own guide. Read it, together with this file, when you wor
 - Use `git mv` to move or rename a file. Then git keeps the history of the file.
 - A refactor must not change behavior. The same tests must pass before and after the refactor. Exception: you can delete tests together with the code that they test.
 - A commit that adds or changes behavior must include its test. Or the test can come in an earlier commit: first the test, then the feature.
-- Do not put a feature in one commit and its test in a later commit.
-- Sometimes a feature cannot have a test before other code exists. Then put the feature, the other code and the test in one commit.
+- Do not put a feature in one commit and its test in a later commit. If the test needs other code first, put all of it in one commit.
 - Put only one feature in each commit. Make the feature as small as possible, but do not add much temporary support code to do this.
 - Document each change where people read about it:
   - The behavior of an operation or a pass: in its TableGen description.
@@ -116,7 +115,6 @@ Some rules state facts. A label shows the status of a fact:
   - threadgroup memory allocation;
   - `simdgroup_matrix`;
   - MSL SIMD-group operations that upstream MLIR does not have.
-- The `nvgpu` and `amdgpu` dialects have the same role next to `gpu`.
 - Some operations have variants that MSL cannot do in one operation. Upstream passes expand these variants before the emitter. Example: `SubgroupReduceLowering` expands clustered reductions.
 
 #### Launching kernels
@@ -128,8 +126,7 @@ Some rules state facts. A label shows the status of a fact:
 #### Hardware facts
 
 - Hardware facts come from one table in `include/applegpu/Hardware.h`. The table has one entry for each Apple GPU family.
-- Examples of hardware facts: the SIMD-group width, threadgroup memory, matrix shapes, atomics, `bfloat` support and tile sizes.
-- Do not put these values as constants in passes.
+- Do not put values such as the SIMD-group width, threadgroup memory, atomics or tile sizes as constants in passes.
 - The fragments of `simdgroup_matrix<T, 8, 8>` have a known layout. The description of `#apple_tt.simdgroup_mma` in `triton-plugin/AppleTT.td` gives it.
   - **Tested** on M4, for `float`, `half` and `bfloat`. `test/TritonPlugin/simdgroup_mma_hardware.metal` checks the layout on the GPU, and fails if it changes.
   - **Not tested** on M1, M2, M3 and M5 (plan step 1.7).
@@ -139,7 +136,7 @@ Some rules state facts. A label shows the status of a fact:
 
 - Format C++ with `clang-format` in LLVM style. The settings are in `.clang-format` at the root. MLIR and Triton use the same style.
 - Give each literal argument the name of its parameter, in LLVM style. A literal is a number, `true`, `false` or `nullptr`. Put a space inside each side of the comment. Example: `getMatrixOrder(rank, /* rowMajor= */ true)`.
-- Variables and named constants do not need a parameter name, because their own names already say what they are. Example: `DotOperandEncodingAttr::get(ctx, /* opIdx= */ 0, mma, /* kWidth= */ 0)`.
+- Variables and named constants do not need a parameter name.
 - Write each include with the full path, for example `#include "applegpu/Dialect/AppleGPU/IR/AppleGPUOps.h"`.
 - The C++ namespace is `mlir::applegpu`. Library names start with `MLIRAppleGPU`.
 - Use `add_mlir_dialect_library` for dialect libraries, `add_mlir_conversion_library` for passes and `add_mlir_translation_library` for emitters.

@@ -1,6 +1,6 @@
 # AGENTS.md for test/
 
-This guide adds to the `AGENTS.md` at the root of the repository. It tells you how the tests are organized and how lit runs them. Paths are relative to the root of the repository.
+This guide adds to the `AGENTS.md` at the root of the repository. Paths are relative to the root of the repository.
 
 ## Terms
 
@@ -15,12 +15,12 @@ This guide adds to the `AGENTS.md` at the root of the repository. It tells you h
 
 - A test folder with a capital letter mirrors a layer of the code. A folder with a lowercase name holds helpers, not tests.
 - `test/Integration/Inputs/` holds files that only other tests run.
-- The `--show-dialects` check is in `test/Dialect/AppleGPU/commandline.mlir`. The name comes from upstream's `mlir/test/mlir-opt/commandline.mlir`.
+- The `--show-dialects` check is in `test/Dialect/AppleGPU/commandline.mlir`.
 - lit runs `.mlir` files. The Triton test folders also run `.py` files, and `test/TritonPlugin/` also runs `.metal` files.
 
 ## Kinds of tests
 
-- Tests use only `FileCheck` and `not` from the LLVM tools. The reason: Triton's LLVM does not include `count` or `lit`. lit comes from `requirements.txt`.
+- Tests use only `FileCheck` and `not` from the LLVM tools. The reason: Triton's LLVM does not include `count`.
 - When lit has the `metal` feature, the tests in `test/Target/MSL/` also compile the output of the emitter with `xcrun metal`.
 - `test/Integration/` runs kernels on the GPU:
   1. `applegpu-translate` prints the MSL.
@@ -36,9 +36,8 @@ This guide adds to the `AGENTS.md` at the root of the repository. It tells you h
 
 ## Tests that need a GPU or Triton
 
-- `test/Integration/` needs the full Xcode, the Metal toolchain and a GPU. It runs only when lit has the feature `gpu`. Without it, lit reports these tests as unsupported, not as failed.
-- `lit -D applegpu_gpu=0` turns off `gpu`. `test/gpu_support.mlir` checks this.
-- CI gives `-D applegpu_gpu=0`. **Expected**: the virtual GPU of a hosted macOS runner cannot run the GPU tests.
+- `test/Integration/` needs the full Xcode, the Metal toolchain and a GPU. It runs only when lit has the feature `gpu`.
+- `lit -D applegpu_gpu=0` turns off `gpu`, as CI does. `test/gpu_support.mlir` checks this. **Expected**: the virtual GPU of a hosted macOS runner cannot run the GPU tests.
 - When Triton support is off, lit lists no tests in `test/Triton`, `test/TritonPlugin` or `test/Integration/Triton`.
 - `test/triton_support.mlir` checks both cases with `lit --show-tests`. `lit -D applegpu_enable_triton=0` (or `=1`) overrides the setting of the build.
 - Without the Triton Python and `triton-opt`, lit reports the Triton tests as unsupported. "Triton support" in `docs/build-and-test.md` says how the build finds them.
@@ -69,8 +68,6 @@ Lit substitutions for the Triton tests: `%triton_python`, `%triton_opt`, `%trito
 - Reports from PyTorch's own kernels do not fail a test. `TORCH_KERNELS` in that file lists them by name.
 - lit never sees the reports of a RUN line that redirects stderr.
 - An API validation error stops the process, so its test fails.
-- Do not turn on both kinds of validation in one run.
-  - Under shader validation, the API validation counts twice the threadgroup memory of a kernel.
-  - **Tested** on 2026-12-25 on an M4: it then rejects `kernel_unified_attention`, which uses 20 KB of the 32 KB limit.
+- Do not turn on both kinds of validation in one run. The API validation then counts twice the threadgroup memory of a kernel. **Tested**: it rejects `kernel_unified_attention`.
 - `test/metal_validation.mlir` checks the parameter on a kernel that reads past the end of a buffer.
 - To give the parameter to `check-applegpu`, put it in `LIT_OPTS`, as "Everyday commands" in the root `AGENTS.md` shows.
