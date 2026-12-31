@@ -13,8 +13,9 @@
 
 // With =shader, the shader validation reports the read of thread 63, at byte
 // 256 of the 256-byte input. lit then fails the test, though its CHECK lines
-// pass.
-// RUN: not %lit -v -D applegpu_metal_validation=shader \
+// pass. An output_limit of 10 characters would hide the report, so this also
+// checks that lit keeps the whole stderr.
+// RUN: not %lit -v -D applegpu_metal_validation=shader -D output_limit=10 \
 // RUN:   %applegpu_test_dir/Integration/Inputs/out_of_bounds_run.mlir \
 // RUN:   | FileCheck %s --check-prefix=SHADER
 // SHADER: FAIL: APPLEGPU :: Integration/Inputs/out_of_bounds_run.mlir
