@@ -149,6 +149,8 @@ class AppleGPUWorker(WorkerBase):
         with set_current_vllm_config(self.vllm_config):
             self.model_runner.profile_run()
         if requested is not None:
+            # The requested size does not count the blocks that MPS keeps.
+            torch.mps.empty_cache()
             return requested
         budget = int(torch.mps.recommended_max_memory()
                      * self.cache_config.resolved_gpu_memory_utilization)
